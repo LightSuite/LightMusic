@@ -242,6 +242,55 @@ void PlayQueue::remove_at(size_t index)
     ++revision_;
 }
 
+void PlayQueue::move_item(size_t from, size_t to)
+{
+    const size_t n = entries_.size();
+    if (from >= n || to >= n || from == to)
+        return;
+    Entry moved = entries_[from];
+    entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(from));
+    entries_.insert(entries_.begin() + static_cast<std::ptrdiff_t>(to), moved);
+    if (current_ == static_cast<int>(from)) {
+        current_ = static_cast<int>(to);
+    } else if (from < to && current_ > static_cast<int>(from) &&
+               current_ <= static_cast<int>(to)) {
+        --current_;
+    } else if (from > to && current_ >= static_cast<int>(to) &&
+               current_ < static_cast<int>(from)) {
+        ++current_;
+    }
+    rebuild_order();
+    ++revision_;
+}
+
+bool PlayQueue::reorder(const std::vector<int>& new_index_order)
+{
+    const size_t n = entries_.size();
+    if (new_index_order.size() != n)
+        return false;
+    std::vector<uint8_t> seen(n, 0);
+    for (int index : new_index_order) {
+        if (index < 0 || static_cast<size_t>(index) >= n || seen[static_cast<size_t>(index)])
+            return false;
+        seen[static_cast<size_t>(index)] = 1;
+    }
+    const int old_current = current_;
+    int new_current = -1;
+    std::vector<Entry> reordered;
+    reordered.reserve(n);
+    for (size_t pos = 0; pos < n; ++pos) {
+        const int old_index = new_index_order[pos];
+        if (old_index == old_current)
+            new_current = static_cast<int>(pos);
+        reordered.push_back(entries_[static_cast<size_t>(old_index)]);
+    }
+    entries_ = std::move(reordered);
+    current_ = old_current >= 0 ? new_current : -1;
+    rebuild_order();
+    ++revision_;
+    return true;
+}
+
 void PlayQueue::set_current(int index)
 {
     if (entries_.empty()) {

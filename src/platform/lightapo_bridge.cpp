@@ -195,8 +195,7 @@ LightApoStatus lightapo_query()
     bool has_config = !config_path.empty() && file_exists(config_path);
     status.exe_path = lightapo_exe_path();
     status.installed = has_config || !status.exe_path.empty() || lightapo_registered();
-    status.running = FindWindowA("LightAPOWindow", nullptr) != nullptr ||
-                     FindWindowW(L"LightAPOWindow", nullptr) != nullptr;
+    status.running = FindWindowW(L"LightAPOWindow", nullptr) != nullptr;
     status.eq_enabled = has_config ? parse_eq_enabled(config_path, true) : true;
 
     if (!profile_path.empty() && file_exists(profile_path)) {

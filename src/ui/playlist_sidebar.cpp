@@ -169,13 +169,45 @@ void PlaylistSidebar::relayout()
     if (avail <= 0)
         return;
 
-    const bool compact = avail < static_cast<int>(560.0 * fs * dpi_ / 96.0);
     static const int kFixedFull[FCOL_COUNT] = { 40, 0, 0, 0, 58, 56 };
     static const int kCompactFull[FCOL_COUNT] = { 34, 0, 0, 0, 52, 48 };
     static const int kWeight[FCOL_COUNT] = { 0, 30, 24, 20, 0, 0 };
     static const wchar_t* const kHeaderLabels[FCOL_COUNT] = {
         L"#", L"Title", L"Artist", L"Album", L"Duration", L"Format"
     };
+    if (static_cast<int>(custom_widths_.size()) == FCOL_COUNT) {
+        int widths[FCOL_COUNT] = {};
+        long long total = 0;
+        for (int i = 0; i < FCOL_COUNT; ++i) {
+            if ((columns_mask_ & (1u << i)) == 0)
+                continue;
+            widths[i] = std::max(1, sy(custom_widths_[static_cast<size_t>(i)]));
+            total += widths[i];
+        }
+        if (total > 0) {
+            if (total > avail) {
+                int remaining = avail;
+                for (int i = 0; i < FCOL_COUNT; ++i) {
+                    if ((columns_mask_ & (1u << i)) == 0)
+                        continue;
+                    const int next =
+                        static_cast<int>((static_cast<long long>(widths[i]) * avail) / total);
+                    widths[i] = std::max(1, std::min(remaining, next));
+                    remaining -= widths[i];
+                }
+            }
+            int x = left;
+            for (int i = 0; i < FCOL_COUNT; ++i) {
+                if ((columns_mask_ & (1u << i)) == 0)
+                    continue;
+                full_cols_[i] = { x, columns_rect_.top, x + widths[i], columns_rect_.bottom };
+                x += widths[i];
+            }
+            return;
+        }
+    }
+
+    const bool compact = avail < static_cast<int>(560.0 * fs * dpi_ / 96.0);
     auto fixed_for = [&](int i) -> int {
         const int scaled = sy(compact ? kCompactFull[i] : kFixedFull[i]);
         if (fonts_.column.pixel_size <= 0.0f || fonts_.body.pixel_size <= 0.0f)
@@ -240,6 +272,209 @@ void PlaylistSidebar::set_columns_mask(uint32_t mask)
     relayout();
 }
 
+void PlaylistSidebar::set_sort_state(int column, bool descending)
+{
+    if (sort_column_ == column && sort_desc_ == descending)
+        return;
+    sort_column_ = column;
+    sort_desc_ = descending;
+}
+
+void PlaylistSidebar::set_drag_state(bool active, int source_row, int drop_index)
+{
+    drag_active_ = active;
+    drag_source_row_ = active ? source_row : -1;
+    drag_drop_index_ = active ? drop_index : -1;
+}
+
+int PlaylistSidebar::drop_index_at_y(int y, size_t count) const
+{
+    const int n = static_cast<int>(count);
+    const RECT rows = rows_rect();
+    if (y <= rows.top || row_h_ <= 0)
+        return 0;
+    if (y >= rows.bottom)
+        return n;
+    const int display = first_row_ + (y - rows.top) / row_h_;
+    const int offset = (y - rows.top) % row_h_;
+    const bool after = offset > row_h_ / 2;
+    if (display_rows_.empty())
+        return std::clamp(display + (after ? 1 : 0), 0, n);
+    const int total = static_cast<int>(display_rows_.size());
+    if (display >= total)
+        return n;
+    auto first_track_at_or_after = [&](int index) -> int {
+        for (int i = std::max(0, index); i < total; ++i) {
+            const DisplayRow& row = display_rows_[static_cast<size_t>(i)];
+            if (!row.header && row.queue_index >= 0)
+                return row.queue_index;
+        }
+        return n;
+    };
+    if (after)
+        return first_track_at_or_after(display + 1);
+    return first_track_at_or_after(display);
+}
+
+void PlaylistSidebar::set_column_widths(const std::vector<int>& logical_widths)
+{
+    if (logical_widths == custom_widths_)
+        return;
+    custom_widths_.clear();
+    custom_widths_.reserve(logical_widths.size());
+    for (int value : logical_widths)
+        custom_widths_.push_back(std::clamp(value, 20, 2000));
+    relayout();
+}
+
+RECT PlaylistSidebar::column_rect(int column) const
+{
+    if (column < 0 || column >= FCOL_COUNT)
+        return RECT{};
+    return full_cols_[column];
+}
+
+int PlaylistSidebar::column_resize_target_at(POINT pt) const
+{
+    if (!full_mode_ || pt.x < columns_rect_.left || pt.x >= columns_rect_.right ||
+        pt.y < columns_rect_.top || pt.y >= columns_rect_.bottom) {
+        return -1;
+    }
+    const int tol = std::max(2, MulDiv(3, dpi_, 96));
+    for (int i = 0; i < FCOL_COUNT; ++i) {
+        if ((columns_mask_ & (1u << i)) == 0 || full_cols_[i].right <= full_cols_[i].left)
+            continue;
+        if (std::abs(pt.x - full_cols_[i].right) <= tol)
+            return i;
+    }
+    return -1;
+}
+
+void PlaylistSidebar::begin_column_resize(int column)
+{
+    if (!full_mode_ || column < 0 || column >= FCOL_COUNT ||
+        static_cast<int>(custom_widths_.size()) == FCOL_COUNT) {
+        return;
+    }
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    if (scale <= 0.0)
+        return;
+    custom_widths_.assign(FCOL_COUNT, 0);
+    for (int i = 0; i < FCOL_COUNT; ++i) {
+        const RECT r = full_cols_[i];
+        if ((columns_mask_ & (1u << i)) != 0 && r.right > r.left) {
+            custom_widths_[static_cast<size_t>(i)] =
+                std::clamp(static_cast<int>(std::lround((r.right - r.left) / scale)), 20, 2000);
+        } else {
+            custom_widths_[static_cast<size_t>(i)] = 140;
+        }
+    }
+}
+
+void PlaylistSidebar::resize_column_to_px(int column, int pixel_width)
+{
+    if (!full_mode_ || column < 0 || column >= FCOL_COUNT)
+        return;
+    begin_column_resize(column);
+    if (static_cast<int>(custom_widths_.size()) != FCOL_COUNT)
+        return;
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    if (scale <= 0.0)
+        return;
+    const int left = bounds_.left + MulDiv(12, dpi_, 96);
+    const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96);
+    const int avail = std::max(1, right - left);
+    auto sy = [this](int logical) {
+        return std::max(1, static_cast<int>(
+                               std::lround(logical * font_scale_ * dpi_ / 96.0)));
+    };
+    const int min_logical = 28;
+    const int min_px = sy(min_logical);
+    const int old_col_px = sy(custom_widths_[static_cast<size_t>(column)]);
+    int new_col_px = std::max(min_px, pixel_width);
+    int next_col = -1;
+    for (int i = column + 1; i < FCOL_COUNT; ++i) {
+        if ((columns_mask_ & (1u << i)) != 0) {
+            next_col = i;
+            break;
+        }
+    }
+    if (next_col >= 0) {
+        const int next_px = sy(custom_widths_[static_cast<size_t>(next_col)]);
+        int next_new_px = next_px - (new_col_px - old_col_px);
+        if (next_new_px < min_px) {
+            next_new_px = min_px;
+            new_col_px = old_col_px + (next_px - min_px);
+        }
+        custom_widths_[static_cast<size_t>(next_col)] =
+            std::clamp(static_cast<int>(std::lround(next_new_px / scale)), min_logical, 2000);
+    } else {
+        long long other_px = 0;
+        for (int i = 0; i < FCOL_COUNT; ++i) {
+            if (i == column || (columns_mask_ & (1u << i)) == 0)
+                continue;
+            other_px += sy(custom_widths_[static_cast<size_t>(i)]);
+        }
+        const int max_px = std::max(min_px, avail - static_cast<int>(other_px));
+        new_col_px = std::min(new_col_px, max_px);
+    }
+    custom_widths_[static_cast<size_t>(column)] =
+        std::clamp(static_cast<int>(std::lround(new_col_px / scale)), min_logical, 2000);
+    relayout();
+}
+
+std::vector<int> PlaylistSidebar::auto_fit_widths(const QueueRowModel& model) const
+{
+    static const wchar_t* const kHeaderLabels[FCOL_COUNT] = {
+        L"#", L"Title", L"Artist", L"Album", L"Duration", L"Format"
+    };
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    const int pad = MulDiv(6, dpi_, 96);
+    const int header_extra = MulDiv(16, dpi_, 96);
+    int need[FCOL_COUNT] = {};
+    auto grow_text = [&](int col, const UiFont& font, const std::wstring& text, int extra) {
+        if (col < 0 || col >= FCOL_COUNT || text.empty() || font.pixel_size <= 0.0f)
+            return;
+        const int w = static_cast<int>(text_measure(font, text).cx) + 2 * pad + extra;
+        need[col] = std::max(need[col], w);
+    };
+    for (int c = 0; c < FCOL_COUNT; ++c)
+        grow_text(c, fonts_.column, kHeaderLabels[c], header_extra);
+
+    const size_t count = model.queue_size();
+    const size_t max_samples = 600;
+    const size_t step = count > max_samples ? (count + max_samples - 1) / max_samples : 1;
+    size_t sampled = 0;
+    wchar_t buf[64];
+    for (size_t r = 0; r < count && sampled < max_samples; r += step, ++sampled) {
+        const Track* track = model.queue_track(r);
+        if (!track)
+            continue;
+        swprintf(buf, 64, L"%zu", r + 1);
+        grow_text(FCOL_NUMBER, fonts_.small, buf, 0);
+        std::wstring title = track->title;
+        if (title.empty())
+            fill_fallback_title(*track, title);
+        grow_text(FCOL_TITLE, fonts_.body_strong, title, 0);
+        grow_text(FCOL_ARTIST, fonts_.small, track->artist, 0);
+        grow_text(FCOL_ALBUM, fonts_.small, track->album, 0);
+        format_duration_buf(track->duration_sec, buf, 64);
+        grow_text(FCOL_DURATION, fonts_.small, buf, 0);
+        format_ext_buf(*track, buf, 64);
+        grow_text(FCOL_FORMAT, fonts_.small, buf, 0);
+    }
+
+    std::vector<int> widths(FCOL_COUNT, 80);
+    for (int c = 0; c < FCOL_COUNT; ++c) {
+        const int px = std::max(need[c], MulDiv(32, dpi_, 96));
+        const int logical = scale > 0.0
+                                ? static_cast<int>(std::ceil(static_cast<double>(px) / scale))
+                                : px;
+        widths[static_cast<size_t>(c)] = std::clamp(logical, 28, 600);
+    }
+    return widths;
+}
+
 RECT PlaylistSidebar::header_rect() const
 {
     return RECT{ bounds_.left, bounds_.top, bounds_.right, bounds_.top + header_h_ };
@@ -300,8 +535,8 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     // albums) but not for a mixed "all tracks by title" queue where nearly every
     // track would start a new section.
     const bool show_headers =
-        groups.size() >= 2 &&
-        (groups.size() * 2 <= n || groups.size() <= 8);
+        groups.size() == 1 ||
+        (groups.size() >= 2 && (groups.size() * 2 <= n || groups.size() <= 8));
     display_rows_.reserve(n + (show_headers ? groups.size() : 0));
     size_t next_group = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
@@ -390,6 +625,29 @@ void PlaylistSidebar::scroll_to_show(int row, size_t count)
     set_scroll_row(first_row_, count);
 }
 
+void PlaylistSidebar::reveal_queue_row(int queue_row, size_t count)
+{
+    if (queue_row < 0 || static_cast<size_t>(queue_row) >= count)
+        return;
+    const int display_row = display_index_for_queue(queue_row);
+    int anchor = display_row;
+    if (!display_rows_.empty() && display_row > 0 &&
+        display_row < static_cast<int>(display_rows_.size()) &&
+        display_rows_[static_cast<size_t>(display_row - 1)].header) {
+        anchor = display_row - 1; // keep the album/folder section header in view
+    }
+    const int vis = visible_rows();
+    if (vis <= 0) {
+        first_row_ = 0;
+        return;
+    }
+    if (anchor < first_row_)
+        first_row_ = anchor;
+    else if (display_row >= first_row_ + vis)
+        first_row_ = display_row - vis + 1;
+    set_scroll_row(first_row_, count);
+}
+
 void PlaylistSidebar::clamp(size_t count, bool reset_scroll)
 {
     const int n = static_cast<int>(count);
@@ -420,6 +678,16 @@ PlaylistHit PlaylistSidebar::hit_test(POINT pt, size_t count) const
     PlaylistHit hit;
     if (!point_in(bounds_, pt))
         return hit;
+    if (full_mode_ && point_in(columns_rect_, pt)) {
+        for (int i = 0; i < FCOL_COUNT; ++i) {
+            if (full_cols_[i].right > full_cols_[i].left && point_in(full_cols_[i], pt)) {
+                hit.kind = PlaylistHit::Header;
+                hit.column = i;
+                return hit;
+            }
+        }
+        return hit;
+    }
     const RECT rows = rows_rect();
     if (pt.y < rows.top) {
         if (point_in(clear_rect_, pt)) {
@@ -539,6 +807,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 RECT tr = full_cols_[c];
                 if (tr.right <= tr.left)
                     continue;
+                const bool sorted = (c == sort_column_);
                 UINT fmt = DT_LEFT | DT_END_ELLIPSIS;
                 if (c == FCOL_NUMBER) {
                     tr.right -= S(10);
@@ -549,7 +818,16 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 } else {
                     tr.left += S(8);
                 }
-                canvas.text(fonts.column, kLabels[c], tr, fmt, theme.text2);
+                if (sorted) {
+                    const int chev_w = S(14);
+                    RECT gr{ std::max(tr.left, tr.right - chev_w), tr.top, tr.right, tr.bottom };
+                    tr.right = std::max(tr.left, tr.right - chev_w);
+                    canvas.text(fonts.icons_small, sort_desc_ ? glyph::kChevronDown
+                                                             : glyph::kChevronUp,
+                                gr, DT_CENTER, theme.accent);
+                }
+                canvas.text(fonts.column, kLabels[c], tr, fmt,
+                            sorted ? theme.text : theme.text2);
             }
         }
         canvas.fill_rect(rows.left, rows.top, rows.right, rows.bottom, theme.card);
@@ -769,6 +1047,26 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             RECT artist_rect{ title_right + S(6), y0, mid_right, y1 };
             canvas.text(fonts.small, track->artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text2);
+        }
+    }
+
+    // Drag-reorder insertion line.
+    if (drag_active_ && drag_drop_index_ >= 0) {
+        int display_pos = total;
+        if (drag_drop_index_ >= count) {
+            display_pos = total;
+        } else if (!display_rows_.empty()) {
+            display_pos = display_index_for_queue(drag_drop_index_);
+        } else {
+            display_pos = drag_drop_index_;
+        }
+        const int line_y = rows.top + (display_pos - first) * row_h_;
+        if (line_y >= rows.top && line_y <= rows.bottom) {
+            const int lo = static_cast<int>(rows.top) + 1;
+            const int hi = std::max(lo, static_cast<int>(rows.bottom) - 1);
+            const int ly = std::clamp(line_y, lo, hi);
+            const int half = std::max(1, S(1));
+            canvas.fill_rect(content_left, ly - half, content_right, ly + half, theme.accent);
         }
     }
 

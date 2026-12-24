@@ -223,6 +223,7 @@ void MainWindow::create(App* app, HINSTANCE instance)
     transport_.set_dpi(dpi_);
     layout();
     apply_themed_icons(app_->theme());
+    init_artwork_ready_callback();
 }
 
 void MainWindow::apply_themed_icons(const Theme& theme)
@@ -275,7 +276,7 @@ void MainWindow::destroy()
 
 void MainWindow::recreate_fonts()
 {
-    fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : 110);
+    fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : 120);
 }
 
 void MainWindow::on_font_scale_changed()
@@ -328,6 +329,18 @@ bool MainWindow::is_visible() const
     return hwnd_ && IsWindowVisible(hwnd_);
 }
 
+bool MainWindow::is_foreground_active() const
+{
+    if (!hwnd_ || !IsWindowVisible(hwnd_) || IsIconic(hwnd_))
+        return false;
+    const HWND fg = GetForegroundWindow();
+    if (!fg)
+        return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
 RECT MainWindow::window_rect() const
 {
     RECT r{};
@@ -336,9 +349,28 @@ RECT MainWindow::window_rect() const
     return r;
 }
 
+bool MainWindow::minimal_library_pane() const
+{
+    return app_ && app_->minimal_mode() && minimal_folders_ && minimal_library_view_;
+}
+
 bool MainWindow::playlist_visible() const
 {
-    return app_ && (app_->minimal_mode() || app_->settings().playlist_sidebar);
+    if (!app_)
+        return false;
+    if (app_->minimal_mode())
+        return !minimal_library_pane();
+    return app_->settings().playlist_sidebar;
+}
+
+void MainWindow::refresh_after_minimal_view_switch()
+{
+    layout();
+    playlist_.clamp(app_->queue_count(), false);
+    sync_sidebar();
+    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hwnd_ && IsWindowVisible(hwnd_))
+        UpdateWindow(hwnd_);
 }
 
 bool MainWindow::show_empty_action() const
@@ -385,7 +417,14 @@ void MainWindow::layout()
                                           std::min(s(kSidebarMaxLogical), left_max));
             rc_sidebar_ = { 0, body_top, left_w, body_bottom };
             rc_splitter_ = { left_w - s(3), body_top, left_w + s(3), body_bottom };
-            rc_playlist_ = { left_w, body_top, W, body_bottom };
+            if (minimal_library_view_) {
+                rc_pane_ = { left_w, body_top, W, body_bottom };
+                rc_pane_header_ = { rc_pane_.left, rc_pane_.top, rc_pane_.right,
+                                    rc_pane_.top + s(40) };
+                rc_playlist_ = RECT{};
+            } else {
+                rc_playlist_ = { left_w, body_top, W, body_bottom };
+            }
         }
     } else {
         const int main_min = s(kMainMinLogical);
@@ -429,16 +468,16 @@ void MainWindow::layout()
     // Toolbar: icon, wordmark, Full|Minimal toggle, buttons, search field,
     // optional LightAPO chip.
     const int cy = s(28);
-    rc_icon_ = { s(16), cy - s(10), s(16) + s(20), cy + s(10) };
+    rc_icon_ = { s(20), cy - s(10), s(20) + s(20), cy + s(10) };
     const SIZE mark = text_measure(fonts_.wordmark, L"LightMusic");
     const int mark_left = rc_icon_.right + s(8);
     rc_wordmark_ = { mark_left, cy - s(14), mark_left + mark.cx + s(4), cy + s(14) };
 
     // Segmented Full | Minimal toggle (same pill pattern as Library | Explorer).
     {
-        const int tog_h = s(26);
         const SIZE full_sz = text_measure(fonts_.body_strong, L"Full");
         const SIZE min_sz = text_measure(fonts_.body_strong, L"Minimal");
+        const int tog_h = std::max<int>(s(26), std::max(full_sz.cy, min_sz.cy) + s(10));
         const int full_w = std::max<int>(full_sz.cx + s(24), s(50));
         const int min_w = std::max<int>(min_sz.cx + s(24), s(76));
         const int left = rc_wordmark_.right + s(12);
@@ -507,13 +546,20 @@ void MainWindow::layout()
     // in TrackListColumn and PlaylistSidebar::FullColumn).
     if (app_)
         playlist_.set_columns_mask(app_->settings().visible_columns & 0x3Fu);
+    playlist_.set_column_widths(app_->settings().playlist_column_widths);
     playlist_.set_bounds(rc_playlist_);
     if (app_)
         playlist_.sync_rows(*app_, app_->queue_revision());
-    if (!minimal) {
+    if (app_)
+        playlist_.set_sort_state(app_->playlist_sort_column(), app_->playlist_sort_descending());
+    if (!minimal || minimal_library_pane()) {
         layout_pane_header();
         track_list_.set_explorer_mode(app_->explorer_mode());
         track_list_.set_visible_columns(app_->settings().visible_columns);
+        track_list_.set_column_widths(app_->explorer_mode()
+                                          ? app_->settings().explorer_column_widths
+                                          : app_->settings().library_column_widths);
+        track_list_.set_sections(current_track_sections(), app_->row_count());
         track_list_.set_bounds(RECT{ rc_pane_.left, rc_pane_header_.bottom, rc_pane_.right,
                                      rc_pane_.bottom });
         rc_empty_action_ = track_list_.empty_action_rect();
@@ -521,6 +567,14 @@ void MainWindow::layout()
         track_list_.set_bounds(RECT{});
     }
     transport_.set_bounds(rc_transport_);
+}
+
+void MainWindow::init_artwork_ready_callback()
+{
+    transport_.set_artwork_ready_callback([this]() {
+        if (hwnd_)
+            PostMessageW(hwnd_, WM_APP_ARTWORK_READY, 0, 0);
+    });
 }
 
 void MainWindow::ensure_mode_min_size()
@@ -572,7 +626,8 @@ void MainWindow::on_minimal_mode_changed()
     pressed_id_ = ID_NONE;
     hover_playlist_row_ = -1;
     playlist_.set_hover(-1);
-    minimal_folders_ = false;
+    minimal_folders_ = app_->minimal_mode();
+    minimal_library_view_ = false;
     if (app_->minimal_mode()) {
         playlist_active_ = true;
         hover_sidebar_ = SidebarHit{};
@@ -593,6 +648,43 @@ void MainWindow::on_minimal_mode_changed()
         UpdateWindow(hwnd_);
 }
 
+std::vector<TrackListSection> MainWindow::current_track_sections() const
+{
+    std::vector<TrackListSection> sections;
+    if (!app_ || app_->explorer_mode() || app_->view_mode() != ViewMode::Folder)
+        return sections;
+    const size_t count = app_->row_count();
+    if (count <= 1)
+        return sections;
+    std::wstring last_folder;
+    bool has_last = false;
+    for (size_t row = 0; row < count; ++row) {
+        const Track* track = app_->visible_track(static_cast<int>(row));
+        if (!track)
+            continue;
+        const std::wstring folder = parent_folder_path(track->path);
+        if (has_last && same_path_ci(folder, last_folder))
+            continue;
+        last_folder = folder;
+        has_last = true;
+        std::wstring label;
+        if (!track->album.empty()) {
+            label = track->artist.empty() ? track->album : track->artist + L" - " + track->album;
+        } else {
+            std::wstring leaf = trimmed_dir(folder);
+            const size_t slash = leaf.find_last_of(L"\\/");
+            if (slash != std::wstring::npos)
+                leaf = leaf.substr(slash + 1);
+            label = leaf.empty() ? L"Unknown album" : leaf;
+        }
+        TrackListSection section;
+        section.row_start = static_cast<int>(row);
+        section.label = std::move(label);
+        sections.push_back(std::move(section));
+    }
+    return sections;
+}
+
 void MainWindow::layout_pane_header()
 {
     crumbs_.clear();
@@ -609,9 +701,9 @@ void MainWindow::layout_pane_header()
     const int cy = (top + bottom) / 2;
 
     // Segmented Library | Explorer toggle, right aligned in the pane header.
-    const int tog_h = s(26);
     const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
     const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
+    const int tog_h = std::max<int>(s(26), std::max(lib_sz.cy, exp_sz.cy) + s(10));
     int lib_w = std::max<int>(lib_sz.cx + s(24), s(64));
     int exp_w = std::max<int>(exp_sz.cx + s(24), s(72));
     const int tog_right = rc_pane_header_.right - s(16);
@@ -1065,7 +1157,7 @@ void MainWindow::on_queue_changed()
             }
         }
     }
-    if (app_->minimal_mode())
+    if (app_->minimal_mode() && playlist_visible())
         playlist_active_ = true;
     else if (!playlist_visible())
         playlist_active_ = false;
@@ -1073,12 +1165,24 @@ void MainWindow::on_queue_changed()
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
+void MainWindow::reveal_playlist_track(int queue_row)
+{
+    if (!app_ || !hwnd_ || queue_row < 0)
+        return;
+    playlist_.reveal_queue_row(queue_row, app_->queue_count());
+    invalidate_playlist();
+}
+
 void MainWindow::on_playback_changed()
 {
     if (!app_ || !hwnd_)
         return;
     sync_sidebar();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    invalidate_transport();
+    if (!app_->minimal_mode() || minimal_library_pane())
+        invalidate_list();
+    if (playlist_visible())
+        invalidate_playlist();
 }
 
 void MainWindow::on_roots_changed()
@@ -1105,6 +1209,7 @@ void MainWindow::on_columns_changed()
         return;
     layout();
     invalidate_list();
+    invalidate_playlist();
 }
 
 void MainWindow::on_playlist_sidebar_changed()
@@ -1129,6 +1234,25 @@ void MainWindow::invalidate_all()
 void MainWindow::invalidate_transport()
 {
     if (hwnd_)
+        InvalidateRect(hwnd_, &rc_transport_, FALSE);
+}
+
+void MainWindow::invalidate_transport_progress()
+{
+    if (!hwnd_)
+        return;
+    const RECT progress = transport_.progress_rect();
+    if (progress.right <= progress.left || progress.bottom <= progress.top) {
+        InvalidateRect(hwnd_, &rc_transport_, FALSE);
+        return;
+    }
+    RECT clipped{ std::max(progress.left, rc_transport_.left),
+                  std::max(progress.top, rc_transport_.top),
+                  std::min(progress.right, rc_transport_.right),
+                  std::min(progress.bottom, rc_transport_.bottom) };
+    if (clipped.right > clipped.left && clipped.bottom > clipped.top)
+        InvalidateRect(hwnd_, &clipped, FALSE);
+    else
         InvalidateRect(hwnd_, &rc_transport_, FALSE);
 }
 
@@ -1253,6 +1377,7 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 
     // Minimal mode: toggle the Music Folders sidebar.
     if (app_->minimal_mode() && rc_btn_minimal_folders_.right > rc_btn_minimal_folders_.left) {
+
         const RECT& r = rc_btn_minimal_folders_;
         const bool hot = hover_id_ == ID_MINIMAL_FOLDERS;
         const bool down = pressed_id_ == ID_MINIMAL_FOLDERS && hot;
@@ -1369,26 +1494,28 @@ void MainWindow::paint_mode_toggle(Canvas& canvas, const Theme& theme) const
     auto S = [&canvas](int v) { return canvas.s(v); };
     if (rc_toggle_.right <= rc_toggle_.left)
         return;
-    const int radius = S(13);
-    canvas.boxed(rc_toggle_.left, rc_toggle_.top, rc_toggle_.right, rc_toggle_.bottom, radius,
-                 theme.control, theme.border);
+    const int outer_h = rc_toggle_.bottom - rc_toggle_.top;
+    canvas.boxed(rc_toggle_.left, rc_toggle_.top, rc_toggle_.right, rc_toggle_.bottom,
+                 outer_h / 2, theme.control, theme.border);
+    const int pad = std::max(1, S(3));
 
     const bool exp = app_->explorer_mode();
     auto draw_segment = [&](const RECT& r, const wchar_t* label, bool active, int id) {
         RECT sr = r;
-        InflateRect(&sr, -S(2), -S(2));
+        InflateRect(&sr, -pad, -pad);
+        const int inner_r = (sr.bottom - sr.top) / 2;
         const bool hot = hover_id_ == id;
         const bool down = hot && pressed_id_ == id;
         if (active) {
             const COLORREF fill = down ? style_accent_pressed(theme)
                                        : (hot ? style_accent_hover(theme) : theme.accent);
-            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, S(11), fill);
-            canvas.text(fonts_.body_strong, label, r, DT_CENTER, theme.on_accent);
+            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
+            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, theme.on_accent);
         } else {
             if (hot)
-                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, S(11),
+                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
                                   style_hover_fill(theme));
-            canvas.text(fonts_.body_strong, label, r, DT_CENTER, hot ? theme.text : theme.text2);
+            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, hot ? theme.text : theme.text2);
         }
     };
     draw_segment(rc_toggle_library_, L"Library", !exp, ID_TOGGLE_LIBRARY);
@@ -1400,26 +1527,28 @@ void MainWindow::paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const
     auto S = [&canvas](int v) { return canvas.s(v); };
     if (!app_ || rc_mode_toggle_.right <= rc_mode_toggle_.left)
         return;
-    const int radius = S(13);
+    const int outer_h = rc_mode_toggle_.bottom - rc_mode_toggle_.top;
     canvas.boxed(rc_mode_toggle_.left, rc_mode_toggle_.top, rc_mode_toggle_.right,
-                 rc_mode_toggle_.bottom, radius, theme.control, theme.border);
+                 rc_mode_toggle_.bottom, outer_h / 2, theme.control, theme.border);
+    const int pad = std::max(1, S(3));
 
     const bool minimal = app_->minimal_mode();
     auto draw_segment = [&](const RECT& r, const wchar_t* label, bool active, int id) {
         RECT sr = r;
-        InflateRect(&sr, -S(2), -S(2));
+        InflateRect(&sr, -pad, -pad);
+        const int inner_r = (sr.bottom - sr.top) / 2;
         const bool hot = hover_id_ == id;
         const bool down = hot && pressed_id_ == id;
         if (active) {
             const COLORREF fill = down ? style_accent_pressed(theme)
                                        : (hot ? style_accent_hover(theme) : theme.accent);
-            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, S(11), fill);
-            canvas.text(fonts_.body_strong, label, r, DT_CENTER, theme.on_accent);
+            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
+            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, theme.on_accent);
         } else {
             if (hot)
-                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, S(11),
+                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
                                   style_hover_fill(theme));
-            canvas.text(fonts_.body_strong, label, r, DT_CENTER, hot ? theme.text : theme.text2);
+            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, hot ? theme.text : theme.text2);
         }
     };
     draw_segment(rc_toggle_full_, L"Full", !minimal, ID_TOGGLE_FULL);
@@ -1681,7 +1810,8 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     };
 
     const bool minimal = app_->minimal_mode();
-    if (!minimal && hits(rc_pane_)) {
+    const bool show_library = !minimal || minimal_library_pane();
+    if (show_library && hits(rc_pane_)) {
         // Main pane background.
         canvas.fill_rect(rc_pane_.left, rc_pane_.top, rc_pane_.right, rc_pane_.bottom,
                          theme.card);
@@ -1690,7 +1820,7 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     if (hits(rc_toolbar_))
         paint_toolbar(canvas, theme);
 
-    if (!minimal) {
+    if (show_library) {
         // Pane header + track list.
         if (hits(rc_pane_header_))
             paint_pane_header(canvas, theme);
@@ -1843,6 +1973,8 @@ void MainWindow::activate_control(int id)
     case ID_MINIMAL_FOLDERS:
         if (app_->minimal_mode()) {
             minimal_folders_ = !minimal_folders_;
+            if (!minimal_folders_)
+                minimal_library_view_ = false;
             hover_sidebar_ = SidebarHit{};
             playlist_.set_hover(-1);
             layout();
@@ -1873,7 +2005,16 @@ void MainWindow::activate_transport(TransportControl control, POINT pt)
     case TransportControl::Next: app_->next_track(); break;
     case TransportControl::Shuffle: app_->toggle_shuffle(); break;
     case TransportControl::Repeat: app_->cycle_repeat(); break;
-    case TransportControl::Queue: app_->toggle_playlist_sidebar(); break;
+    case TransportControl::Queue:
+        if (app_->minimal_mode()) {
+            minimal_library_view_ = !minimal_library_view_;
+            if (minimal_library_view_)
+                minimal_folders_ = true;
+            refresh_after_minimal_view_switch();
+        } else {
+            app_->toggle_playlist_sidebar();
+        }
+        break;
     default: break;
     }
 }
@@ -1947,7 +2088,10 @@ void MainWindow::update_hover(POINT pt)
         track_list_.set_scrollbar_active(hot_scroll, drag_ == DRAG_LIST_THUMB);
         invalidate_list();
     }
-    const int new_col = hit.kind == TrackListHit::Header ? hit.column : -1;
+    const int new_col =
+        hit.kind == TrackListHit::Header && track_list_.column_resize_target_at(pt) < 0
+            ? hit.column
+            : -1;
     if (new_col != hover_header_col_) {
         hover_header_col_ = new_col;
         invalidate_list();
@@ -2076,9 +2220,12 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         }
         const SidebarHit hit = sidebar_.hit_test(pt);
+        const bool reveal_in_minimal = app_->minimal_mode() && minimal_folders_;
         switch (hit.kind) {
         case SidebarHit::AllTracks:
             playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
             if (app_->explorer_mode()) {
                 app_->set_explorer_view(false);
                 app_->set_view_all();
@@ -2095,8 +2242,12 @@ void MainWindow::on_mouse_down(POINT pt)
                 sidebar_.toggle_expanded(hit.root);
                 InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             } else if (app_->explorer_mode()) {
+                if (reveal_in_minimal)
+                    minimal_library_view_ = true;
                 app_->explorer_open_root(hit.root);
             } else {
+                if (reveal_in_minimal)
+                    minimal_library_view_ = true;
                 app_->set_view_folder(static_cast<int64_t>(hit.root),
                                       prefixed_dir(sidebar_.root_path(hit.root)),
                                       sidebar_.root_name(hit.root));
@@ -2104,6 +2255,8 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         case SidebarHit::Child:
             playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
             if (app_->explorer_mode()) {
                 app_->explorer_enter_folder(sidebar_.child_path(hit.root, hit.child));
             } else {
@@ -2114,6 +2267,8 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         case SidebarHit::Playlist:
             playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
             app_->open_saved_playlist(static_cast<int>(hit.playlist));
             return;
         case SidebarHit::SmartHeader:
@@ -2123,6 +2278,8 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         case SidebarHit::SmartGroup:
             playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
             app_->open_smart_group(hit.smart_kind,
                                    sidebar_.smart_group_name(hit.smart_kind, hit.smart_index),
                                    sidebar_.smart_group_artist(hit.smart_kind, hit.smart_index));
@@ -2146,6 +2303,16 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         }
         playlist_active_ = false;
+        const int resize_col = track_list_.column_resize_target_at(pt);
+        if (resize_col >= 0) {
+            drag_ = DRAG_LIST_COLUMN;
+            drag_column_ = resize_col;
+            drag_start_x_ = pt.x;
+            drag_column_start_px_ = track_list_.column_rect(resize_col).right;
+            track_list_.begin_column_resize(resize_col);
+            SetCapture(hwnd_);
+            return;
+        }
         const size_t count = app_->row_count();
         const TrackListHit hit = track_list_.hit_test(pt, count);
         switch (hit.kind) {
@@ -2195,11 +2362,32 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         }
         playlist_active_ = true;
+        const int resize_col = playlist_.column_resize_target_at(pt);
+        if (resize_col >= 0) {
+            drag_ = DRAG_PLAYLIST_COLUMN;
+            drag_column_ = resize_col;
+            drag_start_x_ = pt.x;
+            drag_column_start_px_ = playlist_.column_rect(resize_col).right;
+            playlist_.begin_column_resize(resize_col);
+            SetCapture(hwnd_);
+            return;
+        }
         const size_t count = app_->queue_count();
         const PlaylistHit hit = playlist_.hit_test(pt, count);
         switch (hit.kind) {
+        case PlaylistHit::Header:
+            if (hit.column >= 0)
+                app_->sort_playlist_by_column(hit.column);
+            return;
         case PlaylistHit::Row:
             playlist_.set_selected(hit.row, count, false);
+            drag_ = DRAG_PLAYLIST_ROW;
+            drag_column_ = hit.row;
+            drag_start_x_ = pt.x;
+            drag_start_y_ = pt.y;
+            playlist_drag_started_ = false;
+            playlist_drop_index_ = -1;
+            SetCapture(hwnd_);
             invalidate_playlist();
             return;
         case PlaylistHit::Scrollbar:
@@ -2240,6 +2428,7 @@ void MainWindow::on_mouse_down(POINT pt)
                 drag_ = DRAG_SEEK;
                 SetCapture(hwnd_);
                 app_->seek_to(transport_.seek_fraction_at(pt.x) * st.duration_sec);
+                last_seek_commit_ms_ = GetTickCount64();
                 hover_transport_ = c;
                 invalidate_transport();
             }
@@ -2381,7 +2570,13 @@ void MainWindow::on_mouse_move(POINT pt)
     case DRAG_SEEK: {
         const TransportState st = app_->transport_state();
         if (st.player_state != PlayerState::Stopped && st.duration_sec > 0.0) {
-            app_->seek_to(transport_.seek_fraction_at(pt.x) * st.duration_sec);
+            const uint64_t now = GetTickCount64();
+            // Throttle real decoder/WASAPI seeks while dragging; the final
+            // position is committed on mouse up.
+            if (now - last_seek_commit_ms_ >= 100) {
+                app_->seek_to(transport_.seek_fraction_at(pt.x) * st.duration_sec);
+                last_seek_commit_ms_ = now;
+            }
             hover_transport_ = TransportControl::SeekTrack;
             invalidate_transport();
         }
@@ -2419,6 +2614,40 @@ void MainWindow::on_mouse_move(POINT pt)
         sidebar_.scroll_from_thumb_top(pt.y - drag_grab_offset_);
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
         return;
+    case DRAG_LIST_COLUMN: {
+        const RECT cr = track_list_.column_rect(drag_column_);
+        if (cr.right > cr.left) {
+            const int new_right = drag_column_start_px_ + (pt.x - drag_start_x_);
+            track_list_.resize_column_to_px(drag_column_, new_right - cr.left);
+            invalidate_list();
+        }
+        return;
+    }
+    case DRAG_PLAYLIST_COLUMN: {
+        const RECT cr = playlist_.column_rect(drag_column_);
+        if (cr.right > cr.left) {
+            const int new_right = drag_column_start_px_ + (pt.x - drag_start_x_);
+            playlist_.resize_column_to_px(drag_column_, new_right - cr.left);
+            invalidate_playlist();
+        }
+        return;
+    }
+    case DRAG_PLAYLIST_ROW: {
+        const int threshold = std::max(1, s(4));
+        if (!playlist_drag_started_ &&
+            (std::abs(pt.x - drag_start_x_) >= threshold ||
+             std::abs(pt.y - drag_start_y_) >= threshold)) {
+            playlist_drag_started_ = true;
+        }
+        if (playlist_drag_started_) {
+            const size_t count = app_->queue_count();
+            const int drop = playlist_.drop_index_at_y(pt.y, count);
+            playlist_drop_index_ = drop;
+            playlist_.set_drag_state(true, drag_column_, drop);
+            invalidate_playlist();
+        }
+        return;
+    }
     default:
         break;
     }
@@ -2448,12 +2677,36 @@ void MainWindow::on_mouse_up(POINT pt)
             app_->set_volume(st.volume, true);
             volume_indicator_until_ms_ = GetTickCount64() + kVolumeIndicatorMs;
         } else if (finished == DRAG_SEEK) {
+            const TransportState st = app_->transport_state();
+            if (st.player_state != PlayerState::Stopped && st.duration_sec > 0.0)
+                app_->seek_to(transport_.seek_fraction_at(pt.x) * st.duration_sec);
+            last_seek_commit_ms_ = 0;
             app_->persist_session();
         } else if (finished == DRAG_LIST_THUMB) {
             track_list_.set_scrollbar_active(false, false);
         } else if (finished == DRAG_PLAYLIST_THUMB) {
             playlist_.set_scrollbar_active(false, false);
+        } else if (finished == DRAG_LIST_COLUMN) {
+            if (app_->explorer_mode())
+                app_->set_explorer_column_widths(track_list_.column_widths());
+            else
+                app_->set_library_column_widths(track_list_.column_widths());
+        } else if (finished == DRAG_PLAYLIST_COLUMN) {
+            app_->set_playlist_column_widths(playlist_.column_widths());
+        } else if (finished == DRAG_PLAYLIST_ROW) {
+            playlist_.set_drag_state(false, -1, -1);
+            if (playlist_drag_started_ && drag_column_ >= 0 && playlist_drop_index_ >= 0) {
+                const int from = drag_column_;
+                const int drop = playlist_drop_index_;
+                const int to = drop > from ? drop - 1 : drop;
+                const int count = static_cast<int>(app_->queue_count());
+                if (to >= 0 && to < count && to != from)
+                    app_->move_queue_row(from, to);
+            }
+            playlist_drag_started_ = false;
+            playlist_drop_index_ = -1;
         }
+        drag_column_ = -1;
         InvalidateRect(hwnd_, nullptr, FALSE);
         mouse_tracking_ = false;
         update_hover(pt);
@@ -2662,7 +2915,7 @@ void MainWindow::on_key_down(WPARAM vk)
         return;
     }
 
-    if (app_->minimal_mode())
+    if (app_->minimal_mode() && playlist_visible())
         playlist_active_ = true;
 
     if (search_focused_) {
@@ -2741,7 +2994,7 @@ void MainWindow::on_key_down(WPARAM vk)
         }
     }
 
-    if (app_->minimal_mode()) {
+    if (app_->minimal_mode() && !minimal_library_pane()) {
         switch (vk) {
         case VK_SPACE:
             app_->toggle_play_pause();
@@ -3145,6 +3398,7 @@ void MainWindow::show_column_menu(POINT screen_pt)
     const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
     const uint32_t mask = app_->settings().visible_columns;
     const bool exp_mask_empty = (mask & kExplorerColumnsMask) == 0;
+    enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001, CMD_DEFAULT_SORT = 1002 };
     std::vector<ThemedMenuSpec> specs;
     for (int c = 0; c < ncols; ++c) {
         const bool checked = exp ? (exp_mask_empty ? c == 0 : (mask & track_list_column_bit(c)) != 0)
@@ -3155,10 +3409,27 @@ void MainWindow::show_column_menu(POINT screen_pt)
         spec.checked = checked;
         specs.push_back(std::move(spec));
     }
+    specs.push_back({ L"", 0, true });
+    specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
+    specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
+    specs.push_back({ L"Default sort order", CMD_DEFAULT_SORT });
 
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
-    if (cmd >= 1 && cmd <= ncols) {
+    if (cmd == CMD_DEFAULT_SORT)
+        app_->reset_view_sort_default();
+    else if (cmd == CMD_AUTOFIT) {
+        const std::vector<int> widths = track_list_.auto_fit_widths(*app_, exp ? app_ : nullptr);
+        if (exp)
+            app_->set_explorer_column_widths(widths);
+        else
+            app_->set_library_column_widths(widths);
+    } else if (cmd == CMD_DEFAULT_WIDTHS) {
+        if (exp)
+            app_->set_explorer_column_widths({});
+        else
+            app_->set_library_column_widths({});
+    } else if (cmd >= 1 && cmd <= ncols) {
         const uint32_t bit = track_list_column_bit(cmd - 1);
         uint32_t next = mask;
         if (exp && exp_mask_empty) {
@@ -3185,6 +3456,7 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
         L"#", L"Title", L"Artist", L"Album", L"Duration", L"Format",
     };
     const uint32_t mask = app_->settings().visible_columns;
+    enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001, CMD_DEFAULT_ORDER = 1002 };
     std::vector<ThemedMenuSpec> specs;
     for (int c = 0; c < PlaylistSidebar::FCOL_COUNT; ++c) {
         ThemedMenuSpec spec;
@@ -3193,8 +3465,19 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
         spec.checked = (mask & track_list_column_bit(c)) != 0;
         specs.push_back(std::move(spec));
     }
+    specs.push_back({ L"", 0, true });
+    specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
+    specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
+    specs.push_back({ L"Default order", CMD_DEFAULT_ORDER });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
-    if (cmd >= 1 && cmd <= PlaylistSidebar::FCOL_COUNT) {
+    if (cmd == CMD_DEFAULT_ORDER) {
+        app_->reset_playlist_order();
+        invalidate_playlist();
+    } else if (cmd == CMD_AUTOFIT) {
+        app_->set_playlist_column_widths(playlist_.auto_fit_widths(*app_));
+    } else if (cmd == CMD_DEFAULT_WIDTHS) {
+        app_->set_playlist_column_widths({});
+    } else if (cmd >= 1 && cmd <= PlaylistSidebar::FCOL_COUNT) {
         const uint32_t next = mask ^ track_list_column_bit(cmd - 1);
         if ((next & 0x3Fu) != 0)
             app_->set_visible_columns(next);
@@ -3512,8 +3795,12 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
 {
     if (!app_)
         return IDC_ARROW;
-    if (drag_ == DRAG_SPLITTER || drag_ == DRAG_SPLITTER_RIGHT)
+    if (drag_ == DRAG_SPLITTER || drag_ == DRAG_SPLITTER_RIGHT ||
+        drag_ == DRAG_LIST_COLUMN || drag_ == DRAG_PLAYLIST_COLUMN) {
         return IDC_SIZEWE;
+    }
+    if (drag_ == DRAG_PLAYLIST_ROW)
+        return playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
     if (drag_ != DRAG_NONE || list_pressed_)
         return IDC_HAND;
     const int id = control_at(pt);
@@ -3531,8 +3818,9 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         return sidebar_.hit_test(pt).kind != SidebarHit::None ? IDC_HAND : IDC_ARROW;
     }
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
-        if (playlist_.full_mode() && point_in(playlist_.columns_rect(), pt))
-            return IDC_HAND;
+        if (playlist_.full_mode() && point_in(playlist_.columns_rect(), pt)) {
+            return playlist_.column_resize_target_at(pt) >= 0 ? IDC_SIZEWE : IDC_HAND;
+        }
         const PlaylistHit hit = playlist_.hit_test(pt, app_->queue_count());
         if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack)
             return IDC_HAND;
@@ -3544,6 +3832,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
                    : IDC_ARROW;
     }
     if (point_in(track_list_.bounds(), pt)) {
+        if (track_list_.column_resize_target_at(pt) >= 0)
+            return IDC_SIZEWE;
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
         if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar ||
             hit.kind == TrackListHit::ScrollTrack)
@@ -3608,6 +3898,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     if (msg == WM_APP_SCAN_DONE) {
         if (app_)
             app_->on_scan_done();
+        return 0;
+    }
+    if (msg == WM_APP_ARTWORK_READY) {
+        invalidate_transport();
         return 0;
     }
     if (msg == app_show_main_message()) {
@@ -3698,7 +3992,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_TIMER:
         if (wparam == 1 && app_) {
             app_->on_timer();
-            if (app_->scanning()) {
+            if (app_->scanning() && is_foreground_active()) {
                 ++scan_tick_;
                 invalidate_toolbar();
             }
@@ -3879,10 +4173,14 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_CAPTURECHANGED:
         if (reinterpret_cast<HWND>(lparam) != hwnd_) {
             drag_ = DRAG_NONE;
+            drag_column_ = -1;
+            playlist_drag_started_ = false;
+            playlist_drop_index_ = -1;
             pressed_id_ = ID_NONE;
             pressed_transport_ = TransportControl::None;
             track_list_.set_scrollbar_active(false, false);
             playlist_.set_scrollbar_active(false, false);
+            playlist_.set_drag_state(false, -1, -1);
             cancel_list_press();
             InvalidateRect(hwnd_, nullptr, FALSE);
         }

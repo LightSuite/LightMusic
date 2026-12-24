@@ -31,7 +31,7 @@ if (Test-Path (Join-Path $Root "docs\screenshots")) {
 }
 Copy-Item (Join-Path $Root "src\*") (Join-Path $Stage "src") -Recurse
 Copy-Item (Join-Path $Root "third_party\*") (Join-Path $Stage "third_party") -Recurse
-Get-ChildItem (Join-Path $Root "third_party") -Filter "*.o" -Recurse -ErrorAction SilentlyContinue |
+Get-ChildItem (Join-Path $Stage "third_party") -Filter "*.o" -Recurse -ErrorAction SilentlyContinue |
     Remove-Item -Force -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "LICENSE") $Stage
 
@@ -39,7 +39,13 @@ $OutDir = if ($BackupDir) { $BackupDir } else { Join-Path $Root "dist" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $Zip = Join-Path $OutDir "LightMusic-v$Version-win64.zip"
 if (Test-Path $Zip) { Remove-Item $Zip -Force }
-Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Zip
+$hasTar = Get-Command tar.exe -ErrorAction SilentlyContinue
+if ($hasTar) {
+    & tar.exe -a -cf $Zip -C $Stage .
+    if ($LASTEXITCODE -ne 0) { throw "Zip packaging failed" }
+} else {
+    Compress-Archive -Path (Join-Path $Stage "*") -DestinationPath $Zip
+}
 Remove-Item $Stage -Recurse -Force
 $ZipHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$Zip.sha256" -Value "$ZipHash  $(Split-Path $Zip -Leaf)" -Encoding ASCII

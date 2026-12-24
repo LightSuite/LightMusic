@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 
 #include "cover_art.h"
@@ -59,10 +60,15 @@ public:
     static int snap_volume(int volume);
     bool in_seek_hit(POINT pt) const;
     bool in_volume_hit(POINT pt) const;
+    // Client rect covering elapsed, seek bar and total (for timer repaints).
+    RECT progress_rect() const;
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TransportState& state,
                TransportControl hover, TransportControl pressed, bool dragging_seek,
                bool dragging_volume, bool show_volume_indicator) const;
+
+    // Background artwork decode completion notification (worker thread).
+    void set_artwork_ready_callback(std::function<void()> callback);
 
 private:
     void relayout();

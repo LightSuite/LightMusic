@@ -21,9 +21,10 @@ public:
 };
 
 struct PlaylistHit {
-    enum Kind { None, Clear, Row, Scrollbar, ScrollTrack };
+    enum Kind { None, Clear, Row, Header, Scrollbar, ScrollTrack };
     Kind kind = None;
     int row = -1;
+    int column = -1;
 };
 
 // Right playlist sidebar: header ("PLAYLIST", track count, Clear button) plus
@@ -59,6 +60,16 @@ public:
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
     uint32_t columns_mask() const { return columns_mask_; }
+    void set_sort_state(int column, bool descending);
+    void set_drag_state(bool active, int source_row, int drop_index);
+    int drop_index_at_y(int y, size_t count) const;
+    void set_column_widths(const std::vector<int>& logical_widths);
+    const std::vector<int>& column_widths() const { return custom_widths_; }
+    int column_resize_target_at(POINT pt) const;
+    RECT column_rect(int column) const;
+    void begin_column_resize(int column);
+    void resize_column_to_px(int column, int pixel_width);
+    std::vector<int> auto_fit_widths(const QueueRowModel& model) const;
     bool full_mode() const { return full_mode_; }
 
     RECT bounds() const { return bounds_; }
@@ -78,6 +89,7 @@ public:
     int scroll_row() const { return first_row_; }
     void scroll_rows(int delta, size_t count);
     void scroll_to_show(int row, size_t count);
+    void reveal_queue_row(int queue_row, size_t count);
     void clamp(size_t count, bool reset_scroll);
     void reset();
 
@@ -115,6 +127,12 @@ private:
     RECT full_cols_[FCOL_COUNT]{};
     bool full_mode_ = false;
     uint32_t columns_mask_ = 0x3Fu; // bits per FullColumn, default all visible
+    std::vector<int> custom_widths_; // logical px per FullColumn; empty = default
+    int sort_column_ = -1;
+    bool sort_desc_ = false;
+    bool drag_active_ = false;
+    int drag_source_row_ = -1;
+    int drag_drop_index_ = -1;
     int row_h_ = 26;
     int header_h_ = 40;
     int columns_h_ = 0;

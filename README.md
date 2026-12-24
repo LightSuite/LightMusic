@@ -16,7 +16,6 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightMusic?style=for-the-badge&color=blue" alt="MIT License"></a>
 </p>
 <p align="center">
-  <a href="#demo">Demo</a> -
   <a href="#features">Features</a> -
   <a href="#download">Download</a> -
   <a href="#usage">Usage</a> -
@@ -26,12 +25,6 @@
 
 Native C++17 / Win32 portable player with WASAPI shared-mode playback, statically linked decoders and a custom light/dark UI following the Windows accent.
 
-## Demo
-
-<p align="center">
-  <img src="docs/screenshots/demo.gif" alt="LightMusic demo: adding folders to the playlist and switching Full to Minimal" width="640">
-</p>
-
 ## Features
 
 - **Library**: instant search, source sidebar (`All Tracks`, smart views, `Playlists`, `Music Folders`), virtualized sortable table, multi-select and rubber-band selection, show/hide columns.
@@ -40,7 +33,7 @@ Native C++17 / Win32 portable player with WASAPI shared-mode playback, staticall
 - **Global media keys**: play/pause, next and previous work system-wide, even unfocused or in the tray.
 - **Playlist**: album/folder section headers (`Artist - Album`) appear automatically when folders or albums are added; right-click menus are consistent across folders, tracks, playlist rows, saved playlists and smart groups. Folder `Play` replaces the queue with that folder and plays.
 - **ReplayGain**: tag gain (track/album), on-the-fly analysis, preamps, default fallback.
-- **Options**: native title bar and live-applied settings: theme (`System | Light | Dark`), zoom bar 70-130% (default 110), tray icon, Start/Desktop shortcuts, `Open with` associations, audio and ReplayGain settings.
+- **Options**: custom caption and live-applied settings: theme (`System | Light | Dark`), zoom bar 70-130% in 5% steps (default 120), tray icon, Start/Desktop shortcuts, `Open with` associations, audio and ReplayGain settings.
 - **Full / Minimal**: Minimal is playlist-only with a `Music Folders` button that unfolds the folder sidebar; explorer view (`Library | Explorer`) is optional.
 - **Extras**: embedded + sidecar cover art, themed app/taskbar/tray icon, saved `.m3u8` playlists, drag-and-drop, single instance with file forwarding, LightAPO status chip when installed.
 - **Fast**: shared immutable library snapshot, queue references instead of Track copies, dirty-rect painting, reused DirectWrite/GDI surface. Measured while playing 2,775 tracks: ~1% of one core, ~18 MB private RAM, no steady disk writes.

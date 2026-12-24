@@ -829,6 +829,9 @@ void test_settings()
     s.window_h = 900;
     s.library_roots = {L"C:\\M\u00FAsica\\\u00DCn\u00EFcode \u97F3\u697D", L"D:\\Library\\Rock & Roll"};
     s.zoom_percent = 125;
+    s.library_column_widths = {40, 260, 180, 170, 60, 58, 74, 72, 250};
+    s.explorer_column_widths = {220, 200, 180, 170, 60, 58, 74, 72};
+    s.playlist_column_widths = {40, 260, 180, 170, 60, 60};
     const std::wstring ini = settings_to_ini(s);
     CHECK(ini.find(L"root=C:\\M\u00FAsica") != std::wstring::npos);
     const AppSettings back = settings_from_ini(ini);
@@ -843,7 +846,16 @@ void test_settings()
     CHECK_EQ(back.window_w, s.window_w);
     CHECK_EQ(back.window_h, s.window_h);
     CHECK_EQ(back.zoom_percent, 125);
+    CHECK(back.library_column_widths == s.library_column_widths);
+    CHECK(back.explorer_column_widths == s.explorer_column_widths);
+    CHECK(back.playlist_column_widths == s.playlist_column_widths);
     CHECK(back.library_roots == s.library_roots);
+    CHECK(settings_from_ini(L"library_column_widths=40, 260, 180\n").library_column_widths.size() ==
+          static_cast<size_t>(3));
+    CHECK(settings_from_ini(L"library_column_widths=40,abc\n").library_column_widths.empty());
+    CHECK(settings_from_ini(L"playlist_column_widths=5,5000\n").playlist_column_widths[0] == 20);
+    CHECK(settings_from_ini(L"playlist_column_widths=5,5000\n").playlist_column_widths[1] == 2000);
+    CHECK(AppSettings{}.library_column_widths.empty());
 
     const std::wstring text = L"\uFEFFvolume = 150\r\n"
                               L"repeat_mode=9\r\n"
@@ -890,11 +902,11 @@ void test_settings()
     CHECK_EQ(settings_from_ini(L"zoom_percent=200\n").zoom_percent, 130);
     CHECK_EQ(settings_from_ini(L"zoom_percent=10\n").zoom_percent, 70);
     CHECK_EQ(settings_from_ini(L"zoom_percent=110\n").zoom_percent, 110);
-    CHECK_EQ(settings_from_ini(L"font_scale=0\n").zoom_percent, 97);
-    CHECK_EQ(settings_from_ini(L"font_scale=1\n").zoom_percent, 110);
-    CHECK_EQ(settings_from_ini(L"font_scale=2\n").zoom_percent, 128);
+    CHECK_EQ(settings_from_ini(L"font_scale=0\n").zoom_percent, 88);
+    CHECK_EQ(settings_from_ini(L"font_scale=1\n").zoom_percent, 100);
+    CHECK_EQ(settings_from_ini(L"font_scale=2\n").zoom_percent, 116);
     CHECK_EQ(settings_from_ini(L"font_scale=2\nzoom_percent=105\n").zoom_percent, 105);
-    CHECK_EQ(AppSettings{}.zoom_percent, 110);
+    CHECK_EQ(AppSettings{}.zoom_percent, 120);
 }
 
 void test_scan()
@@ -1719,6 +1731,28 @@ void test_queue_snapshot()
     CHECK(big.track_at(3) != nullptr && big.track_at(3)->title == L"T121");
     big.clear();
     CHECK(big.empty());
+
+    // Manual playlist move keeps the currently playing track.
+    PlayQueue moved;
+    moved.set_items(make_queue_items(5), 2);
+    moved.move_item(0, 4);
+    CHECK(moved.track_at(0) != nullptr && moved.track_at(0)->title == L"T1");
+    CHECK(moved.track_at(4) != nullptr && moved.track_at(4)->title == L"T0");
+    CHECK_EQ(moved.current_index(), 1);
+    CHECK(moved.current() != nullptr && moved.current()->title == L"T2");
+    moved.move_item(4, 0);
+    CHECK(moved.track_at(0) != nullptr && moved.track_at(0)->title == L"T0");
+    CHECK_EQ(moved.current_index(), 2);
+
+    // Full reorder by permutation maps the current row and keeps snapshot data.
+    auto snap = std::make_shared<const std::vector<Track>>(make_queue_items(4));
+    PlayQueue reordered;
+    reordered.set_snapshot_items(snap, {0, 1, 2, 3}, 1);
+    CHECK(reordered.reorder({3, 1, 0, 2}));
+    CHECK(reordered.track_at(0) != nullptr && reordered.track_at(0)->title == L"T3");
+    CHECK(reordered.track_at(1) != nullptr && reordered.track_at(1)->title == L"T1");
+    CHECK_EQ(reordered.current_index(), 1);
+    CHECK(!reordered.reorder({0, 1, 1, 2}));
 }
 
 void test_tags_media()

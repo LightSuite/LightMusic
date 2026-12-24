@@ -26,7 +26,7 @@ struct AppSettings {
     bool log_volume = false; // logarithmic volume curve
     bool fade_enabled = false; // fade between tracks
     int fade_seconds = 3; // 0..30
-    int zoom_percent = 110; // UI zoom level, 70..130% (110 = default size)
+    int zoom_percent = 120; // UI zoom level, 70..130% (100 = 1:1, 120 = default)
     // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
     // present, on-the-fly analysis otherwise, default gain as last resort.
     bool replaygain_enabled = false;
@@ -36,6 +36,10 @@ struct AppSettings {
     bool replaygain_use_tags = true;
     double replaygain_preamp_tags_db = 0.0;
     bool replaygain_album_source = false; // false = track/file gain
+    // Per-column logical widths (empty = default flexible layout).
+    std::vector<int> library_column_widths;  // TrackListColumn order
+    std::vector<int> explorer_column_widths; // Explorer column order
+    std::vector<int> playlist_column_widths; // PlaylistSidebar::FullColumn order
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
 };

@@ -65,6 +65,7 @@ private:
     IDWriteBitmapRenderTarget* text_target_ = nullptr;
     int w_ = 0;
     int h_ = 0;
+    int stride_ = 0;
     int ox_ = 0;
     int oy_ = 0;
     int dpi_ = 96;

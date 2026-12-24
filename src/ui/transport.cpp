@@ -147,6 +147,15 @@ bool Transport::in_volume_hit(POINT pt) const
     return point_in(rc_volume_hit_, pt);
 }
 
+RECT Transport::progress_rect() const
+{
+    if (rc_seek_line_.right <= rc_seek_line_.left)
+        return RECT{};
+    const int pad = MulDiv(12, dpi_, 96);
+    return RECT{ rc_elapsed_.left - pad, rc_seek_line_.top - pad, rc_total_.right + pad,
+                 rc_seek_line_.bottom + pad };
+}
+
 double Transport::seek_fraction_at(int x) const
 {
     const int width = std::max(1, static_cast<int>(rc_seek_line_.right - rc_seek_line_.left));
@@ -160,6 +169,11 @@ int Transport::volume_at_x(int x) const
     const int width = static_cast<int>(rc_volume_line_.right - rc_volume_line_.left);
     const double frac = std::clamp(static_cast<double>(x - rc_volume_line_.left) / width, 0.0, 1.0);
     return snap_volume(static_cast<int>(std::lround(frac * 100.0)));
+}
+
+void Transport::set_artwork_ready_callback(std::function<void()> callback)
+{
+    cover_art_.set_on_ready(std::move(callback));
 }
 
 void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
@@ -278,11 +292,19 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             const int cover_top = std::clamp(block_cy - cover_edge / 2, min_top, max_top);
             const RECT cover_rect{ title_left, cover_top, title_left + cover_edge,
                                    cover_top + cover_edge };
-            bool shown = cover_art_.paint(canvas, theme, state.now_path, cover_rect, 4);
-            if (!shown) {
+            const int edge_px = cover_rect.right - cover_rect.left;
+            const bool cover_in_clip =
+                cover_rect.right > canvas.origin_x() &&
+                cover_rect.left < canvas.origin_x() + canvas.width() &&
+                cover_rect.bottom > canvas.origin_y() &&
+                cover_rect.top < canvas.origin_y() + canvas.height();
+            const bool has_art = cover_art_.has_art(state.now_path, edge_px);
+            bool shown = has_art;
+            if (has_art && cover_in_clip) {
+                shown = cover_art_.paint(canvas, theme, state.now_path, cover_rect, 4);
+            } else if (!has_art && cover_in_clip) {
                 // No embedded/sidecar art: show the themed app icon instead
                 // of an empty slot (cached per accent + pixel size).
-                const int edge_px = cover_rect.right - cover_rect.left;
                 if (!fallback_icon_ || fallback_accent_ != theme.accent || fallback_px_ != edge_px) {
                     if (fallback_icon_)
                         DestroyIcon(fallback_icon_);

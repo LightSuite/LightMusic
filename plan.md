@@ -491,3 +491,16 @@ Next iterations (continuing the plan):
       slot instead of blank.
 - [x] Remove the Stop button.
 - [x] Shuffle left of Previous and Repeat right of Next (center cluster).
+
+### Feedback pass (2026-12-24)
+- [x] Minimal mode Music Folders toggle defaults ON; sidebar source clicks
+      (All Tracks, smart groups, folders, saved playlists) show the selected
+      library view in the center; transport queue button toggles back to the
+      playlist.
+- [x] Playlist (Minimal table and Full sidebar) supports column sorting,
+      drag-and-drop row reordering, Auto-fit/Default column widths and
+      Default order; Library/Explorer header menus include Default sort order.
+- [x] Library folder view groups tracks by subfolder/album with section
+      headers while preserving the chosen sort inside each folder.
+- [x] Switching Minimal/Full reuses the loaded/cached library instead of
+      rescanning; only an empty library triggers a scan on first switch.

@@ -93,6 +93,40 @@ void apply_double_clamped(const std::wstring& value, double lo, double hi, doubl
         target = parsed;
 }
 
+bool parse_width_list(const std::wstring& value, std::vector<int>& out)
+{
+    std::vector<int> parsed_widths;
+    size_t pos = 0;
+    while (pos <= value.size()) {
+        size_t comma = value.find(L',', pos);
+        if (comma == std::wstring::npos)
+            comma = value.size();
+        const std::wstring token = trim_ws(value.substr(pos, comma - pos));
+        pos = comma + 1;
+        if (token.empty())
+            continue;
+        long long parsed = 0;
+        if (!parse_int(token, parsed) || !fits_int(parsed))
+            return false;
+        parsed_widths.push_back(static_cast<int>(std::clamp(parsed, 20LL, 2000LL)));
+        if (comma == value.size())
+            break;
+    }
+    out = std::move(parsed_widths);
+    return true;
+}
+
+std::wstring format_width_list(const std::vector<int>& widths)
+{
+    std::wstring out;
+    for (size_t i = 0; i < widths.size(); ++i) {
+        if (i > 0)
+            out.push_back(L',');
+        out += std::to_wstring(widths[i]);
+    }
+    return out;
+}
+
 void apply_window_pos(const std::wstring& value, int fallback, int& target)
 {
     long long parsed = 0;
@@ -161,6 +195,12 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"rg_use_tags", settings.replaygain_use_tags ? 1 : 0);
     db_line(L"rg_preamp_tags_db", settings.replaygain_preamp_tags_db);
     int_line(L"rg_album_source", settings.replaygain_album_source ? 1 : 0);
+    if (!settings.library_column_widths.empty())
+        line(L"library_column_widths", format_width_list(settings.library_column_widths));
+    if (!settings.explorer_column_widths.empty())
+        line(L"explorer_column_widths", format_width_list(settings.explorer_column_widths));
+    if (!settings.playlist_column_widths.empty())
+        line(L"playlist_column_widths", format_width_list(settings.playlist_column_widths));
     for (const std::wstring& root : settings.library_roots) {
         line(L"root", root);
     }
@@ -246,17 +286,17 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"fade_seconds") {
             apply_int_clamped(value, 0, 30, 3, settings.fade_seconds);
         } else if (key == L"zoom_percent") {
-            long long parsed = 110;
+            long long parsed = 120;
             if (parse_int(value, parsed)) {
                 settings.zoom_percent = std::clamp(static_cast<int>(parsed), 70, 130);
                 has_zoom_percent = true;
             }
         } else if (key == L"font_scale") {
-            // Legacy config: 0 small, 1 medium, 2 large (110 = medium/default).
+            // Legacy config: 0 small, 1 medium, 2 large (100 = medium/default).
             if (!has_zoom_percent) {
                 long long legacy = 1;
                 if (parse_int(value, legacy)) {
-                    settings.zoom_percent = legacy == 0 ? 97 : (legacy == 2 ? 128 : 110);
+                    settings.zoom_percent = legacy == 0 ? 88 : (legacy == 2 ? 116 : 100);
                 }
             }
         } else if (key == L"rg_enabled") {
@@ -273,6 +313,18 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_double_clamped(value, -30.0, 30.0, 0.0, settings.replaygain_preamp_tags_db);
         } else if (key == L"rg_album_source") {
             apply_bool(value, false, settings.replaygain_album_source);
+        } else if (key == L"library_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.library_column_widths = std::move(widths);
+        } else if (key == L"explorer_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.explorer_column_widths = std::move(widths);
+        } else if (key == L"playlist_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.playlist_column_widths = std::move(widths);
         } else if (key == L"root") {
             if (!value.empty()) {
                 settings.library_roots.push_back(value);

@@ -11,7 +11,8 @@
 
 namespace {
 
-constexpr const char* kSessionMagic = "LMSESSION 1";
+constexpr const char* kSessionMagicPaths = "LMSESSION 2";
+constexpr const char* kSessionMagicLegacy = "LMSESSION 1";
 
 std::wstring session_path()
 {
@@ -77,13 +78,17 @@ bool load_queue_session(QueueSession& out)
     };
 
     std::string line;
-    if (!next_line(line) || line != kSessionMagic)
+    if (!next_line(line))
+        return false;
+    const bool paths_format = line == kSessionMagicPaths;
+    if (!paths_format && line != kSessionMagicLegacy)
         return false;
 
     int current = -1;
     double position = 0.0;
+    const char* marker = paths_format ? "PATHS" : "QUEUE";
     while (next_line(line)) {
-        if (line == "QUEUE")
+        if (line == marker)
             break;
         const size_t eq = line.find('=');
         if (eq == std::string::npos)
@@ -95,8 +100,28 @@ bool load_queue_session(QueueSession& out)
         else if (key == "position")
             parse_double_line(value, position);
     }
+    if (line != marker)
+        return false;
 
-    if (line != "QUEUE" || pos >= data.size())
+    if (paths_format) {
+        std::vector<std::wstring> paths;
+        while (next_line(line)) {
+            if (line.empty())
+                continue;
+            paths.push_back(lm_utf8_to_wide(line));
+        }
+        if (paths.empty())
+            return false;
+        if (current < 0 || current >= static_cast<int>(paths.size()))
+            current = 0;
+        out.paths = std::move(paths);
+        out.current_index = current;
+        out.position_sec = position > 0.0 ? position : 0.0;
+        out.valid = true;
+        return true;
+    }
+
+    if (pos >= data.size())
         return false;
     std::vector<Track> tracks;
     if (!deserialize_library_cache(data.substr(pos), tracks))
@@ -113,25 +138,31 @@ bool load_queue_session(QueueSession& out)
     return true;
 }
 
-bool save_queue_session(const std::vector<Track>& tracks, int current_index, double position_sec)
+bool save_queue_session(const std::vector<std::wstring>& paths, int current_index,
+                        double position_sec)
 {
     const std::wstring path = session_path();
     if (path.empty())
         return false;
-    if (current_index < 0 || current_index >= static_cast<int>(tracks.size()))
-        current_index = tracks.empty() ? -1 : 0;
+    if (current_index < 0 || current_index >= static_cast<int>(paths.size()))
+        current_index = paths.empty() ? -1 : 0;
     if (position_sec < 0.0 || position_sec != position_sec)
         position_sec = 0.0;
 
     std::string data;
-    data += kSessionMagic;
+    data += kSessionMagicPaths;
     data += "\ncurrent=";
     data += std::to_string(current_index);
     data += "\nposition=";
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.3f", position_sec);
     data += buf;
-    data += "\nQUEUE\n";
-    data += serialize_library_cache(tracks);
+    data += "\nPATHS\n";
+    for (const std::wstring& item : paths) {
+        if (item.empty())
+            continue;
+        data += lm_wide_to_utf8(item);
+        data.push_back('\n');
+    }
     return lm_write_file_atomic(path, data);
 }

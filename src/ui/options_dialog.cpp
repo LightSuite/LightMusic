@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include "app_icon.h"
 #include "gfx.h"
 #include "shell_integration.h"
 #include "text.h"
@@ -75,10 +76,12 @@ struct Card {
 // Logical dialog geometry (see layout_dialog for the two-column grid).
 constexpr int kWinW = 760;
 constexpr int kWinH = 520;
+constexpr int kCaptionH = 32;
+constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
 constexpr int kColGap = 12;
 constexpr int kCardGap = 10;
-constexpr DWORD kOptionsStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+constexpr DWORD kOptionsStyle = WS_POPUP;
 constexpr int kCardTop = 10;
 constexpr int kSectionH = 16;
 constexpr int kSectionGap = 4;
@@ -100,6 +103,7 @@ struct OptionsState {
     double font_factor = 1.0;
     Theme theme;
     UiFonts fonts;
+    UiFont caption_font; // native title-bar size, independent of app zoom
     int dpi = 96;
     AppSettings working;
     std::function<void(const AppSettings&)> on_change;
@@ -108,14 +112,22 @@ struct OptionsState {
     bool shortcut_desktop = false;
     bool suppress_edit_events = false;
     bool slider_drag = false;
+    RECT drag_slider_track_screen{};
     std::vector<Row> rows;
     std::vector<Card> cards;
     std::vector<RECT> separators;
     int hover_row = R_NONE;
     int pressed_row = R_NONE;
+    int caption_hover = 0;   // 1 = minimize, 2 = close
+    int caption_pressed = 0;
     bool tracking = false;
     RECT rc_assoc_desc{};
     RECT rc_hint{};
+    RECT rc_caption{};
+    RECT rc_icon{};
+    RECT rc_min{};
+    RECT rc_close{};
+    HICON caption_icon = nullptr;
 };
 
 bool point_in(const RECT& r, POINT pt)
@@ -126,6 +138,13 @@ bool point_in(const RECT& r, POINT pt)
 int S_of(const OptionsState* state, int v)
 {
     return MulDiv(static_cast<int>(std::lround(v * state->font_factor)), state->dpi, 96);
+}
+
+// Native-size caption metrics: follow DPI only, never the app zoom, so the
+// window buttons match the main window's native title bar.
+int D_of(const OptionsState* state, int v)
+{
+    return MulDiv(v, state->dpi, 96);
 }
 
 int line_height_for(HFONT font)
@@ -269,11 +288,23 @@ void layout_dialog(OptionsState* state)
     state->cards.clear();
     state->separators.clear();
 
+    // Custom caption: themed app icon, title, minimize and close buttons with
+    // native Windows 11 caption-bar proportions (DPI-scaled, zoom-independent).
+    const int caption_h = D_of(state, kCaptionH);
+    const int button_w = D_of(state, kCaptionButtonW);
+    const int icon_sz = D_of(state, 16);
+    const int icon_left = D_of(state, 12);
+    state->rc_caption = { 0, 0, w, caption_h };
+    state->rc_close = { std::max(0, w - button_w), 0, w, caption_h };
+    state->rc_min = { std::max(0, w - 2 * button_w), 0, std::max(0, w - button_w), caption_h };
+    state->rc_icon = { icon_left, (caption_h - icon_sz) / 2, icon_left + icon_sz,
+                       (caption_h + icon_sz) / 2 };
+
     const int content_w = w - 2 * S(kPad);
     const int col_w = (content_w - S(kColGap)) / 2;
     const int left_x = S(kPad);
     const int right_x = left_x + col_w + S(kColGap);
-    int y_left = S(kPad);
+    int y_left = caption_h + S(kPad);
     int y_right = y_left;
 
     auto inner_left = [&S](int col_x) { return col_x + S(kRowInset); };
@@ -487,6 +518,15 @@ void layout_dialog(OptionsState* state)
     }
 }
 
+int caption_button_at(const OptionsState* state, POINT pt)
+{
+    if (point_in(state->rc_close, pt))
+        return 2;
+    if (point_in(state->rc_min, pt))
+        return 1;
+    return 0;
+}
+
 int row_at_point(const OptionsState* state, POINT pt)
 {
     for (const Row& row : state->rows) {
@@ -587,15 +627,17 @@ void resize_window_for_scale(OptionsState* state)
     if (!state->hwnd)
         return;
     const int cw = S_of(state, kWinW);
-    const int ch = S_of(state, kWinH);
+    const int ch = S_of(state, kWinH) + D_of(state, kCaptionH);
     RECT outer{ 0, 0, cw, ch };
     AdjustWindowRectExForDpi(&outer, kOptionsStyle, FALSE, 0, static_cast<UINT>(state->dpi));
     const int w = outer.right - outer.left;
     const int h = outer.bottom - outer.top;
     RECT rc{};
     GetWindowRect(state->hwnd, &rc);
-    int x = (rc.left + rc.right) / 2 - w / 2;
-    int y = (rc.top + rc.bottom) / 2 - h / 2;
+    // Anchor the top-left corner so the zoom slider stays under the pointer
+    // while dragging and the dialog grows/shrinks in place.
+    int x = rc.left;
+    int y = rc.top;
     HMONITOR mon = MonitorFromWindow(state->hwnd, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
@@ -610,26 +652,46 @@ void resize_window_for_scale(OptionsState* state)
     SetWindowPos(state->hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-int zoom_from_x(const OptionsState* state, int x)
+int snap_zoom(int zoom)
 {
+    zoom = std::clamp(zoom, 70, 130);
+    const int snapped = static_cast<int>(std::lround(static_cast<double>(zoom) / 5.0)) * 5;
+    return std::clamp(snapped, 70, 130);
+}
+
+int zoom_from_track_x(const RECT& track, int x)
+{
+    const int width = std::max(1, static_cast<int>(track.right - track.left));
+    const double frac = std::clamp(
+        static_cast<double>(x - track.left) / static_cast<double>(width), 0.0, 1.0);
+    return snap_zoom(70 + static_cast<int>(std::lround(frac * 60.0)));
+}
+
+int zoom_from_x(const OptionsState* state, int client_x)
+{
+    if (state->slider_drag) {
+        // Map through screen coordinates captured at drag start so live window
+        // rescaling cannot feed back into the value and make the dialog shake.
+        POINT pt{ client_x, 0 };
+        ClientToScreen(state->hwnd, &pt);
+        return zoom_from_track_x(state->drag_slider_track_screen, pt.x);
+    }
     for (const Row& row : state->rows) {
         if (row.kind != RowKind::Slider || row.id != R_ZOOM)
             continue;
-        const int width = std::max(1, static_cast<int>(row.slider_track.right - row.slider_track.left));
-        const double frac = std::clamp(
-            static_cast<double>(x - row.slider_track.left) / static_cast<double>(width), 0.0, 1.0);
-        return std::clamp(70 + static_cast<int>(std::lround(frac * 60.0)), 70, 130);
+        return zoom_from_track_x(row.slider_track, client_x);
     }
     return state->working.zoom_percent;
 }
 
-void set_zoom_live(OptionsState* state, int zoom)
+void refresh_caption_icon(OptionsState* state)
 {
-    zoom = std::clamp(zoom, 70, 130);
-    if (zoom == state->working.zoom_percent)
-        return;
-    state->working.zoom_percent = zoom;
-    notify_changed(state);
+    if (state->caption_icon) {
+        DestroyIcon(state->caption_icon);
+        state->caption_icon = nullptr;
+    }
+    const int px = std::max(16, D_of(state, 16));
+    state->caption_icon = create_themed_app_icon(state->theme, px);
 }
 
 void apply_visual_state(OptionsState* state, bool fonts_changed)
@@ -641,6 +703,7 @@ void apply_visual_state(OptionsState* state, bool fonts_changed)
     }
     refresh_edit_font(state);
     state->theme = load_theme(state->working.theme_mode);
+    refresh_caption_icon(state);
     if (state->edit_brush)
         DeleteObject(state->edit_brush);
     state->edit_brush = CreateSolidBrush(state->theme.control);
@@ -656,6 +719,16 @@ void apply_visual_state(OptionsState* state, bool fonts_changed)
         if (edit && IsWindowVisible(edit))
             UpdateWindow(edit);
     }
+}
+
+void set_zoom_live(OptionsState* state, int zoom)
+{
+    zoom = snap_zoom(zoom);
+    if (zoom == state->working.zoom_percent)
+        return;
+    state->working.zoom_percent = zoom;
+    notify_changed(state);
+    apply_visual_state(state, true);
 }
 
 // ---- Painting ---------------------------------------------------------------
@@ -687,6 +760,51 @@ void paint_dialog(OptionsState* state, HDC dc)
     const Theme& theme = state->theme;
     auto S = [&canvas](int v) { return canvas.s(v); };
     canvas.fill_rect(0, 0, w, h, theme.bg);
+    canvas.ring(0, 0, w, h, S(8), 1, theme.border, theme.bg);
+
+    // Custom caption: app icon left, title, minimize/close buttons right.
+    {
+        canvas.fill_rect(0, 0, w, state->rc_caption.bottom - 1, theme.bg);
+        canvas.fill_rect(0, state->rc_caption.bottom - 1, w, state->rc_caption.bottom,
+                         theme.border);
+        if (state->caption_icon) {
+            canvas.sync_gdi();
+            DrawIconEx(canvas.dc(), state->rc_icon.left - canvas.origin_x(),
+                       state->rc_icon.top - canvas.origin_y(), state->caption_icon,
+                       state->rc_icon.right - state->rc_icon.left,
+                       state->rc_icon.bottom - state->rc_icon.top, 0, nullptr, DI_NORMAL);
+            GdiFlush();
+        }
+        RECT tr{ state->rc_icon.right + S(8), 0, state->rc_min.left - S(8),
+                 state->rc_caption.bottom };
+        if (tr.right > tr.left)
+            canvas.text(state->caption_font, L"Options", tr, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text);
+
+        const bool min_hot = state->caption_hover == 1;
+        const bool min_down = state->caption_pressed == 1 && min_hot;
+        if (min_down) {
+            canvas.fill_rect(state->rc_min.left, state->rc_min.top, state->rc_min.right,
+                             state->rc_min.bottom, style_press_fill(theme));
+        } else if (min_hot) {
+            canvas.fill_rect(state->rc_min.left, state->rc_min.top, state->rc_min.right,
+                             state->rc_min.bottom, style_hover_fill(theme));
+        }
+        canvas.text(state->fonts.icons_small, L"\uE921", state->rc_min, DT_CENTER,
+                    min_hot ? theme.text : theme.text2);
+
+        const bool close_hot = state->caption_hover == 2;
+        const bool close_down = state->caption_pressed == 2 && close_hot;
+        if (close_down) {
+            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
+                             state->rc_close.bottom, style_press_fill(theme));
+        } else if (close_hot) {
+            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
+                             state->rc_close.bottom, theme.bad);
+        }
+        canvas.text(state->fonts.icons_small, L"\uE8BB", state->rc_close, DT_CENTER,
+                    close_hot ? RGB(255, 255, 255) : theme.text2);
+    }
 
     // Cards and section headers.
     for (const Card& card : state->cards) {
@@ -892,11 +1010,20 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     switch (msg) {
+    case WM_NCHITTEST: {
+        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        ScreenToClient(hwnd, &pt);
+        if (caption_button_at(state, pt))
+            return HTCLIENT;
+        if (point_in(state->rc_caption, pt))
+            return HTCAPTION;
+        return HTCLIENT;
+    }
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
         if (info) {
             const int cw = S_of(state, kWinW);
-            const int ch = S_of(state, kWinH);
+            const int ch = S_of(state, kWinH) + D_of(state, kCaptionH);
             RECT outer{ 0, 0, cw, ch };
             AdjustWindowRectExForDpi(&outer, kOptionsStyle, FALSE, 0,
                                      static_cast<UINT>(state->dpi));
@@ -909,6 +1036,10 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_SYSCOMMAND:
         if ((wparam & 0xFFF0) == SC_MAXIMIZE)
             return 0;
+        if ((wparam & 0xFFF0) == SC_CLOSE) {
+            request_close(state);
+            return 0;
+        }
         break;
     case WM_SIZE:
         layout_dialog(state);
@@ -955,12 +1086,21 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
+        bool repaint = false;
+        const int cap = state->caption_pressed == 0 ? caption_button_at(state, pt)
+                                                    : state->caption_pressed;
+        if (cap != state->caption_hover) {
+            state->caption_hover = cap;
+            repaint = true;
+        }
         const int hot =
             state->pressed_row == R_NONE ? row_at_point(state, pt) : state->pressed_row;
         if (hot != state->hover_row) {
             state->hover_row = hot;
-            InvalidateRect(hwnd, nullptr, FALSE);
+            repaint = true;
         }
+        if (repaint)
+            InvalidateRect(hwnd, nullptr, FALSE);
         if (!state->tracking) {
             TRACKMOUSEEVENT track{};
             track.cbSize = sizeof(track);
@@ -973,17 +1113,35 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSELEAVE:
         state->tracking = false;
-        if (state->pressed_row == R_NONE && state->hover_row != R_NONE) {
+        if (state->pressed_row == R_NONE && state->caption_pressed == 0 &&
+            (state->hover_row != R_NONE || state->caption_hover != 0)) {
             state->hover_row = R_NONE;
+            state->caption_hover = 0;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const int cap = caption_button_at(state, pt);
+        if (cap != 0) {
+            SetFocus(hwnd);
+            state->caption_pressed = cap;
+            state->caption_hover = cap;
+            SetCapture(hwnd);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         for (const Row& row : state->rows) {
             if (row.kind == RowKind::Slider && point_in(row.slider_hit, pt)) {
                 SetFocus(hwnd);
                 state->slider_drag = true;
+                state->drag_slider_track_screen = row.slider_track;
+                POINT tl{ row.slider_track.left, 0 };
+                POINT br{ row.slider_track.right, 0 };
+                ClientToScreen(hwnd, &tl);
+                ClientToScreen(hwnd, &br);
+                state->drag_slider_track_screen.left = tl.x;
+                state->drag_slider_track_screen.right = br.x;
                 state->hover_row = row.id;
                 state->pressed_row = row.id;
                 SetCapture(hwnd);
@@ -1014,13 +1172,28 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_LBUTTONUP: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        if (state->caption_pressed != 0) {
+            const int pressed = state->caption_pressed;
+            state->caption_pressed = 0;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+            if (caption_button_at(state, pt) == pressed) {
+                if (pressed == 1)
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                else
+                    request_close(state);
+            }
+            state->caption_hover = caption_button_at(state, pt);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         if (state->slider_drag) {
+            const int zoom = zoom_from_x(state, pt.x);
             state->slider_drag = false;
             state->pressed_row = R_NONE;
             if (GetCapture() == hwnd)
                 ReleaseCapture();
-            set_zoom_live(state, zoom_from_x(state, pt.x));
-            apply_visual_state(state, true);
+            set_zoom_live(state, zoom);
             state->hover_row = row_at_point(state, pt);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -1068,9 +1241,12 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (state->slider_drag) {
             state->slider_drag = false;
             state->pressed_row = R_NONE;
-            apply_visual_state(state, true);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
+        }
+        if (state->caption_pressed != 0) {
+            state->caption_pressed = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
         }
         if (state->pressed_row != R_NONE) {
             state->pressed_row = R_NONE;
@@ -1082,7 +1258,6 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
             if (delta != 0) {
                 set_zoom_live(state, state->working.zoom_percent + (delta > 0 ? 5 : -5));
-                apply_visual_state(state, true);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -1143,6 +1318,7 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     state.theme = theme;
     state.fonts = fonts;
     state.dpi = dpi;
+    state.caption_font = make_ui_font(12, 400, L"Segoe UI Variable Text", dpi);
     state.font_factor = ui_font_scale_from_fonts(fonts, dpi);
     state.working = current;
     state.on_change = on_change;
@@ -1154,17 +1330,18 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     sync_shortcut_settings(&state);
     state.edit_brush = CreateSolidBrush(theme.control);
     refresh_edit_font(&state);
+    refresh_caption_icon(&state);
 
     const int cw = S_of(&state, kWinW);
-    const int ch = S_of(&state, kWinH);
+    const int ch = S_of(&state, kWinH) + D_of(&state, kCaptionH);
     RECT outer_rc{ 0, 0, cw, ch };
     AdjustWindowRectExForDpi(&outer_rc, kOptionsStyle, FALSE, 0, static_cast<UINT>(dpi));
     const int w = outer_rc.right - outer_rc.left;
     const int h = outer_rc.bottom - outer_rc.top;
     const bool has_owner = owner && IsWindow(owner);
 
-    // Fixed-size window with the native title bar (minimize/close, maximize
-    // disabled), centred on the work area of the owner's monitor.
+    // Fixed-size borderless window with a custom caption (minimize/close,
+    // maximize disabled), centred on the work area of the owner's monitor.
     int x = 0;
     int y = 0;
     HMONITOR mon = MonitorFromWindow(has_owner ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
@@ -1185,6 +1362,8 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     HWND hwnd = CreateWindowExW(0, kOptionsClass, L"Options", kOptionsStyle, x, y, w, h, owner,
                                 nullptr, instance, &state);
     if (!hwnd) {
+        if (state.caption_icon)
+            DestroyIcon(state.caption_icon);
         if (state.edit_brush)
             DeleteObject(state.edit_brush);
         if (state.edit_font)
@@ -1240,6 +1419,8 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     }
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
+    if (state.caption_icon)
+        DestroyIcon(state.caption_icon);
     if (state.edit_brush)
         DeleteObject(state.edit_brush);
     if (state.edit_font)

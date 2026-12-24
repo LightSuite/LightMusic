@@ -40,5 +40,19 @@ public:
     LibraryStats stats() const;
 
 private:
+    struct FoldedTrack {
+        std::wstring title;
+        std::wstring display_title;
+        std::wstring artist;
+        std::wstring display_artist;
+        std::wstring album;
+        std::wstring display_album;
+        std::wstring path;
+        std::wstring format_ext;
+    };
+    void ensure_folded_cache() const;
+
     std::shared_ptr<const std::vector<Track>> tracks_;
+    mutable std::shared_ptr<const std::vector<Track>> folded_source_;
+    mutable std::vector<FoldedTrack> folded_;
 };

@@ -51,6 +51,7 @@ public:
     void destroy();
     HWND hwnd() const { return hwnd_; }
     bool is_visible() const;
+    bool is_foreground_active() const;
     void show();
     void hide();
     RECT window_rect() const;
@@ -58,6 +59,7 @@ public:
     // Notifications from App.
     void on_view_changed(bool keep_selection_by_path, bool reset_scroll);
     void on_queue_changed();
+    void reveal_playlist_track(int queue_row);
     void on_playback_changed();
     void on_roots_changed();
     void on_saved_playlists_changed();
@@ -66,6 +68,7 @@ public:
     void on_minimal_mode_changed();
     void invalidate_all();
     void invalidate_transport();
+    void invalidate_transport_progress();
     void invalidate_toolbar();
     void invalidate_header();
     void apply_themed_icons(const Theme& theme);
@@ -111,7 +114,10 @@ private:
         DRAG_VOLUME,
         DRAG_LIST_THUMB,
         DRAG_PLAYLIST_THUMB,
-        DRAG_SIDEBAR_THUMB
+        DRAG_SIDEBAR_THUMB,
+        DRAG_LIST_COLUMN,
+        DRAG_PLAYLIST_COLUMN,
+        DRAG_PLAYLIST_ROW
     };
 
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -121,6 +127,7 @@ private:
     void recreate_fonts();
     void destroy_fonts();
     void layout();
+    void init_artwork_ready_callback();
     void paint(HDC target, int width, int height, const RECT& dirty);
     void paint_toolbar(Canvas& canvas, const Theme& theme);
     void paint_pane_header(Canvas& canvas, const Theme& theme);
@@ -128,11 +135,14 @@ private:
     void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
     void ensure_mode_min_size();
     void layout_pane_header();
+    std::vector<TrackListSection> current_track_sections() const;
     void paint_empty_action(Canvas& canvas, const Theme& theme) const;
     TrackListEmptyState compute_empty_state() const;
     std::wstring explorer_count_text() const;
     bool show_empty_action() const;
     bool playlist_visible() const;
+    bool minimal_library_pane() const;
+    void refresh_after_minimal_view_switch();
     void sync_sidebar();
     SidebarSelection current_sidebar_selection() const;
     int crumb_at_point(POINT pt) const;
@@ -251,10 +261,16 @@ private:
     bool playlist_scrollbar_hot_ = false;
     bool search_focused_ = false;
     bool playlist_active_ = false;
-    bool minimal_folders_ = false; // Music Folders sidebar open in Minimal mode
+    bool minimal_folders_ = true; // Music Folders sidebar open in Minimal mode (default on)
+    bool minimal_library_view_ = false; // Minimal center shows sidebar-selected library source
     bool mouse_tracking_ = false;
     DragMode drag_ = DRAG_NONE;
     int drag_start_x_ = 0;
+    int drag_start_y_ = 0;
+    int drag_column_ = -1;
+    int drag_column_start_px_ = 0;
+    bool playlist_drag_started_ = false;
+    int playlist_drop_index_ = -1;
     int sidebar_start_logical_ = kSidebarDefaultLogical;
     int playlist_start_logical_ = kPlaylistDefaultLogical;
     int drag_grab_offset_ = 0;
@@ -274,5 +290,6 @@ private:
 
     // Volume percentage indicator timeout (GetTickCount64 deadline).
     uint64_t volume_indicator_until_ms_ = 0;
+    uint64_t last_seek_commit_ms_ = 0;
     int scan_tick_ = 0; // advances the indeterminate scanning bar (100 ms timer)
 };

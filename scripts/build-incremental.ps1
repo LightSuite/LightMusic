@@ -45,26 +45,52 @@ function Test-NeedsRebuild([string]$src, [string]$obj) {
     return $false
 }
 
-function Compile-One([string]$src) {
-    $obj = Get-ObjPath $src
-    $dep = $obj -replace '\.o$', '.d'
-    & g++ @cxxflags -MMD -MP -MF $dep -c $src -o $obj
-    if ($LASTEXITCODE -ne 0) { throw "compile failed: $src" }
-    return $obj
+function Quote-Arg([string]$value) {
+    if ($value -match '[\s"]') {
+        return '"' + ($value -replace '"', '\"') + '"'
+    }
+    return $value
 }
 
 function Build-ObjectSet([string[]]$sources, [string]$label) {
     $objects = @()
+    $cores = [Environment]::ProcessorCount
+    $jobCount = [Math]::Min(8, [Math]::Max(1, $cores))
+    $running = @()
+    $failed = $null
     $rebuilt = 0
     foreach ($src in $sources) {
         $obj = Get-ObjPath $src
-        if (Test-NeedsRebuild $src $obj) {
-            Write-Host "  CXX $src"
-            $objects += Compile-One $src
-            $rebuilt++
-        } else {
-            $objects += $obj
+        $objects += $obj
+        if (-not (Test-NeedsRebuild $src $obj)) {
+            continue
         }
+        while ($running.Count -ge $jobCount) {
+            $running = @($running | Where-Object { -not $_.Process.HasExited })
+            if ($running.Count -ge $jobCount) {
+                Start-Sleep -Milliseconds 20
+            }
+        }
+        Write-Host "  CXX $src"
+        $dep = $obj -replace '\.o$', '.d'
+        $argList = @($cxxflags) + @('-MMD', '-MP', '-MF', $dep, '-c', $src, '-o', $obj)
+        $psi = New-Object System.Diagnostics.ProcessStartInfo
+        $psi.FileName = 'g++'
+        $psi.Arguments = (($argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
+        $psi.UseShellExecute = $false
+        $psi.CreateNoWindow = $false
+        $proc = [System.Diagnostics.Process]::Start($psi)
+        $running += [PSCustomObject]@{ Process = $proc; Source = $src }
+        $rebuilt++
+    }
+    foreach ($job in $running) {
+        $job.Process.WaitForExit()
+        if ($job.Process.ExitCode -ne 0 -and -not $failed) {
+            $failed = $job.Source
+        }
+    }
+    if ($failed) {
+        throw "compile failed: $failed"
     }
     Write-Host "$label`: $rebuilt recompiled, $($sources.Count) total"
     return $objects
@@ -79,18 +105,41 @@ function Test-NeedsLink([string]$exe, [string[]]$objects, [string[]]$extraInputs
     return $false
 }
 
-$guiSources = @(
-    Get-ChildItem 'src\*.cpp' -File
+$sharedSources = @(
     Get-ChildItem 'src\core\*.cpp' -File
     Get-ChildItem 'src\platform\*.cpp' -File
+) | ForEach-Object { $_.FullName.Replace($root + '\', '') } | Sort-Object -Unique
+
+$guiOnlySources = @(
+    Get-ChildItem 'src\*.cpp' -File
     Get-ChildItem 'src\ui\*.cpp' -File
 ) | ForEach-Object { $_.FullName.Replace($root + '\', '') } | Sort-Object -Unique
 
-$testSources = @(
+$testOnlySources = @(
     Get-ChildItem 'src\tests\*.cpp' -File
-    Get-ChildItem 'src\core\*.cpp' -File
-    Get-ChildItem 'src\platform\*.cpp' -File
 ) | ForEach-Object { $_.FullName.Replace($root + '\', '') } | Sort-Object -Unique
+
+# Resource object (only when the .rc or any referenced resource input changed).
+$resObj = 'build\LightMusic.res'
+$resInputs = @('resources\LightMusic.rc', 'resources\lightmusic.ico',
+               'src\app_version.h', 'src\app.manifest')
+$resStale = -not (Test-Path $resObj)
+if (-not $resStale) {
+    $resTime = (Get-Item $resObj).LastWriteTime
+    foreach ($inputPath in $resInputs) {
+        if ((Test-Path $inputPath) -and ((Get-Item $inputPath).LastWriteTime -gt $resTime)) {
+            $resStale = $true
+            break
+        }
+    }
+}
+if ($resStale) {
+    Write-Host '  RC resources\LightMusic.rc'
+    & windres -I src resources\LightMusic.rc -O coff -o $resObj
+    if ($LASTEXITCODE -ne 0) {
+        throw 'resource compile failed'
+    }
+}
 
 # stb_vorbis object (only when its sources changed).
 $stbObj = 'build\stb_vorbis.o'
@@ -108,19 +157,25 @@ if ($stbStale) {
     if ($LASTEXITCODE -ne 0) { throw 'stb_vorbis compile failed' }
 }
 
+$sharedObjects = @()
 $guiObjects = @()
 $testObjects = @()
 try {
     Write-Host 'incremental build:'
-    $guiObjects = Build-ObjectSet $guiSources 'app'
-    $testObjects = Build-ObjectSet $testSources 'tests'
+    # core/platform objects are shared by the app and the test binary: compile
+    # them once instead of rebuilding the same translation units twice.
+    $sharedObjects = Build-ObjectSet $sharedSources 'shared'
+    $guiOnlyObjects = Build-ObjectSet $guiOnlySources 'app'
+    $testOnlyObjects = Build-ObjectSet $testOnlySources 'tests'
+    $guiObjects = $sharedObjects + $guiOnlyObjects
+    $testObjects = $sharedObjects + $testOnlyObjects
 } catch {
     Write-Host "error: $($_.Exception.Message)"
     exit 1
 }
 
 $exe = 'build\LightMusic.exe'
-if (Test-NeedsLink $exe $guiObjects @($stbObj, 'build\LightMusic.res') + $thirdPartyLibs) {
+if (Test-NeedsLink $exe $guiObjects (@($stbObj, 'build\LightMusic.res') + $thirdPartyLibs)) {
     Write-Host '  LINK build\LightMusic.exe'
     & g++ @cxxflags -municode -mwindows "-specs=$root\scripts\no-default-manifest.specs" `
         -static-libgcc -static-libstdc++ -o $exe $guiObjects $stbObj 'build\LightMusic.res' @thirdPartyLibs $ldlibs
@@ -130,7 +185,7 @@ if (Test-NeedsLink $exe $guiObjects @($stbObj, 'build\LightMusic.res') + $thirdP
 }
 
 $testExe = 'build\LightMusic-tests.exe'
-if (Test-NeedsLink $testExe $testObjects @($stbObj) + $thirdPartyLibs) {
+if (Test-NeedsLink $testExe $testObjects (@($stbObj) + $thirdPartyLibs)) {
     Write-Host '  LINK build\LightMusic-tests.exe'
     & g++ @cxxflags -static-libgcc -static-libstdc++ -o $testExe $testObjects $stbObj @thirdPartyLibs $ldlibs
     if ($LASTEXITCODE -ne 0) { exit 1 }

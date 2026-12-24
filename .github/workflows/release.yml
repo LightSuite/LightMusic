@@ -15,11 +15,35 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Validate version tag
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $header = Get-Content src\app_version.h -Raw
+          if ($header -notmatch 'LIGHTMUSIC_VERSION_ANSI\s+"([^"]+)"') {
+              throw 'Could not read LIGHTMUSIC_VERSION_ANSI from app_version.h'
+          }
+          $version = $Matches[1]
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") {
+              throw "Tag $tag does not match app_version.h v$version"
+          }
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          update: true
+          release: false
+          update: false
+          cache: true
           install: mingw-w64-ucrt-x86_64-gcc
+      - name: Cache bundled audio libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/third_party
+            build/stb_vorbis.o
+          key: ${{ runner.os }}-lightmusic-thirdparty-v2-${{ hashFiles('third_party/**', 'scripts/build-thirdparty.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-lightmusic-thirdparty-v2-
       - name: Build and test
         shell: cmd
         run: |
@@ -34,10 +58,6 @@ jobs:
               throw 'Could not read LIGHTMUSIC_VERSION_ANSI from app_version.h'
           }
           $version = $Matches[1]
-          $tag = "${{ github.ref_name }}"
-          if ($tag -ne "v$version") {
-              throw "Tag $tag does not match app_version.h v$version"
-          }
           $stage = Join-Path $env:RUNNER_TEMP "LightMusic-release-$version"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
           foreach ($dir in @('scripts', 'resources', 'docs\screenshots', 'src', 'third_party')) {
@@ -56,7 +76,9 @@ jobs:
           Copy-Item README.md, LICENSE $stage
           $zip = "LightMusic-v$version-win64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
-          Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
+          & tar.exe -a -cf $zip -C $stage .
+          if ($LASTEXITCODE -ne 0) { throw 'zip packaging failed' }
+          Remove-Item $stage -Recurse -Force
           function Get-Sha256([string]$path) {
               $sha = [System.Security.Cryptography.SHA256]::Create()
               try {

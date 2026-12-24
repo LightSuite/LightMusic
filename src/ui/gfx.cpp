@@ -86,12 +86,14 @@ struct Surface {
 
     bool prepare(HDC reference, int w, int h)
     {
-        if (dc && width == w && height == h) {
+        // Grow-only surface: small dirty-rect repaints reuse the existing DIB
+        // and DirectWrite render target instead of recreating them each paint.
+        if (dc && width >= w && height >= h) {
             if (!target && pixels)
-                target = text_create_render_target(dc, w, h);
+                target = text_create_render_target(dc, width, height);
             return true;
         }
-        return create(reference, w, h);
+        return create(reference, std::max(w, width), std::max(h, height));
     }
 };
 
@@ -140,6 +142,7 @@ void Canvas::cleanup()
     text_target_ = nullptr;
     w_ = 0;
     h_ = 0;
+    stride_ = 0;
     ox_ = 0;
     oy_ = 0;
 }
@@ -171,6 +174,7 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
         old_bitmap_ = cache.surface.old_bitmap;
         pixels_ = cache.surface.pixels;
         text_target_ = cache.surface.target;
+        stride_ = cache.surface.width;
     } else {
         // Nested begin on the same thread: keep a private surface so the
         // outer Canvas's cached surface is not overwritten.
@@ -184,6 +188,7 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
         old_bitmap_ = surface.old_bitmap;
         pixels_ = surface.pixels;
         text_target_ = surface.target;
+        stride_ = surface.width;
         surface.dc = nullptr;
         surface.bitmap = nullptr;
         surface.old_bitmap = nullptr;
@@ -193,7 +198,9 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
     }
 
     const uint32_t value = pixel_value(background);
-    std::fill_n(pixels_, static_cast<size_t>(width) * static_cast<size_t>(height), value);
+    for (int y = 0; y < height; ++y)
+        std::fill_n(pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_),
+                    static_cast<size_t>(width), value);
     return true;
 }
 
@@ -231,7 +238,7 @@ void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
     GdiFlush();
     const uint32_t value = pixel_value(color);
     for (int y = t; y < b; ++y) {
-        uint32_t* row = pixels_ + y * w_;
+        uint32_t* row = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
         for (int x = l; x < r; ++x)
             row[x] = value;
     }
@@ -279,21 +286,21 @@ void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
                     }
                 }
             }
+            const size_t index = static_cast<size_t>(y) * static_cast<size_t>(stride_) +
+                                 static_cast<size_t>(x);
             if (cover == 16) {
-                pixels_[y * w_ + x] = (static_cast<uint32_t>(cr) << 16) |
-                                      (static_cast<uint32_t>(cg) << 8) |
-                                      static_cast<uint32_t>(cb);
+                pixels_[index] = (static_cast<uint32_t>(cr) << 16) |
+                                 (static_cast<uint32_t>(cg) << 8) | static_cast<uint32_t>(cb);
                 continue;
             }
             if (cover == 0)
                 continue;
-            const uint32_t old = pixels_[y * w_ + x];
+            const uint32_t old = pixels_[index];
             const int nr = (cr * cover + static_cast<int>((old >> 16) & 255) * (16 - cover)) / 16;
             const int ng = (cg * cover + static_cast<int>((old >> 8) & 255) * (16 - cover)) / 16;
             const int nb = (cb * cover + static_cast<int>(old & 255) * (16 - cover)) / 16;
-            pixels_[y * w_ + x] = (static_cast<uint32_t>(nr) << 16) |
-                                  (static_cast<uint32_t>(ng) << 8) |
-                                  static_cast<uint32_t>(nb);
+            pixels_[index] = (static_cast<uint32_t>(nr) << 16) |
+                             (static_cast<uint32_t>(ng) << 8) | static_cast<uint32_t>(nb);
         }
     }
 }

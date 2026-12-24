@@ -60,6 +60,19 @@ public:
     HBITMAP get_thumbnail(const Track& track, int max_edge_px);
     HBITMAP get_thumbnail_for_path(const std::wstring& path, int max_edge_px);
 
+    // Non-blocking lookup for UI paint paths: returns a cached bitmap, or
+    // nullptr with known_negative=true when the path is already known to have
+    // no decodable artwork. A cache miss returns nullptr with
+    // known_negative=false and performs no decode.
+    HBITMAP lookup_cached_for_path(const std::wstring& path, int max_edge_px,
+                                   bool& known_negative);
+
+    // Transfer helpers for background decoding: take removes an entry and
+    // hands bitmap ownership to the caller; adopt inserts an externally
+    // decoded bitmap (or a negative entry when bitmap is null) into this cache.
+    HBITMAP take_thumbnail_for_path(const std::wstring& path, int max_edge_px);
+    void adopt_thumbnail_for_path(const std::wstring& path, int max_edge_px, HBITMAP bitmap);
+
     // Destroys every cached HBITMAP (including negative entries).
     void clear();
 

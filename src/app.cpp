@@ -394,14 +394,79 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     {
         QueueSession session;
-        if (load_queue_session(session) && !session.tracks.empty()) {
+        const bool loaded_session = load_queue_session(session);
+        if (loaded_session && !session.paths.empty()) {
+            int current = session.current_index;
+            if (current < 0 || current >= static_cast<int>(session.paths.size()))
+                current = 0;
+            const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+            std::unordered_map<std::wstring, uint32_t> index_by_path;
+            if (snapshot && !snapshot->empty()) {
+                index_by_path.reserve(snapshot->size() * 2 + 8);
+                for (size_t i = 0; i < snapshot->size(); ++i) {
+                    index_by_path.emplace(playlist_path_key((*snapshot)[i].path),
+                                          static_cast<uint32_t>(i));
+                }
+            }
+            std::vector<uint32_t> indices;
+            indices.reserve(session.paths.size());
+            bool all_found = snapshot && !snapshot->empty();
+            if (all_found) {
+                for (const std::wstring& item : session.paths) {
+                    const auto it = index_by_path.find(playlist_path_key(item));
+                    if (it == index_by_path.end()) {
+                        all_found = false;
+                        break;
+                    }
+                    indices.push_back(it->second);
+                }
+            }
+            bool restored = false;
+            if (all_found && !indices.empty()) {
+                queue_.set_snapshot_items(snapshot, indices, current);
+                restored = true;
+            } else {
+                // Tracks missing from the cached library are re-inspected from
+                // disk; the common all-in-library case stays zero-copy.
+                std::vector<Track> items;
+                items.reserve(session.paths.size());
+                int mapped_current = -1;
+                for (size_t i = 0; i < session.paths.size(); ++i) {
+                    const std::wstring& item = session.paths[i];
+                    const auto it = index_by_path.find(playlist_path_key(item));
+                    Track track;
+                    bool ok = false;
+                    if (it != index_by_path.end() && snapshot &&
+                        it->second < snapshot->size()) {
+                        track = (*snapshot)[it->second];
+                        ok = true;
+                    } else {
+                        ok = inspect_audio_file(item, -1, track);
+                    }
+                    if (!ok)
+                        continue;
+                    if (static_cast<int>(i) == current)
+                        mapped_current = static_cast<int>(items.size());
+                    items.push_back(std::move(track));
+                }
+                if (!items.empty()) {
+                    if (mapped_current < 0)
+                        mapped_current = std::min(current, static_cast<int>(items.size()) - 1);
+                    queue_.set_items(std::move(items), mapped_current);
+                    restored = true;
+                }
+            }
+            if (restored && queue_.current()) {
+                restore_position_path_ = queue_.current()->path;
+                restore_position_sec_ = session.position_sec;
+            }
+        } else if (loaded_session && !session.tracks.empty()) {
             int current = session.current_index;
             if (current < 0 || current >= static_cast<int>(session.tracks.size()))
                 current = 0;
             bool restored_from_snapshot = false;
-            // Reuse the library snapshot when every restored path still exists
-            // there, so a restart keeps only indices instead of duplicating all
-            // Track metadata. Missing paths fall back to the owned queue.
+            // Legacy session format: reuse the library snapshot when every
+            // restored path still exists there.
             if (const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
                 snapshot && !snapshot->empty()) {
                 std::unordered_map<std::wstring, uint32_t> index_by_path;
@@ -853,8 +918,12 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
             out.push_back(std::move(track));
     }
 
-    if (!scan_cancel_.load())
+    if (!scan_cancel_.load()) {
         scan_output_ = std::move(out);
+        // Serialize and write the updated library cache on the worker thread:
+        // avoids a large UI-thread stall when the scan finishes.
+        save_library_cache(scan_output_);
+    }
     scan_done_generation_.store(generation, std::memory_order_release);
     if (main_window_.hwnd())
         PostMessageW(main_window_.hwnd(), WM_APP_SCAN_DONE, 0, 0);
@@ -891,7 +960,6 @@ void App::on_scan_done()
         scan_output_.clear();
         library_.set_snapshot(snapshot);
         invalidate_smart_groups();
-        save_library_cache(*snapshot);
         recompute_view();
         main_window_.on_view_changed(true, false);
     }
@@ -1117,6 +1185,26 @@ void App::recompute_view()
             query.folder_prefix = source_folder_prefix_;
         }
         library_.query(query, visible_);
+        if (view_mode_ == ViewMode::Folder && visible_.size() > 1) {
+            // Keep subfolders together (ordered by folder path) while preserving
+            // the chosen sort order inside each folder/album section.
+            const std::vector<Track>& lib = library_.tracks();
+            std::vector<std::pair<std::wstring, uint32_t>> keyed;
+            keyed.reserve(visible_.size());
+            for (uint32_t index : visible_) {
+                std::wstring folder;
+                if (index < lib.size())
+                    folder = fold_lower(parent_folder_path(lib[index].path));
+                keyed.emplace_back(std::move(folder), index);
+            }
+            std::stable_sort(keyed.begin(), keyed.end(),
+                             [](const std::pair<std::wstring, uint32_t>& a,
+                                const std::pair<std::wstring, uint32_t>& b) {
+                                 return a.first < b.first;
+                             });
+            for (size_t i = 0; i < keyed.size(); ++i)
+                visible_[i] = keyed[i].second;
+        }
     }
     displayed_count_ = visible_.size();
     for (uint32_t idx : visible_) {
@@ -1166,10 +1254,10 @@ void App::set_minimal_mode(bool on)
     settings_.minimal_mode = on;
     save_settings_now();
     main_window_.on_minimal_mode_changed();
-    // Entering Full mode after a minimal session starts with an empty library:
-    // bring the (persisted) roots/imported files up to date if no scan is
-    // already running. Going minimal lets any active scan finish quietly.
-    if (!on && !scan_active_ &&
+    // Only the very first full-mode switch without any loaded library needs a
+    // scan; switching modes later reuses the already loaded/cached library
+    // instead of rescanning every time.
+    if (!on && !scan_active_ && library_.tracks().empty() &&
         (!settings_.library_roots.empty() || !settings_.imported_files.empty())) {
         rescan();
     }
@@ -1190,6 +1278,33 @@ void App::set_visible_columns(uint32_t mask)
     if (mask == 0 || mask == settings_.visible_columns)
         return;
     settings_.visible_columns = mask;
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_library_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.library_column_widths)
+        return;
+    settings_.library_column_widths = std::move(widths);
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_explorer_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.explorer_column_widths)
+        return;
+    settings_.explorer_column_widths = std::move(widths);
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_playlist_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.playlist_column_widths)
+        return;
+    settings_.playlist_column_widths = std::move(widths);
     save_settings_now();
     main_window_.on_columns_changed();
 }
@@ -2201,10 +2316,14 @@ void App::save_session_now()
             position = info.position_sec;
         }
     }
-    // Session serialization needs a flat vector of tracks; materialize it only
-    // when actually saving (queue changes / 60 s throttle), not permanently.
-    const std::vector<Track> items = queue_.materialize();
-    save_queue_session(items, current, position);
+    // Compact session stores only paths; library metadata is already cached.
+    std::vector<std::wstring> paths;
+    paths.reserve(queue_.size());
+    for (size_t i = 0; i < queue_.size(); ++i) {
+        if (const Track* track = queue_.track_at(i))
+            paths.push_back(track->path);
+    }
+    save_queue_session(paths, current, position);
 }
 
 void App::after_queue_changed()
@@ -2212,6 +2331,33 @@ void App::after_queue_changed()
     update_current_row();
     main_window_.on_queue_changed();
     save_session_now();
+}
+
+void App::clear_playlist_order_backup()
+{
+    has_playlist_order_backup_ = false;
+    playlist_order_backup_.clear();
+    playlist_order_current_path_.clear();
+    playlist_sort_column_ = -1;
+    playlist_sort_desc_ = false;
+}
+
+void App::reset_view_sort_default()
+{
+    if (settings_.explorer_view) {
+        explorer_sort_column_ = 0;
+        explorer_sort_desc_ = false;
+        recompute_explorer_entries();
+        main_window_.on_view_changed(true, false);
+        return;
+    }
+    if (settings_.sort_column == 0 && !settings_.sort_descending)
+        return;
+    settings_.sort_column = 0;
+    settings_.sort_descending = false;
+    save_settings_now();
+    recompute_view();
+    main_window_.on_view_changed(true, false);
 }
 
 void App::play_visible_row(int row)
@@ -2232,6 +2378,7 @@ void App::play_tracks(std::vector<Track> items, int current)
 {
     if (items.empty())
         return;
+    clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -2239,6 +2386,7 @@ void App::play_tracks(std::vector<Track> items, int current)
     update_current_row();
     play_current();
     main_window_.on_queue_changed();
+    main_window_.reveal_playlist_track(current);
 }
 
 void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
@@ -2255,12 +2403,14 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     }
     if (!has_valid)
         return;
+    clear_playlist_order_backup();
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     queue_.set_snapshot_items(std::move(snapshot), indices, current);
     update_current_row();
     play_current();
     main_window_.on_queue_changed();
+    main_window_.reveal_playlist_track(current);
 }
 
 void App::explorer_play_row(int row)
@@ -2342,6 +2492,7 @@ void App::play_queue_row(int row)
 
 void App::play_next_track(const Track& track)
 {
+    clear_playlist_order_backup();
     if (queue_.empty()) {
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -2359,6 +2510,7 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
 {
     if (tracks.empty())
         return;
+    clear_playlist_order_backup();
     if (queue_.empty()) {
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -2382,6 +2534,7 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
 
 void App::add_to_queue(const Track& track)
 {
+    clear_playlist_order_backup();
     queue_.append(track);
     after_queue_changed();
     main_window_.invalidate_transport();
@@ -2391,9 +2544,12 @@ void App::add_to_queue_tracks(const std::vector<Track>& tracks)
 {
     if (tracks.empty())
         return;
+    clear_playlist_order_backup();
+    const int first_added = static_cast<int>(queue_.size());
     for (const Track& track : tracks)
         queue_.append(track);
     after_queue_changed();
+    main_window_.reveal_playlist_track(first_added);
     main_window_.invalidate_transport();
 }
 
@@ -2428,10 +2584,127 @@ bool App::add_folder_to_saved_playlist(int index, const std::wstring& folder)
     return add_tracks_to_saved_playlist(index, tracks_under_folder(folder));
 }
 
+void App::move_queue_row(int from, int to)
+{
+    if (from < 0 || to < 0 || from >= static_cast<int>(queue_.size()) ||
+        to >= static_cast<int>(queue_.size()) || from == to) {
+        return;
+    }
+    clear_playlist_order_backup();
+    queue_.move_item(static_cast<size_t>(from), static_cast<size_t>(to));
+    update_current_row();
+    main_window_.on_queue_changed();
+    main_window_.invalidate_transport();
+    save_session_now();
+}
+
+void App::sort_playlist_by_column(int column)
+{
+    if (column <= 0) {
+        reset_playlist_order();
+        return;
+    }
+    if (column > 5)
+        return;
+    const size_t n = queue_.size();
+    if (n <= 1)
+        return;
+    if (playlist_sort_column_ == column) {
+        playlist_sort_desc_ = !playlist_sort_desc_;
+    } else {
+        playlist_sort_column_ = column;
+        playlist_sort_desc_ = false;
+    }
+    if (!has_playlist_order_backup_) {
+        playlist_order_backup_ = queue_.materialize();
+        if (const Track* current = queue_.current())
+            playlist_order_current_path_ = current->path;
+        has_playlist_order_backup_ = true;
+    }
+    std::vector<int> order(n);
+    for (size_t i = 0; i < n; ++i)
+        order[i] = static_cast<int>(i);
+    const bool desc = playlist_sort_desc_;
+    if (column == 4) {
+        std::vector<double> keys(n, 0.0);
+        for (size_t i = 0; i < n; ++i) {
+            if (const Track* t = queue_.track_at(i))
+                keys[i] = t->duration_sec;
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            return desc ? keys[static_cast<size_t>(a)] > keys[static_cast<size_t>(b)]
+                        : keys[static_cast<size_t>(a)] < keys[static_cast<size_t>(b)];
+        });
+    } else {
+        std::vector<std::wstring> keys(n);
+        for (size_t i = 0; i < n; ++i) {
+            const Track* t = queue_.track_at(i);
+            if (!t)
+                continue;
+            std::wstring value;
+            switch (column) {
+            case 1: value = track_display_title(*t); break;
+            case 2: value = track_display_artist(*t); break;
+            case 3: value = track_display_album(*t); break;
+            case 5: value = t->format_ext.empty() ? extension_of(t->path) : t->format_ext; break;
+            default: break;
+            }
+            keys[i] = fold_lower(value);
+        }
+        std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+            const std::wstring& ka = keys[static_cast<size_t>(a)];
+            const std::wstring& kb = keys[static_cast<size_t>(b)];
+            return desc ? ka > kb : ka < kb;
+        });
+    }
+    if (!queue_.reorder(order))
+        return;
+    update_current_row();
+    if (queue_.current())
+        main_window_.reveal_playlist_track(queue_.current_index());
+    main_window_.on_queue_changed();
+    main_window_.invalidate_transport();
+    save_session_now();
+}
+
+void App::reset_playlist_order()
+{
+    if (playlist_sort_column_ < 0 && !has_playlist_order_backup_)
+        return;
+    playlist_sort_column_ = -1;
+    playlist_sort_desc_ = false;
+    if (has_playlist_order_backup_) {
+        std::wstring keep_path;
+        if (const Track* current = queue_.current())
+            keep_path = current->path;
+        if (keep_path.empty())
+            keep_path = playlist_order_current_path_;
+        int current = 0;
+        for (size_t i = 0; i < playlist_order_backup_.size(); ++i) {
+            if (playlist_order_backup_[i].path == keep_path) {
+                current = static_cast<int>(i);
+                break;
+            }
+        }
+        std::vector<Track> items = playlist_order_backup_;
+        has_playlist_order_backup_ = false;
+        playlist_order_backup_.clear();
+        playlist_order_current_path_.clear();
+        queue_.set_shuffle(settings_.shuffle);
+        queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+        queue_.set_items(std::move(items), current);
+        update_current_row();
+        main_window_.on_queue_changed();
+        main_window_.invalidate_transport();
+        save_session_now();
+    }
+}
+
 void App::remove_queue_row(int row)
 {
     if (row < 0 || row >= static_cast<int>(queue_.size()))
         return;
+    clear_playlist_order_backup();
     const bool was_current = row == queue_.current_index();
     const bool was_active = player_.info_fast().state != PlayerState::Stopped;
     queue_.remove_at(static_cast<size_t>(row));
@@ -2449,6 +2722,7 @@ void App::remove_queue_row(int row)
 
 void App::clear_queue()
 {
+    clear_playlist_order_backup();
     queue_.clear();
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
@@ -2671,9 +2945,12 @@ void App::append_tracks_to_queue(std::vector<Track> tracks)
         play_tracks(std::move(tracks), 0);
         return;
     }
+    clear_playlist_order_backup();
+    const int first_added = static_cast<int>(queue_.size());
     for (const Track& track : tracks)
         queue_.append(track);
     after_queue_changed();
+    main_window_.reveal_playlist_track(first_added);
     main_window_.invalidate_transport();
 }
 
@@ -2887,23 +3164,27 @@ void App::on_timer()
         was_active_ = true;
     }
 
-    // LightAPO status: every 2 s when installed, every 5 s when absent.
-    const int interval = lightapo_.installed ? 50 : 300;
+    // LightAPO status: poll faster while foreground, back off when background.
+    const int interval = lightapo_.installed
+                             ? (main_window_.is_foreground_active() ? 50 : 150)
+                             : 300;
     if (tick_counter_ % interval == 0)
         refresh_lightapo(false);
 
-    if (main_window_.is_visible() && info.state == PlayerState::Playing)
-        main_window_.invalidate_transport();
+    // Only animate the seek/progress area while the app is actually in front;
+    // hidden, minimized or background windows skip the 10 Hz repaint work.
+    if (main_window_.is_foreground_active() && info.state == PlayerState::Playing)
+        main_window_.invalidate_transport_progress();
 
     update_taskbar_buttons(false);
 
     // Keep the session (current track + position) fresh even if the process is
     // terminated abruptly by a rebuild/update.
     if (info.state == PlayerState::Playing) {
-        // Session snapshot is ~1 MB for a big queue: keep crash recovery fresh
-        // every 60 s instead of rewriting it every 2 s (disk churn on UI thread).
-        // Track changes, pause/seek/queue edits still save immediately.
-        if (++session_save_ticks_ >= 600) {
+        // Session snapshot can be large for a big queue: refresh crash recovery
+        // every 5 minutes instead of rewriting it constantly on the UI thread.
+        // Track changes, pause/seek/queue edits and exit still save immediately.
+        if (++session_save_ticks_ >= 3000) {
             session_save_ticks_ = 0;
             save_session_now();
         }

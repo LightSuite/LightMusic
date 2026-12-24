@@ -2,7 +2,21 @@ name: CI
 
 on:
   push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
@@ -12,8 +26,19 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          update: true
+          release: false
+          update: false
+          cache: true
           install: mingw-w64-ucrt-x86_64-gcc
+      - name: Cache bundled audio libraries
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/third_party
+            build/stb_vorbis.o
+          key: ${{ runner.os }}-lightmusic-thirdparty-v2-${{ hashFiles('third_party/**', 'scripts/build-thirdparty.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-lightmusic-thirdparty-v2-
       - name: Build and test
         shell: cmd
         run: |

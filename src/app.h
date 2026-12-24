@@ -30,6 +30,7 @@
 #include "transport.h"
 
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
+constexpr UINT WM_APP_ARTWORK_READY = WM_APP + 3;
 
 // Global multimedia-key hotkeys (RegisterHotKey on the main window, work while
 // the app is unfocused or hidden in the tray).
@@ -142,6 +143,9 @@ public:
     void clear_filter();
     void toggle_sort(int ui_column);
     void set_visible_columns(uint32_t mask);
+    void set_library_column_widths(std::vector<int> widths);
+    void set_explorer_column_widths(std::vector<int> widths);
+    void set_playlist_column_widths(std::vector<int> widths);
     void toggle_playlist_sidebar();
 
     // Explorer (folder) view navigation and sorting.
@@ -169,6 +173,12 @@ public:
     void add_folder_to_queue(const std::wstring& folder);
     bool add_folder_to_saved_playlist(int index, const std::wstring& folder);
     void remove_queue_row(int row);
+    void move_queue_row(int from, int to);
+    void sort_playlist_by_column(int column);
+    void reset_playlist_order();
+    int playlist_sort_column() const { return playlist_sort_column_; }
+    bool playlist_sort_descending() const { return playlist_sort_desc_; }
+    void reset_view_sort_default();
     void clear_queue();
     void toggle_play_pause();
     void next_track();
@@ -294,6 +304,7 @@ private:
                                               const std::vector<std::wstring>& files) const;
     void append_tracks_to_queue(std::vector<Track> tracks);
     void show_drop_status(const std::wstring& message);
+    void clear_playlist_order_backup();
 
     HINSTANCE instance_ = nullptr;
     MainWindow main_window_;
@@ -303,6 +314,11 @@ private:
     AppSettings settings_;
     Library library_;
     PlayQueue queue_;
+    int playlist_sort_column_ = -1; // -1 = natural queue order
+    bool playlist_sort_desc_ = false;
+    bool has_playlist_order_backup_ = false;
+    std::vector<Track> playlist_order_backup_;
+    std::wstring playlist_order_current_path_;
     Player player_;
     LightApoStatus lightapo_;
 

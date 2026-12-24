@@ -249,6 +249,106 @@ void ArtworkCache::evict_over_limit()
     }
 }
 
+HBITMAP ArtworkCache::lookup_cached_for_path(const std::wstring& path, int max_edge_px,
+                                             bool& known_negative)
+{
+    known_negative = false;
+    if (path.empty()) {
+        known_negative = true;
+        return nullptr;
+    }
+    const int edge = std::clamp(max_edge_px, 16, 1024);
+    if (last_valid_ && edge == last_edge_ && path == last_path_) {
+        known_negative = (last_owner_ == nullptr);
+        return last_owner_ ? last_owner_->bitmap : nullptr;
+    }
+    auto remember = [&](HBITMAP bmp, BitmapPtr owner, bool negative) {
+        last_path_ = path;
+        last_edge_ = edge;
+        last_valid_ = true;
+        last_bitmap_ = bmp;
+        last_owner_ = std::move(owner);
+        known_negative = negative;
+        return bmp;
+    };
+    uint64_t file_size = 0;
+    int64_t mtime_unix = 0;
+    if (!stat_file(path, file_size, mtime_unix)) {
+        return remember(nullptr, BitmapPtr(), true);
+    }
+    const Key track_key{path, file_size, mtime_unix, edge};
+    HBITMAP cached = nullptr;
+    BitmapPtr cached_owner;
+    if (lookup_touch(track_key, cached, &cached_owner)) {
+        return remember(cached, cached_owner, cached_owner == nullptr);
+    }
+    return nullptr; // cache miss: caller schedules a worker decode
+}
+
+HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& path, int max_edge_px)
+{
+    const int edge = std::clamp(max_edge_px, 16, 1024);
+    uint64_t file_size = 0;
+    int64_t mtime_unix = 0;
+    if (!stat_file(path, file_size, mtime_unix))
+        return nullptr;
+    const Key key{path, file_size, mtime_unix, edge};
+    auto it = map_.find(key);
+    if (it == map_.end())
+        return nullptr;
+    EntryList::iterator list_it = it->second;
+    HBITMAP bitmap = nullptr;
+    if (list_it->bitmap) {
+        bitmap = list_it->bitmap->bitmap;
+        list_it->bitmap->bitmap = nullptr; // ownership transferred to caller
+    }
+    map_.erase(it);
+    entries_.erase(list_it);
+    last_path_.clear();
+    last_edge_ = 0;
+    last_valid_ = false;
+    last_bitmap_ = nullptr;
+    last_owner_.reset();
+    return bitmap;
+}
+
+void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& path, int max_edge_px,
+                                            HBITMAP bitmap)
+{
+    const int edge = std::clamp(max_edge_px, 16, 1024);
+    uint64_t file_size = 0;
+    int64_t mtime_unix = 0;
+    if (!stat_file(path, file_size, mtime_unix)) {
+        if (bitmap)
+            DeleteObject(bitmap);
+        return;
+    }
+    Key key{path, file_size, mtime_unix, edge};
+    auto existing = map_.find(key);
+    if (existing != map_.end()) {
+        entries_.erase(existing->second);
+        map_.erase(existing);
+    }
+    if (last_valid_ && last_edge_ == edge && last_path_ == path) {
+        last_valid_ = false;
+        last_bitmap_ = nullptr;
+        last_owner_.reset();
+    }
+    if (!bitmap) {
+        insert_entry(std::move(key), BitmapPtr());
+        return;
+    }
+    BitmapPtr owner;
+    try {
+        owner = std::make_shared<BitmapHandle>();
+    } catch (...) {
+        DeleteObject(bitmap);
+        return;
+    }
+    owner->bitmap = bitmap;
+    insert_entry(std::move(key), std::move(owner));
+}
+
 HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_edge_px)
 {
     HBITMAP result = nullptr;
@@ -264,17 +364,18 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
             last_owner_ = std::move(owner);
             return bmp;
         };
+        bool known_negative = false;
+        HBITMAP cached = lookup_cached_for_path(path, edge, known_negative);
+        if (cached != nullptr)
+            return cached;
         uint64_t file_size = 0;
         int64_t mtime_unix = 0;
         if (!stat_file(path, file_size, mtime_unix)) {
             return remember(nullptr, BitmapPtr());
         }
+        if (known_negative)
+            return remember(nullptr, BitmapPtr());
         const Key track_key{path, file_size, mtime_unix, edge};
-        HBITMAP cached = nullptr;
-        BitmapPtr cached_owner;
-        if (lookup_touch(track_key, cached, &cached_owner)) {
-            return remember(cached, cached_owner);
-        }
         if (!ensure_factory()) {
             return nullptr; // COM not initialized; do not cache the failure
         }

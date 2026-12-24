@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_map>
 #include <vector>
 
 #include <initguid.h>
@@ -31,6 +32,97 @@ struct FormatEntry {
    font/alignment combination instead of recreating them for every cell. */
 std::vector<FormatEntry> g_formats;
 size_t g_last_format_index = static_cast<size_t>(-1);
+
+constexpr size_t kMaxMeasureCache = 8192;
+constexpr size_t kMaxLayoutCache = 2048;
+
+struct MeasureKey {
+    std::wstring face;
+    float pixel_size = 0.0f;
+    int weight = 400;
+    std::wstring text;
+    bool operator==(const MeasureKey& other) const
+    {
+        return weight == other.weight && pixel_size == other.pixel_size &&
+               face == other.face && text == other.text;
+    }
+};
+
+struct MeasureKeyHash {
+    size_t operator()(const MeasureKey& key) const
+    {
+        size_t h = std::hash<std::wstring>()(key.text);
+        h ^= std::hash<std::wstring>()(key.face) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= std::hash<float>()(key.pixel_size) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        h ^= std::hash<int>()(key.weight) + 0x9e3779b9u + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
+std::unordered_map<MeasureKey, SIZE, MeasureKeyHash> g_measure_cache;
+
+struct LayoutKey {
+    std::wstring face;
+    float pixel_size = 0.0f;
+    int weight = 400;
+    int horizontal = 0;
+    int vertical = 0;
+    int width = 0;
+    int height = 0;
+    bool ellipsis = false;
+    std::wstring text;
+    bool operator==(const LayoutKey& other) const
+    {
+        return weight == other.weight && pixel_size == other.pixel_size &&
+               horizontal == other.horizontal && vertical == other.vertical &&
+               width == other.width && height == other.height &&
+               ellipsis == other.ellipsis && face == other.face && text == other.text;
+    }
+};
+
+struct LayoutKeyHash {
+    size_t operator()(const LayoutKey& key) const
+    {
+        size_t h = std::hash<std::wstring>()(key.text);
+        auto mix = [&h](size_t v) {
+            h ^= v + 0x9e3779b9u + (h << 6) + (h >> 2);
+        };
+        mix(std::hash<std::wstring>()(key.face));
+        mix(std::hash<float>()(key.pixel_size));
+        mix(std::hash<int>()(key.weight));
+        mix(std::hash<int>()(key.horizontal));
+        mix(std::hash<int>()(key.vertical));
+        mix(std::hash<int>()(key.width));
+        mix(std::hash<int>()(key.height));
+        mix(std::hash<bool>()(key.ellipsis));
+        return h;
+    }
+};
+
+struct LayoutEntry {
+    IDWriteTextLayout* layout = nullptr;
+    int rel_left = 0;
+    int rel_top = 0;
+    int rel_right = 0;
+    int rel_bottom = 0;
+};
+
+std::unordered_map<LayoutKey, LayoutEntry, LayoutKeyHash> g_layout_cache;
+
+void clear_layout_cache()
+{
+    for (auto& item : g_layout_cache) {
+        if (item.second.layout)
+            item.second.layout->Release();
+    }
+    g_layout_cache.clear();
+}
+
+void clear_text_caches()
+{
+    g_measure_cache.clear();
+    clear_layout_cache();
+}
 
 bool format_matches(const FormatEntry& entry, const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
                     DWRITE_PARAGRAPH_ALIGNMENT vertical)
@@ -212,6 +304,7 @@ bool text_init()
 void text_shutdown()
 {
     Canvas::release_thread_cache();
+    clear_text_caches();
     for (FormatEntry& entry : g_formats) {
         if (entry.ellipsis)
             entry.ellipsis->Release();
@@ -321,74 +414,96 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     if (!entry || !entry->format)
         return;
 
-    /* Ellipsis trimming is done here instead of through IDWriteTextLayout so it
-       behaves consistently for single-line layouts: only overflowing strings
-       pay for the extra measurements. */
-    std::wstring trimmed;
-    const std::wstring* text = &value;
-    if ((format & DT_END_ELLIPSIS) && text_measure(font, value).cx > layout_width) {
-        static const std::wstring kEllipsis = L"\u2026";
-        size_t lo = 0;
-        size_t hi = value.size();
-        while (lo < hi) {
-            const size_t mid = (lo + hi + 1) / 2;
-            size_t cut = mid;
+    LayoutKey key;
+    key.face = font.face;
+    key.pixel_size = font.pixel_size;
+    key.weight = font.weight;
+    key.horizontal = static_cast<int>(horizontal);
+    key.vertical = static_cast<int>(vertical);
+    key.width = layout_width;
+    key.height = layout_height;
+    key.ellipsis = (format & DT_END_ELLIPSIS) != 0;
+    key.text = value;
+
+    auto cached = g_layout_cache.find(key);
+    if (cached == g_layout_cache.end()) {
+        /* Ellipsis trimming is done here instead of through IDWriteTextLayout so
+           it behaves consistently for single-line layouts: only overflowing
+           strings pay for the extra measurements. */
+        std::wstring trimmed;
+        const std::wstring* text = &value;
+        if ((format & DT_END_ELLIPSIS) && text_measure(font, value).cx > layout_width) {
+            static const std::wstring kEllipsis = L"\u2026";
+            size_t lo = 0;
+            size_t hi = value.size();
+            while (lo < hi) {
+                const size_t mid = (lo + hi + 1) / 2;
+                size_t cut = mid;
+                if (cut > 0 && value[cut - 1] >= 0xD800 && value[cut - 1] <= 0xDBFF)
+                    --cut;
+                const std::wstring candidate = value.substr(0, cut) + kEllipsis;
+                if (text_measure(font, candidate).cx <= layout_width)
+                    lo = mid;
+                else
+                    hi = mid - 1;
+            }
+            size_t cut = lo;
             if (cut > 0 && value[cut - 1] >= 0xD800 && value[cut - 1] <= 0xDBFF)
                 --cut;
-            const std::wstring candidate = value.substr(0, cut) + kEllipsis;
-            if (text_measure(font, candidate).cx <= layout_width)
-                lo = mid;
-            else
-                hi = mid - 1;
+            while (cut > 0 && value[cut - 1] == L' ')
+                --cut;
+            trimmed = value.substr(0, cut) + kEllipsis;
+            if (text_measure(font, trimmed).cx > layout_width) {
+                // Extremely narrow cell: only keep the ellipsis if it fits.
+                trimmed = text_measure(font, kEllipsis).cx <= layout_width ? kEllipsis
+                                                                           : std::wstring();
+            }
+            text = &trimmed;
         }
-        size_t cut = lo;
-        if (cut > 0 && value[cut - 1] >= 0xD800 && value[cut - 1] <= 0xDBFF)
-            --cut;
-        while (cut > 0 && value[cut - 1] == L' ')
-            --cut;
-        trimmed = value.substr(0, cut) + kEllipsis;
-        if (text_measure(font, trimmed).cx > layout_width) {
-            // Extremely narrow cell: only keep the ellipsis if it fits.
-            trimmed = text_measure(font, kEllipsis).cx <= layout_width ? kEllipsis : std::wstring();
-        }
-        text = &trimmed;
-    }
-    if (text->empty()) {
-        if ((format & DT_END_ELLIPSIS)) {
+        if (text->empty() && (format & DT_END_ELLIPSIS)) {
             /* Nothing fits; skip drawing rather than overflowing the cell. */
             return;
         }
+
+        IDWriteTextLayout* layout = nullptr;
+        const HRESULT hr = g_factory->CreateTextLayout(
+            text->c_str(), static_cast<UINT32>(text->size()), entry->format,
+            static_cast<FLOAT>(layout_width),
+            static_cast<FLOAT>(layout_height > 0 ? layout_height : 1), &layout);
+        if (FAILED(hr) || !layout)
+            return;
+
+        DWRITE_TEXT_METRICS metrics{};
+        layout->GetMetrics(&metrics);
+        LayoutEntry new_entry;
+        new_entry.layout = layout;
+        if (metrics.width <= 0.0f || metrics.height <= 0.0f) {
+            new_entry.rel_left = 0;
+            new_entry.rel_top = 0;
+            new_entry.rel_right = layout_width;
+            new_entry.rel_bottom = layout_height;
+        } else {
+            new_entry.rel_left = static_cast<int>(std::floor(metrics.left)) - 3;
+            new_entry.rel_top = static_cast<int>(std::floor(metrics.top)) - 3;
+            new_entry.rel_right =
+                static_cast<int>(std::ceil(metrics.left + metrics.width)) + 3;
+            new_entry.rel_bottom =
+                static_cast<int>(std::ceil(metrics.top + metrics.height)) + 4;
+        }
+        if (g_layout_cache.size() >= kMaxLayoutCache)
+            clear_layout_cache();
+        cached = g_layout_cache.emplace(std::move(key), new_entry).first;
     }
 
-    IDWriteTextLayout* layout = nullptr;
-    const HRESULT hr = g_factory->CreateTextLayout(
-        text->c_str(), static_cast<UINT32>(text->size()), entry->format,
-        static_cast<FLOAT>(layout_width),
-        static_cast<FLOAT>(layout_height > 0 ? layout_height : 1), &layout);
-    if (FAILED(hr) || !layout)
+    const LayoutEntry& layout_entry = cached->second;
+    const int rect_left = static_cast<int>(rect.left);
+    const int rect_top = static_cast<int>(rect.top);
+    int box_left = std::clamp(rect_left + layout_entry.rel_left, 0, canvas_width);
+    int box_top = std::clamp(rect_top + layout_entry.rel_top, 0, canvas_height);
+    int box_right = std::clamp(rect_left + layout_entry.rel_right, 0, canvas_width);
+    int box_bottom = std::clamp(rect_top + layout_entry.rel_bottom, 0, canvas_height);
+    if (box_right <= box_left || box_bottom <= box_top)
         return;
-
-    DWRITE_TEXT_METRICS metrics{};
-    layout->GetMetrics(&metrics);
-
-    int box_left = rect.left + static_cast<int>(std::floor(metrics.left)) - 3;
-    int box_top = rect.top + static_cast<int>(std::floor(metrics.top)) - 3;
-    int box_right = rect.left + static_cast<int>(std::ceil(metrics.left + metrics.width)) + 3;
-    int box_bottom = rect.top + static_cast<int>(std::ceil(metrics.top + metrics.height)) + 4;
-    if (metrics.width <= 0.0f || metrics.height <= 0.0f) {
-        box_left = rect.left;
-        box_top = rect.top;
-        box_right = rect.right;
-        box_bottom = rect.bottom;
-    }
-    box_left = std::clamp(box_left, 0, canvas_width);
-    box_top = std::clamp(box_top, 0, canvas_height);
-    box_right = std::clamp(box_right, 0, canvas_width);
-    box_bottom = std::clamp(box_bottom, 0, canvas_height);
-    if (box_right <= box_left || box_bottom <= box_top) {
-        layout->Release();
-        return;
-    }
 
     GdiFlush();
     HDC target_dc = target->GetMemoryDC();
@@ -402,11 +517,11 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
            canvas_dc, box_left, box_top, SRCCOPY);
 
     BitmapTextRenderer renderer(target, g_rendering_params, color);
-    layout->Draw(nullptr, &renderer, static_cast<FLOAT>(rect.left), static_cast<FLOAT>(rect.top));
+    layout_entry.layout->Draw(nullptr, &renderer, static_cast<FLOAT>(rect.left),
+                              static_cast<FLOAT>(rect.top));
     GdiFlush();
     BitBlt(canvas_dc, box_left, box_top, box_width, box_height,
            target_dc, box_left, box_top, SRCCOPY);
-    layout->Release();
 }
 
 SIZE text_measure(const UiFont& font, const std::wstring& value)
@@ -414,6 +529,15 @@ SIZE text_measure(const UiFont& font, const std::wstring& value)
     SIZE size{ 0, 0 };
     if (!g_factory || value.empty())
         return size;
+
+    MeasureKey key;
+    key.face = font.face;
+    key.pixel_size = font.pixel_size;
+    key.weight = font.weight;
+    key.text = value;
+    auto cached = g_measure_cache.find(key);
+    if (cached != g_measure_cache.end())
+        return cached->second;
 
     FormatEntry* entry = get_format(font, DWRITE_TEXT_ALIGNMENT_LEADING,
                                     DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
@@ -431,5 +555,8 @@ SIZE text_measure(const UiFont& font, const std::wstring& value)
         }
         layout->Release();
     }
+    if (g_measure_cache.size() >= kMaxMeasureCache)
+        g_measure_cache.clear();
+    g_measure_cache.emplace(std::move(key), size);
     return size;
 }

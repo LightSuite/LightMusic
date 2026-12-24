@@ -74,6 +74,11 @@ struct TrackListEmptyState {
     std::wstring hint;
 };
 
+struct TrackListSection {
+    int row_start = 0;
+    std::wstring label;
+};
+
 // Virtual owner-drawn track table: column header (sortable) + fixed-height
 // rows scrolled by whole rows, with a thin custom scrollbar in a right gutter.
 // Owns Windows Explorer style multi-selection (selection set, focus row and
@@ -90,6 +95,15 @@ public:
     void set_bounds(const RECT& bounds); // header + rows area
     void set_visible_columns(uint32_t mask);
     uint32_t visible_columns() const { return visible_mask_; }
+    void set_sections(const std::vector<TrackListSection>& sections, size_t row_count);
+    void set_column_widths(const std::vector<int>& logical_widths);
+    const std::vector<int>& column_widths() const { return custom_widths_; }
+    int column_resize_target_at(POINT pt) const;
+    RECT column_rect(int column) const;
+    void begin_column_resize(int column);
+    void resize_column_to_px(int column, int pixel_width);
+    std::vector<int> auto_fit_widths(const TrackRowModel& model,
+                                     const ExplorerRowModel* explorer) const;
     void set_explorer_mode(bool on);
     bool explorer_mode() const { return explorer_mode_; }
 
@@ -145,9 +159,17 @@ public:
                const TrackListEmptyState& empty, const ExplorerRowModel* explorer = nullptr) const;
 
 private:
+    struct DisplayRow {
+        bool header = false;
+        int row = -1;
+        std::wstring label;
+    };
     void relayout();
     void normalize_size(size_t row_count);
     bool column_visible(int column) const;
+    void rebuild_display_rows(size_t row_count);
+    int display_index_for_row(int row) const;
+    int total_rows(size_t row_count) const;
 
     int dpi_ = 96;
     UiFonts fonts_{};
@@ -158,6 +180,11 @@ private:
     int header_h_ = 28;
     int gutter_ = 12;
     uint32_t visible_mask_ = kAllColumnsMask;
+    std::vector<int> custom_widths_; // logical px per active-mode column; empty = default
+    std::vector<TrackListSection> sections_;
+    std::vector<DisplayRow> display_rows_;
+    std::vector<int> row_to_display_;
+    size_t mapped_rows_ = 0;
     bool explorer_mode_ = false;
     std::vector<uint8_t> selected_;
     int focus_ = -1;

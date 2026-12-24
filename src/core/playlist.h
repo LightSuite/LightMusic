@@ -23,6 +23,10 @@ public:
     void append(const Track& track);
     void insert_next(const Track& track);
     void remove_at(size_t index);
+    // Moves one queue row to a new final position, keeping the current track.
+    void move_item(size_t from, size_t to);
+    // Reorders every queue row by a permutation of old row indices.
+    bool reorder(const std::vector<int>& new_index_order);
     // Moves the current row within the existing queue and rebuilds the order.
     void set_current(int index);
 

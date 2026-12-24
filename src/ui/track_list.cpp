@@ -188,11 +188,284 @@ void TrackList::set_visible_columns(uint32_t mask)
     relayout();
 }
 
+void TrackList::set_column_widths(const std::vector<int>& logical_widths)
+{
+    if (logical_widths == custom_widths_)
+        return;
+    custom_widths_.clear();
+    custom_widths_.reserve(logical_widths.size());
+    for (int value : logical_widths)
+        custom_widths_.push_back(std::clamp(value, 20, 2000));
+    relayout();
+}
+
+RECT TrackList::column_rect(int column) const
+{
+    if (column < 0 || column >= COL_COUNT)
+        return RECT{};
+    return columns_[column];
+}
+
+int TrackList::column_resize_target_at(POINT pt) const
+{
+    const RECT header = header_rect();
+    if (pt.x < header.left || pt.x >= header.right || pt.y < header.top || pt.y >= header.bottom)
+        return -1;
+    const int ncols = explorer_mode_ ? kExplorerColumnCount : COL_COUNT;
+    const int tol = std::max(2, MulDiv(3, dpi_, 96));
+    for (int i = 0; i < ncols; ++i) {
+        if (!column_visible(i) || columns_[i].right <= columns_[i].left)
+            continue;
+        if (std::abs(pt.x - columns_[i].right) <= tol)
+            return i;
+    }
+    return -1;
+}
+
+void TrackList::begin_column_resize(int column)
+{
+    const int ncols = explorer_mode_ ? kExplorerColumnCount : COL_COUNT;
+    if (column < 0 || column >= ncols || static_cast<int>(custom_widths_.size()) == ncols)
+        return;
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    if (scale <= 0.0)
+        return;
+    custom_widths_.assign(static_cast<size_t>(ncols), 0);
+    for (int i = 0; i < ncols; ++i) {
+        const RECT r = columns_[i];
+        if (column_visible(i) && r.right > r.left) {
+            custom_widths_[static_cast<size_t>(i)] =
+                std::clamp(static_cast<int>(std::lround((r.right - r.left) / scale)), 20, 2000);
+        } else {
+            const int base = explorer_mode_
+                                 ? (i == 0 ? 220 : (i >= 4 ? 60 : 140))
+                                 : (kFixedLogical[i] > 0 ? kFixedLogical[i] : 140);
+            custom_widths_[static_cast<size_t>(i)] = base;
+        }
+    }
+}
+
+void TrackList::resize_column_to_px(int column, int pixel_width)
+{
+    const int ncols = explorer_mode_ ? kExplorerColumnCount : COL_COUNT;
+    if (column < 0 || column >= ncols)
+        return;
+    begin_column_resize(column);
+    if (static_cast<int>(custom_widths_.size()) != ncols)
+        return;
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    if (scale <= 0.0)
+        return;
+    const int left = bounds_.left + MulDiv(12, dpi_, 96);
+    const int right = bounds_.right - gutter_ - MulDiv(12, dpi_, 96);
+    const int avail = std::max(1, right - left);
+    auto sy = [this](int logical) {
+        return std::max(1, static_cast<int>(
+                               std::lround(logical * font_scale_ * dpi_ / 96.0)));
+    };
+
+    const int min_logical = 28;
+    const int min_px = sy(min_logical);
+    const int old_col_px = sy(custom_widths_[static_cast<size_t>(column)]);
+    int new_col_px = std::max(min_px, pixel_width);
+    int next_col = -1;
+    for (int i = column + 1; i < ncols; ++i) {
+        if (column_visible(i)) {
+            next_col = i;
+            break;
+        }
+    }
+    if (next_col >= 0) {
+        // Move the shared border: the next visible column absorbs the delta.
+        const int next_px = sy(custom_widths_[static_cast<size_t>(next_col)]);
+        int next_new_px = next_px - (new_col_px - old_col_px);
+        if (next_new_px < min_px) {
+            next_new_px = min_px;
+            new_col_px = old_col_px + (next_px - min_px);
+        }
+        custom_widths_[static_cast<size_t>(next_col)] =
+            std::clamp(static_cast<int>(std::lround(next_new_px / scale)), min_logical, 2000);
+    } else {
+        long long other_px = 0;
+        for (int i = 0; i < ncols; ++i) {
+            if (i == column || !column_visible(i))
+                continue;
+            other_px += sy(custom_widths_[static_cast<size_t>(i)]);
+        }
+        const int max_px = std::max(min_px, avail - static_cast<int>(other_px));
+        new_col_px = std::min(new_col_px, max_px);
+    }
+    custom_widths_[static_cast<size_t>(column)] =
+        std::clamp(static_cast<int>(std::lround(new_col_px / scale)), min_logical, 2000);
+    relayout();
+}
+
+std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
+                                            const ExplorerRowModel* explorer) const
+{
+    const bool exp = explorer_mode_;
+    const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    const int pad = MulDiv(6, dpi_, 96);
+    const int header_extra = MulDiv(16, dpi_, 96);
+    int need[COL_COUNT] = {};
+
+    auto grow_text = [&](int col, const UiFont& font, const std::wstring& text, int extra) {
+        if (col < 0 || col >= ncols || text.empty() || font.pixel_size <= 0.0f)
+            return;
+        const int w = static_cast<int>(text_measure(font, text).cx) + 2 * pad + extra;
+        need[col] = std::max(need[col], w);
+    };
+
+    for (int c = 0; c < ncols; ++c) {
+        const wchar_t* label = exp ? kExplorerLabels[c].c_str() : kColumnLabels[c].c_str();
+        const bool sortable = exp || track_sort_column_for_ui(c) >= 0;
+        grow_text(c, fonts_.column, label, header_extra + (sortable ? MulDiv(12, dpi_, 96) : 0));
+    }
+    const int icon_extra = MulDiv(24, dpi_, 96);
+    const size_t count = model.row_count();
+    const size_t max_samples = 600;
+    const size_t step = count > max_samples ? (count + max_samples - 1) / max_samples : 1;
+    size_t sampled = 0;
+    wchar_t buf[64];
+    for (size_t r = 0; r < count && sampled < max_samples; r += step, ++sampled) {
+        if (exp && explorer) {
+            const ExplorerEntry& entry = explorer->explorer_entry(r);
+            if (entry.is_folder) {
+                grow_text(0, fonts_.body, entry.name, icon_extra);
+                if (explorer->explorer_top_level())
+                    grow_text(1, fonts_.small, entry.full_path, 0);
+                continue;
+            }
+            const Track* track = explorer->explorer_track_at(r);
+            if (!track)
+                continue;
+            grow_text(0, fonts_.body_strong, entry.name, 0);
+            std::wstring fallback;
+            fill_fallback_title(*track, fallback);
+            if (!track->title.empty() && !equal_ci(track->title, fallback))
+                grow_text(1, fonts_.body, track->title, 0);
+            grow_text(2, fonts_.body, track->artist, 0);
+            grow_text(3, fonts_.body, track->album, 0);
+            format_duration_buf(track->duration_sec, buf, 64);
+            grow_text(4, fonts_.time, buf, 0);
+            format_ext_buf(*track, buf, 64);
+            grow_text(5, fonts_.small_strong, buf, 0);
+            format_bitrate_buf(track->bitrate_kbps, buf, 64);
+            grow_text(6, fonts_.small, buf, 0);
+            format_size_buf(track->file_size, buf, 64);
+            grow_text(7, fonts_.small, buf, 0);
+            continue;
+        }
+        const Track& track = model.row_track(r);
+        swprintf(buf, 64, L"%d", model.row_number(r));
+        grow_text(COL_NUMBER, fonts_.small, buf, 0);
+        std::wstring title = track.title;
+        if (title.empty())
+            fill_fallback_title(track, title);
+        grow_text(COL_TITLE, fonts_.body_strong, title, 0);
+        grow_text(COL_ARTIST, fonts_.body,
+                  track.artist.empty() ? std::wstring(L"Unknown Artist") : track.artist, 0);
+        grow_text(COL_ALBUM, fonts_.body,
+                  track.album.empty() ? std::wstring(L"Unknown Album") : track.album, 0);
+        format_duration_buf(track.duration_sec, buf, 64);
+        grow_text(COL_DURATION, fonts_.time, buf, 0);
+        format_ext_buf(track, buf, 64);
+        grow_text(COL_FORMAT, fonts_.small_strong, buf, 0);
+        format_bitrate_buf(track.bitrate_kbps, buf, 64);
+        grow_text(COL_BITRATE, fonts_.small, buf, 0);
+        format_size_buf(track.file_size, buf, 64);
+        grow_text(COL_SIZE, fonts_.small, buf, 0);
+        grow_text(COL_PATH, fonts_.small, track.path, 0);
+    }
+
+    std::vector<int> widths(static_cast<size_t>(ncols), 80);
+    for (int c = 0; c < ncols; ++c) {
+        const int px = std::max(need[c], MulDiv(32, dpi_, 96));
+        const int logical = scale > 0.0
+                                ? static_cast<int>(std::ceil(static_cast<double>(px) / scale))
+                                : px;
+        widths[static_cast<size_t>(c)] =
+            std::clamp(logical, 28, (c == COL_PATH || (exp && c == 1 && explorer &&
+                                                       explorer->explorer_top_level()))
+                                        ? 420
+                                        : 600);
+    }
+    return widths;
+}
+
+void TrackList::set_sections(const std::vector<TrackListSection>& sections, size_t row_count)
+{
+    if (sections.size() == sections_.size() && row_count == mapped_rows_) {
+        bool same = true;
+        for (size_t i = 0; i < sections.size(); ++i) {
+            if (sections[i].row_start != sections_[i].row_start ||
+                sections[i].label != sections_[i].label) {
+                same = false;
+                break;
+            }
+        }
+        if (same)
+            return;
+    }
+    sections_ = sections;
+    rebuild_display_rows(row_count);
+}
+
+void TrackList::rebuild_display_rows(size_t row_count)
+{
+    mapped_rows_ = row_count;
+    display_rows_.clear();
+    row_to_display_.clear();
+    if (sections_.empty() || row_count == 0)
+        return;
+    row_to_display_.assign(row_count, -1);
+    size_t next_section = 0;
+    for (int row = 0; row < static_cast<int>(row_count); ++row) {
+        while (next_section < sections_.size() && sections_[next_section].row_start < row)
+            ++next_section;
+        if (next_section < sections_.size() && sections_[next_section].row_start == row) {
+            DisplayRow header;
+            header.header = true;
+            header.label = sections_[next_section].label;
+            display_rows_.push_back(std::move(header));
+            ++next_section;
+        }
+        DisplayRow display_row;
+        display_row.row = row;
+        row_to_display_[static_cast<size_t>(row)] = static_cast<int>(display_rows_.size());
+        display_rows_.push_back(std::move(display_row));
+    }
+    const int total = static_cast<int>(display_rows_.size());
+    const int max_first = std::max(0, total - visible_rows());
+    first_row_ = std::clamp(first_row_, 0, max_first);
+}
+
+int TrackList::display_index_for_row(int row) const
+{
+    if (display_rows_.empty())
+        return row;
+    if (row >= 0 && static_cast<size_t>(row) < row_to_display_.size())
+        return row_to_display_[static_cast<size_t>(row)];
+    return -1;
+}
+
+int TrackList::total_rows(size_t row_count) const
+{
+    if (!display_rows_.empty())
+        return static_cast<int>(display_rows_.size());
+    return static_cast<int>(row_count);
+}
+
 void TrackList::set_explorer_mode(bool on)
 {
     if (explorer_mode_ == on)
         return;
     explorer_mode_ = on;
+    sections_.clear();
+    display_rows_.clear();
+    row_to_display_.clear();
+    mapped_rows_ = 0;
     relayout();
 }
 
@@ -229,11 +502,42 @@ void TrackList::relayout()
     if (avail <= 0)
         return;
 
+    const bool exp = explorer_mode_;
+    const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
+    if (static_cast<int>(custom_widths_.size()) == ncols) {
+        int widths[COL_COUNT] = {};
+        long long total = 0;
+        for (int i = 0; i < ncols; ++i) {
+            if (!column_visible(i))
+                continue;
+            widths[i] = std::max(1, sy(custom_widths_[static_cast<size_t>(i)]));
+            total += widths[i];
+        }
+        if (total <= 0)
+            return;
+        if (total > avail) {
+            int remaining = avail;
+            for (int i = 0; i < ncols; ++i) {
+                if (!column_visible(i))
+                    continue;
+                const int next = static_cast<int>((static_cast<long long>(widths[i]) * avail) / total);
+                widths[i] = std::max(1, std::min(remaining, next));
+                remaining -= widths[i];
+            }
+        }
+        int x = left;
+        for (int i = 0; i < ncols; ++i) {
+            if (!column_visible(i))
+                continue;
+            columns_[i] = { x, bounds_.top, x + widths[i], bounds_.top + header_h_ };
+            x += widths[i];
+        }
+        return;
+    }
+
     // Compact fixed widths when the pane is narrow (minimum window size) so
     // the flexible columns keep a readable share of the row.
     const bool compact = avail < static_cast<int>(640.0 * fs * dpi_ / 96.0);
-    const bool exp = explorer_mode_;
-    const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
     static const int kCompactFixed[COL_COUNT] = { 34, 0, 0, 0, 60, 48, 62, 60, 0 };
     static const int kExpFixed[kExplorerColumnCount] = { 0, 0, 0, 0, 58, 56, 72, 72 };
     static const int kExpCompactFixed[kExplorerColumnCount] = { 0, 0, 0, 0, 52, 46, 60, 58 };
@@ -502,8 +806,8 @@ void TrackList::set_hover(int row)
 
 void TrackList::set_scroll_row(int row, size_t row_count)
 {
-    const int count = static_cast<int>(row_count);
-    const int max_first = std::max(0, count - visible_rows());
+    const int total = total_rows(row_count);
+    const int max_first = std::max(0, total - visible_rows());
     first_row_ = std::clamp(row, 0, max_first);
 }
 
@@ -517,19 +821,25 @@ void TrackList::scroll_to_show(int row, size_t row_count)
     const int vis = visible_rows();
     if (vis <= 0)
         return;
-    if (row < first_row_)
-        first_row_ = row;
-    else if (row >= first_row_ + vis)
-        first_row_ = row - vis + 1;
+    const int display_row = display_index_for_row(row);
+    if (display_row < 0)
+        return;
+    if (display_row < first_row_)
+        first_row_ = display_row;
+    else if (display_row >= first_row_ + vis)
+        first_row_ = display_row - vis + 1;
     set_scroll_row(first_row_, row_count);
 }
 
 void TrackList::clamp(size_t row_count, bool reset_scroll)
 {
+    if (row_count != mapped_rows_ && !sections_.empty())
+        rebuild_display_rows(row_count);
     const int count = static_cast<int>(row_count);
     if (reset_scroll)
         first_row_ = 0;
-    const int max_first = std::max(0, count - visible_rows());
+    const int total = total_rows(row_count);
+    const int max_first = std::max(0, total - visible_rows());
     first_row_ = std::clamp(first_row_, 0, max_first);
     if (count == 0) {
         selected_.clear();
@@ -570,13 +880,20 @@ int TrackList::row_at_y(int y) const
     const RECT rows = rows_rect();
     if (y < rows.top || y >= rows.bottom || row_h_ <= 0)
         return -1;
-    return first_row_ + (y - rows.top) / row_h_;
+    const int display = first_row_ + (y - rows.top) / row_h_;
+    if (display_rows_.empty())
+        return display;
+    if (display < 0 || display >= static_cast<int>(display_rows_.size()))
+        return -1;
+    const DisplayRow& row = display_rows_[static_cast<size_t>(display)];
+    return row.header ? -1 : row.row;
 }
 
 RECT TrackList::row_rect(int row) const
 {
     const RECT rows = rows_rect();
-    const int y = rows.top + (row - first_row_) * row_h_;
+    const int display = display_index_for_row(row);
+    const int y = rows.top + (display - first_row_) * row_h_;
     return RECT{ bounds_.left, y, bounds_.right, y + row_h_ };
 }
 
@@ -633,14 +950,14 @@ TrackListHit TrackList::hit_test(POINT pt, size_t row_count) const
 
 bool TrackList::need_scrollbar(size_t row_count) const
 {
-    return static_cast<int>(row_count) > visible_rows();
+    return total_rows(row_count) > visible_rows();
 }
 
 RECT TrackList::scrollbar_thumb_rect(size_t row_count) const
 {
     const RECT rows = rows_rect();
     const int view_h = std::max<int>(0, rows.bottom - rows.top);
-    const int count = std::max(1, static_cast<int>(row_count));
+    const int count = std::max(1, total_rows(row_count));
     const int vis = visible_rows();
     const int min_h = MulDiv(kMinThumbLogical, dpi_, 96);
     int thumb_h = std::max(min_h, static_cast<int>(static_cast<long long>(view_h) *
@@ -662,7 +979,7 @@ int TrackList::scroll_from_thumb_top(int thumb_top, size_t row_count) const
     const RECT rows = rows_rect();
     const RECT thumb = scrollbar_thumb_rect(row_count);
     const int travel = (rows.bottom - rows.top) - (thumb.bottom - thumb.top);
-    const int count = static_cast<int>(row_count);
+    const int count = total_rows(row_count);
     const int max_first = std::max(0, count - visible_rows());
     if (travel <= 0 || max_first <= 0)
         return 0;
@@ -774,9 +1091,21 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     }
 
     const int vis = visible_rows();
-    const int first = std::clamp(first_row_, 0, std::max(0, count - vis));
+    const int total = total_rows(static_cast<size_t>(count));
+    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
     const int content_left = rows.left + canvas.s(4);
     const int content_right = rows.right - gutter_ - canvas.s(4);
+
+    auto paint_section_header = [&](int y0, int y1, const std::wstring& label) {
+        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y1 - canvas.s(1),
+                         style_header_bg(theme));
+        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y0 + canvas.s(2),
+                         theme.border);
+        canvas.fill_rect(content_left + canvas.s(6), y0 + canvas.s(7),
+                         content_left + canvas.s(8), y1 - canvas.s(7), theme.accent);
+        RECT lr{ content_left + canvas.s(14), y0, content_right - canvas.s(8), y1 };
+        canvas.text(fonts.small_strong, label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    };
 
     auto paint_row_bg = [&](int r, int y0, int y1, bool is_sel, bool is_focused,
                             bool is_current, bool is_hover) {
@@ -816,9 +1145,18 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         wchar_t buf_ext[16];
         const bool top_level = explorer->explorer_top_level();
 
-        for (int r = first; r < count && r - first < vis; ++r) {
-            const int y0 = rows.top + (r - first) * row_h_;
+        for (int d = first; d < total && d - first < vis; ++d) {
+            const int y0 = rows.top + (d - first) * row_h_;
             const int y1 = y0 + row_h_;
+            int r = d;
+            if (!display_rows_.empty()) {
+                const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
+                if (dr.header) {
+                    paint_section_header(y0, y1, dr.label);
+                    continue;
+                }
+                r = dr.row;
+            }
             const bool is_sel = is_selected(r);
             const bool is_focused = is_sel && r == focus_;
             const bool is_current = explorer->explorer_row_is_current(static_cast<size_t>(r));
@@ -915,9 +1253,18 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     wchar_t buf_ext[16];
     wchar_t buf_number[24];
 
-    for (int r = first; r < count && r - first < vis; ++r) {
-        const int y0 = rows.top + (r - first) * row_h_;
+    for (int d = first; d < total && d - first < vis; ++d) {
+        const int y0 = rows.top + (d - first) * row_h_;
         const int y1 = y0 + row_h_;
+        int r = d;
+        if (!display_rows_.empty()) {
+            const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
+            if (dr.header) {
+                paint_section_header(y0, y1, dr.label);
+                continue;
+            }
+            r = dr.row;
+        }
         const bool is_sel = is_selected(r);
         const bool is_focused = is_sel && r == focus_;
         const bool is_current = model.row_is_current(static_cast<size_t>(r));

@@ -43,8 +43,8 @@ const GUID kIID_IAudioRenderClient = {
 const uint32_t kDecodeFrames = 2048;
 // Short fades around transport actions (pause/resume, seek, start, next/prev):
 // long enough to be heard as a soft transition, short enough to stay snappy.
-const int kSoftFadeOutMs = 200;
-const int kSoftFadeInMs = 300;
+const int kSoftFadeOutMs = 160;
+const int kSoftFadeInMs = 240;
 
 std::wstring extension_lower(const std::wstring& path)
 {
@@ -210,7 +210,7 @@ struct Player::Impl {
                 req_stop_ = false;
                 cv_.notify_all();
             }
-            cv_.wait_for(lk, std::chrono::milliseconds(50));
+            cv_.wait(lk, [this]() { return quit_ || req_play_pending_ || req_stop_; });
         }
         lk.unlock();
         release_playback();

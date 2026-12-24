@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
+
+#include <objbase.h>
 
 namespace {
 
@@ -38,17 +41,128 @@ int rect_height(const RECT& r)
 
 } // namespace
 
+CoverArt::CoverArt()
+{
+    worker_ = std::thread([this]() { worker_main(); });
+}
+
+CoverArt::~CoverArt()
+{
+    {
+        std::lock_guard<std::mutex> lock(request_mutex_);
+        quit_ = true;
+    }
+    request_cv_.notify_all();
+    if (worker_.joinable())
+        worker_.join();
+    std::vector<Result> leftovers;
+    {
+        std::lock_guard<std::mutex> lock(result_mutex_);
+        leftovers.swap(results_);
+    }
+    for (Result& result : leftovers) {
+        if (result.bitmap)
+            DeleteObject(result.bitmap);
+    }
+}
+
+void CoverArt::set_on_ready(std::function<void()> callback)
+{
+    std::lock_guard<std::mutex> lock(callback_mutex_);
+    on_ready_ = std::move(callback);
+}
+
+void CoverArt::worker_main()
+{
+    const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        ArtworkCache worker_cache;
+        for (;;) {
+            Request request;
+            {
+                std::unique_lock<std::mutex> lock(request_mutex_);
+                request_cv_.wait(lock, [this]() { return quit_ || has_request_; });
+                if (quit_)
+                    break;
+                request = std::move(pending_);
+                pending_ = Request{};
+                has_request_ = false;
+            }
+            HBITMAP preview = worker_cache.get_thumbnail_for_path(request.path, request.edge);
+            HBITMAP transferred =
+                preview ? worker_cache.take_thumbnail_for_path(request.path, request.edge)
+                        : nullptr;
+            if (preview && !transferred) {
+                worker_cache.clear();
+                continue; // transient race; leave the path to be requested again
+            }
+            worker_cache.clear();
+            {
+                std::lock_guard<std::mutex> lock(result_mutex_);
+                results_.push_back(Result{ request.path, request.edge, transferred });
+            }
+            std::function<void()> callback;
+            {
+                std::lock_guard<std::mutex> lock(callback_mutex_);
+                callback = on_ready_;
+            }
+            if (callback)
+                callback();
+        }
+    }
+    if (SUCCEEDED(co_hr))
+        CoUninitialize();
+}
+
+void CoverArt::drain_results()
+{
+    std::vector<Result> batch;
+    {
+        std::lock_guard<std::mutex> lock(result_mutex_);
+        batch.swap(results_);
+    }
+    for (Result& result : batch) {
+        cache_.adopt_thumbnail_for_path(result.path, result.edge, result.bitmap);
+        if (result.path == last_scheduled_path_ && result.edge == last_scheduled_edge_) {
+            last_scheduled_path_.clear();
+            last_scheduled_edge_ = 0;
+        }
+    }
+}
+
+HBITMAP CoverArt::lookup_or_schedule(const std::wstring& path, int edge_px)
+{
+    drain_results();
+    if (path.empty())
+        return nullptr;
+    bool known_negative = false;
+    HBITMAP bitmap = cache_.lookup_cached_for_path(path, edge_px, known_negative);
+    if (bitmap != nullptr || known_negative)
+        return bitmap;
+    if (path == last_scheduled_path_ && edge_px == last_scheduled_edge_)
+        return nullptr; // decode already queued or in flight
+    last_scheduled_path_ = path;
+    last_scheduled_edge_ = edge_px;
+    {
+        std::lock_guard<std::mutex> lock(request_mutex_);
+        pending_.path = path;
+        pending_.edge = edge_px;
+        has_request_ = true;
+    }
+    request_cv_.notify_one();
+    return nullptr;
+}
+
 bool CoverArt::has_art(const std::wstring& path, int edge_px)
 {
-    if (path.empty()) {
-        return false;
-    }
-    return cache_.get_thumbnail_for_path(path, edge_px) != nullptr;
+    return lookup_or_schedule(path, edge_px) != nullptr;
 }
 
 void CoverArt::clear()
 {
     cache_.clear();
+    last_scheduled_path_.clear();
+    last_scheduled_edge_ = 0;
 }
 
 bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& path, const RECT& rect,
@@ -63,7 +177,7 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
         return false;
     }
 
-    HBITMAP bitmap = cache_.get_thumbnail_for_path(path, std::min(w, h));
+    HBITMAP bitmap = lookup_or_schedule(path, std::min(w, h));
     if (bitmap == nullptr) {
         return false;
     }
