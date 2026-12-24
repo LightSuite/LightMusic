@@ -94,7 +94,9 @@ jobs:
           }
           "$(Get-Sha256 $zip)  $zip" | Set-Content "$zip.sha256" -Encoding ASCII
           "zip=$(Get-Sha256 $zip)"
-          & 'C:\Program Files\Inno Setup 6\ISCC.exe' "/DAppVersion=$version" installer\LightMusic.iss
+          $iscc = @('C:\Program Files\Inno Setup 6\ISCC.exe', 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -First 1).Source) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) { throw 'ISCC.exe not found after Inno Setup install' }
+          & $iscc "/DAppVersion=$version" installer\LightMusic.iss
           if ($LASTEXITCODE -ne 0) { throw 'setup packaging failed' }
           $setup = Join-Path 'dist' "LightMusic-v$version-win64-setup.exe"
           if (-not (Test-Path $setup)) { throw 'setup output missing' }
