@@ -40,8 +40,8 @@ struct AppSettings {
     uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool tray_enabled = true; // systray icon shown
-    bool shortcut_start_menu = false; // Start Menu shortcut created
-    bool shortcut_desktop = false;    // Desktop shortcut created
+    bool shortcut_start_menu = true; // Start Menu shortcut created
+    bool shortcut_desktop = true;    // Desktop shortcut created
     bool log_volume = false; // logarithmic volume curve
     bool fade_enabled = false; // fade between tracks
     int fade_seconds = 3; // 0..30

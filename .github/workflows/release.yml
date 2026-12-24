@@ -49,6 +49,11 @@ jobs:
         run: |
           set "PATH=C:\msys64\ucrt64\bin;%PATH%"
           scripts\build.bat
+      - name: Install Inno Setup
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
       - name: Package
         shell: pwsh
         run: |
@@ -89,11 +94,20 @@ jobs:
           }
           "$(Get-Sha256 $zip)  $zip" | Set-Content "$zip.sha256" -Encoding ASCII
           "zip=$(Get-Sha256 $zip)"
+          & 'C:\Program Files\Inno Setup 6\ISCC.exe' "/DAppVersion=$version" installer\LightMusic.iss
+          if ($LASTEXITCODE -ne 0) { throw 'setup packaging failed' }
+          $setup = Join-Path 'dist' "LightMusic-v$version-win64-setup.exe"
+          if (-not (Test-Path $setup)) { throw 'setup output missing' }
+          Copy-Item $setup .
+          "$(Get-Sha256 $setup)  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ASCII
+          Copy-Item "$setup.sha256" .
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: LightMusic-v*-win64.zip
+          subject-path: |
+            LightMusic-v*-win64.zip
+            LightMusic-v*-win64-setup.exe
       - name: Publish GitHub release
         shell: pwsh
         env:
@@ -103,7 +117,9 @@ jobs:
           $repo = "${{ github.repository }}"
           $tag = "${{ github.ref_name }}"
           $zip = Get-ChildItem 'LightMusic-v*-win64.zip' | Select-Object -First 1 -ExpandProperty Name
+          $setup = Get-ChildItem 'LightMusic-v*-win64-setup.exe' | Select-Object -First 1 -ExpandProperty Name
           $assets = @($zip, "$zip.sha256")
+          if ($setup) { $assets += @($setup, "$setup.sha256") }
           $existing = @(gh release list --repo $repo --limit 200 --json tagName --jq '.[].tagName')
           if ($LASTEXITCODE -ne 0) { throw "gh release list failed" }
           if ($existing -contains $tag) {

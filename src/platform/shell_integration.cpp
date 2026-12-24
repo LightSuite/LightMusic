@@ -239,7 +239,9 @@ bool apply_shortcut(bool start_menu, bool on)
     if (path.empty())
         return false;
     if (on) {
-        create_shortcut(path);
+        if (!shortcut_points_at_us(path)) {
+            create_shortcut(path);
+        }
     } else if (shortcut_points_at_us(path)) {
         DeleteFileW(path.c_str());
     }

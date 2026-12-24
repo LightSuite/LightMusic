@@ -284,9 +284,9 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"tray_enabled") {
             apply_bool(value, true, settings.tray_enabled);
         } else if (key == L"shortcut_start_menu") {
-            apply_bool(value, false, settings.shortcut_start_menu);
+            apply_bool(value, true, settings.shortcut_start_menu);
         } else if (key == L"shortcut_desktop") {
-            apply_bool(value, false, settings.shortcut_desktop);
+            apply_bool(value, true, settings.shortcut_desktop);
         } else if (key == L"log_volume") {
             apply_bool(value, false, settings.log_volume);
         } else if (key == L"fade_enabled") {

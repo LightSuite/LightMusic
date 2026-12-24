@@ -51,9 +51,34 @@ $ZipHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$Zip.sha256" -Value "$ZipHash  $(Split-Path $Zip -Leaf)" -Encoding ASCII
 Write-Output "Package: $Zip"
 
+$Iscc = @(
+    (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -First 1).Source
+    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
+    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
+) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+$Setup = $null
+if ($Iscc) {
+    & $Iscc "/DAppVersion=$Version" (Join-Path $Root "installer\LightMusic.iss")
+    if ($LASTEXITCODE -ne 0) { throw "Setup packaging failed" }
+    $Setup = Join-Path (Join-Path $Root "dist") "LightMusic-v$Version-win64-setup.exe"
+    if (-not (Test-Path $Setup)) { throw "Setup output missing" }
+    if ((Split-Path $Setup -Parent) -ne (Resolve-Path $OutDir).Path) {
+        Copy-Item $Setup $OutDir -Force
+        $Setup = Join-Path $OutDir (Split-Path $Setup -Leaf)
+    }
+    $SetupHash = (Get-FileHash $Setup -Algorithm SHA256).Hash.ToLower()
+    Set-Content -Path "$Setup.sha256" -Value "$SetupHash  $(Split-Path $Setup -Leaf)" -Encoding ASCII
+    Write-Output "Setup: $Setup"
+} else {
+    Write-Warning "Inno Setup not found; skipping setup.exe (portable zip still built)"
+}
+
 if ($BackupDir -and $BackupDir -ne $OutDir) {
     New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-    Copy-Item $Zip, "$Zip.sha256" $BackupDir -Force
+    $backup = @($Zip, "$Zip.sha256")
+    if ($Setup) { $backup += @($Setup, "$Setup.sha256") }
+    Copy-Item $backup $BackupDir -Force
     Write-Output "Backup updated: $BackupDir"
 }
 

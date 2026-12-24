@@ -931,6 +931,7 @@ void test_settings()
     s.window_h = 900;
     s.library_roots = {L"C:\\M\u00FAsica\\\u00DCn\u00EFcode \u97F3\u697D", L"D:\\Library\\Rock & Roll"};
     s.zoom_percent = 125;
+    s.shortcut_desktop = false;
     s.library_column_widths = {40, 260, 180, 170, 60, 58, 74, 72, 250};
     s.explorer_column_widths = {220, 200, 180, 170, 60, 58, 74, 72};
     s.playlist_column_widths = {40, 260, 180, 170, 60, 60};
@@ -948,6 +949,8 @@ void test_settings()
     CHECK_EQ(back.window_w, s.window_w);
     CHECK_EQ(back.window_h, s.window_h);
     CHECK_EQ(back.zoom_percent, 125);
+    CHECK(back.shortcut_start_menu);
+    CHECK(!back.shortcut_desktop);
     CHECK(back.library_column_widths == s.library_column_widths);
     CHECK(back.explorer_column_widths == s.explorer_column_widths);
     CHECK(back.playlist_column_widths == s.playlist_column_widths);
@@ -1001,6 +1004,12 @@ void test_settings()
     CHECK_EQ(c4.volume, 80);
     CHECK_EQ(c4.window_w, 1120);
 
+    CHECK(def.shortcut_start_menu);
+    CHECK(def.shortcut_desktop);
+    CHECK(settings_from_ini(L"").shortcut_start_menu);
+    CHECK(settings_from_ini(L"").shortcut_desktop);
+    CHECK(!settings_from_ini(L"shortcut_start_menu=0\nshortcut_desktop=0\n").shortcut_start_menu);
+    CHECK(!settings_from_ini(L"shortcut_start_menu=0\nshortcut_desktop=0\n").shortcut_desktop);
     CHECK_EQ(settings_from_ini(L"zoom_percent=200\n").zoom_percent, 130);
     CHECK_EQ(settings_from_ini(L"zoom_percent=10\n").zoom_percent, 70);
     CHECK_EQ(settings_from_ini(L"zoom_percent=110\n").zoom_percent, 110);
