@@ -68,6 +68,7 @@ jobs:
           "$(Get-Sha256 $zip)  $zip" | Set-Content "$zip.sha256" -Encoding ASCII
           "zip=$(Get-Sha256 $zip)"
       - name: Attest build provenance
+        if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: LightMusic-v*-win64.zip
