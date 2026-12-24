@@ -5,9 +5,9 @@
 #include <vector>
 
 // Shared persisted UI defaults/bounds (single source for settings, UI and core).
-inline constexpr int kZoomMinPercent = 70;
-inline constexpr int kZoomMaxPercent = 130;
-inline constexpr int kZoomDefaultPercent = 120;
+inline constexpr int kZoomMinPercent = 90;
+inline constexpr int kZoomMaxPercent = 110;
+inline constexpr int kZoomDefaultPercent = 100;
 inline constexpr int kZoomStepPercent = 5;
 inline constexpr int kVolumeDefault = 80;
 inline constexpr int kVolumeStep = 5;
@@ -55,7 +55,7 @@ struct AppSettings {
     bool log_volume = false; // logarithmic volume curve
     bool fade_enabled = false; // fade between tracks
     int fade_seconds = 3; // 0..30
-    int zoom_percent = kZoomDefaultPercent; // UI zoom level, 70..130% (100 = 1:1, 120 = default)
+    int zoom_percent = kZoomDefaultPercent; // UI zoom level, 90..110% (100 = default baseline)
     // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
     // present, on-the-fly analysis otherwise, default gain as last resort.
     bool replaygain_enabled = false;

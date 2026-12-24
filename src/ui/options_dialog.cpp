@@ -616,13 +616,14 @@ void resize_window_for_scale(OptionsState* state)
 
 int snap_zoom(int zoom)
 {
-    return snap_step(zoom, 5, 70, 130);
+    return snap_step(zoom, 5, 90, 110);
 }
 
 int zoom_from_track_x(const RECT& track, int x)
 {
+    // Horizontal zoom slider: 90..110% (20 point range).
     const double frac = slider_fraction_at(x, track);
-    return snap_zoom(70 + static_cast<int>(std::lround(frac * 60.0)));
+    return snap_zoom(90 + static_cast<int>(std::lround(frac * 20.0)));
 }
 
 int zoom_from_x(const OptionsState* state, int client_x)
@@ -748,10 +749,10 @@ void paint_dialog(OptionsState* state, HDC dc)
         if (row.kind == RowKind::Slider) {
             canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text);
-            const int zoom = std::clamp(state->working.zoom_percent, 70, 130);
+            const int zoom = std::clamp(state->working.zoom_percent, 90, 110);
             canvas.text(state->fonts.body, std::to_wstring(zoom) + L"%", row.value_rect, DT_RIGHT,
                         theme.text);
-            const double frac = static_cast<double>(zoom - 70) / 60.0;
+            const double frac = static_cast<double>(zoom - 90) / 20.0;
             paint_slider(canvas, theme, row.slider_track, frac, true, false, false);
             continue;
         }

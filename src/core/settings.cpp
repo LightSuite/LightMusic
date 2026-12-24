@@ -319,7 +319,7 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             if (!has_zoom_percent) {
                 long long legacy = 1;
                 if (parse_int(value, legacy)) {
-                    settings.zoom_percent = legacy == 0 ? 88 : (legacy == 2 ? 116 : 100);
+                    settings.zoom_percent = legacy == 0 ? 95 : (legacy == 2 ? 105 : 100);
                 }
             }
         } else if (key == L"rg_enabled") {

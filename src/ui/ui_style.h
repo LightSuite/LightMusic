@@ -27,14 +27,15 @@ struct UiFonts {
     UiFont time;         // 12 text regular (transport times)
 };
 
-// zoom_percent: UI zoom level, 70..130; 100 is the 1:1 size, 120 the default.
+// zoom_percent: UI zoom level, 90..110; 100 is the default baseline (renders
+// at the classic 110% scale), each step adds 1% on top of that baseline.
 // Scales text sizes; icon fonts (transport glyphs) keep their sizes.
-inline UiFonts make_ui_fonts(int dpi, int zoom_percent = 120)
+inline UiFonts make_ui_fonts(int dpi, int zoom_percent = 100)
 {
     const wchar_t* display = L"Segoe UI Variable Display";
     const wchar_t* body = L"Segoe UI Variable Text";
-    const int zoom = zoom_percent < 70 ? 70 : (zoom_percent > 130 ? 130 : zoom_percent);
-    const double factor = static_cast<double>(zoom) / 100.0;
+    const int zoom = zoom_percent < 90 ? 90 : (zoom_percent > 110 ? 110 : zoom_percent);
+    const double factor = static_cast<double>(zoom + 10) / 100.0;
     auto px = [factor](int logical) {
         return std::max(6, static_cast<int>(logical * factor + 0.5));
     };
