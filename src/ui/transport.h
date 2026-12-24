@@ -51,6 +51,7 @@ public:
     ~Transport();
     void set_dpi(int dpi);
     void set_bounds(const RECT& bounds); // full bar rect including the 1px top border
+    void set_live(bool live);            // radio mode: no seek row, recentre controls
     RECT bounds() const { return bounds_; }
 
     TransportControl hit_test(POINT pt, const TransportState& state) const;
@@ -75,6 +76,7 @@ private:
     void relayout();
 
     int dpi_ = 96;
+    bool live_ = false; // radio stream: no seek row, controls vertically centred
     RECT bounds_{};
     RECT rc_prev_{};
     RECT rc_play_{};

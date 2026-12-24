@@ -35,6 +35,8 @@ struct PromptState {
     int hover_button = 0; // 1 = OK, 2 = Cancel, 3 = Close
     int pressed_button = 0;
     bool tracking = false;
+    bool closing = false;
+    HWND owner = nullptr;
     DialogChrome chrome;
     RECT rc_label{};
     RECT rc_edit_frame{};
@@ -365,7 +367,9 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_CLOSE:
-        DestroyWindow(hwnd);
+        // Stop the loop; the owner is re-enabled and re-activated before the
+        // popup is destroyed so Windows never flashes the window behind us.
+        state->closing = true;
         return 0;
 
     case WM_NCDESTROY:
@@ -475,6 +479,7 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
     if (!hwnd)
         return false;
     state.hwnd = hwnd;
+    state.owner = has_owner ? owner : nullptr;
     apply_window_theme(hwnd, theme);
     if (HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, MulDiv(24, dpi, 96),
                                       MulDiv(24, dpi, 96))) {
@@ -501,7 +506,7 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
         SetFocus(hwnd);
 
     bool quit_requested = false;
-    while (IsWindow(hwnd) && !quit_requested) {
+    while (IsWindow(hwnd) && !quit_requested && !state.closing) {
         MSG msg{};
         const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
         if (got <= 0) {
@@ -513,12 +518,12 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (IsWindow(hwnd))
-        DestroyWindow(hwnd);
     if (has_owner && IsWindow(owner)) {
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);
     }
+    if (IsWindow(hwnd))
+        DestroyWindow(hwnd);
     return state.confirmed;
 }
 

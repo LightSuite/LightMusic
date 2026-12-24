@@ -33,6 +33,14 @@ void Transport::set_bounds(const RECT& bounds)
     relayout();
 }
 
+void Transport::set_live(bool live)
+{
+    if (live_ == live)
+        return;
+    live_ = live;
+    relayout();
+}
+
 void Transport::relayout()
 {
     rc_prev_ = rc_play_ = rc_next_ = RECT{};
@@ -84,7 +92,9 @@ void Transport::relayout()
     // Transport cluster is strictly symmetric around the bar centre:
     // PlayPause centred on cx, Prev/Next at equal distances, Shuffle just
     // left of Prev and Repeat just right of Next (standard player layout).
-    const int cy_ctrl = top + S(33);
+    // Live radio has no seek row, so the cluster centres vertically on the
+    // bar instead of leaving an empty strip below it.
+    const int cy_ctrl = top + S(live_ ? 46 : 33);
     rc_prev_ = { cx - S(70), cy_ctrl - S(18), cx - S(34), cy_ctrl + S(18) };
     rc_play_ = { cx - S(22), cy_ctrl - S(22), cx + S(22), cy_ctrl + S(22) };
     rc_next_ = { cx + S(34), cy_ctrl - S(18), cx + S(70), cy_ctrl + S(18) };

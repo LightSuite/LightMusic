@@ -590,6 +590,7 @@ void MainWindow::layout()
     } else {
         track_list_.set_bounds(RECT{});
     }
+    transport_.set_live(app_->transport_state().live);
     transport_.set_bounds(rc_transport_);
 }
 
@@ -1214,6 +1215,7 @@ void MainWindow::on_playback_changed()
         return;
     sync_timer_interval();
     sync_sidebar();
+    transport_.set_live(app_->transport_state().live);
     invalidate_transport();
     if (!app_->minimal_mode() || minimal_library_pane())
         invalidate_list();
@@ -1817,11 +1819,6 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     }
     if (rc_sidebar_.right > rc_sidebar_.left && hits(rc_sidebar_)) {
         sidebar_.paint(canvas, theme, fonts_, hover_sidebar_);
-        if (hover_id_ == ID_SPLITTER || drag_ == DRAG_SPLITTER) {
-            canvas.round_fill(rc_sidebar_.right - canvas.s(1), rc_sidebar_.top,
-                              rc_sidebar_.right + canvas.s(1), rc_sidebar_.bottom, canvas.s(1),
-                              theme.accent);
-        }
         if (playlist_visible() &&
             (hover_id_ == ID_SPLITTER_RIGHT || drag_ == DRAG_SPLITTER_RIGHT)) {
             canvas.round_fill(rc_playlist_.left - canvas.s(1), rc_playlist_.top,
@@ -4162,7 +4159,9 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_SETFOCUS:
-        InvalidateRect(hwnd_, nullptr, FALSE);
+        // Focus returning from a popup must not repaint the whole window; only
+        // the search box caret depends on focus and WM_KILLFOCUS already
+        // invalidated the toolbar.
         return 0;
 
     case WM_KILLFOCUS:
