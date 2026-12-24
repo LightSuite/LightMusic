@@ -40,15 +40,20 @@ jobs:
           }
           $stage = Join-Path $env:RUNNER_TEMP "LightMusic-release-$version"
           if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          foreach ($dir in @('scripts', 'resources', 'src', 'third_party')) {
+          foreach ($dir in @('scripts', 'resources', 'docs\screenshots', 'src', 'third_party')) {
               New-Item -ItemType Directory -Force -Path (Join-Path $stage $dir) | Out-Null
           }
           Copy-Item build\LightMusic.exe $stage
           Copy-Item scripts\* (Join-Path $stage 'scripts')
           Copy-Item resources\* (Join-Path $stage 'resources') -Recurse
+          if (Test-Path 'docs\screenshots') {
+              Copy-Item docs\screenshots\* (Join-Path $stage 'docs\screenshots')
+          }
           Copy-Item src\* (Join-Path $stage 'src') -Recurse
           Copy-Item third_party\* (Join-Path $stage 'third_party') -Recurse
-          Copy-Item README.md, LICENSE, plan.md $stage
+          Get-ChildItem (Join-Path $stage 'third_party') -Filter '*.o' -Recurse -ErrorAction SilentlyContinue |
+              Remove-Item -Force -ErrorAction SilentlyContinue
+          Copy-Item README.md, LICENSE $stage
           $zip = "LightMusic-v$version-win64.zip"
           if (Test-Path $zip) { Remove-Item $zip -Force }
           Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip
@@ -66,13 +71,22 @@ jobs:
         uses: actions/attest-build-provenance@v2
         with:
           subject-path: LightMusic-v*-win64.zip
-      - name: Create GitHub release
+      - name: Publish GitHub release
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
+          $repo = "${{ github.repository }}"
           $tag = "${{ github.ref_name }}"
           $zip = Get-ChildItem 'LightMusic-v*-win64.zip' | Select-Object -First 1 -ExpandProperty Name
-          gh release create $tag $zip "$zip.sha256" --repo "${{ github.repository }}" --title "LightMusic $tag" --generate-notes
-          if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
+          $assets = @($zip, "$zip.sha256")
+          $existing = @(gh release list --repo $repo --limit 200 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw "gh release list failed" }
+          if ($existing -contains $tag) {
+              gh release upload $tag @assets --repo $repo --clobber
+              if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          } else {
+              gh release create $tag @assets --repo $repo --title "LightMusic $tag" --generate-notes
+              if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
