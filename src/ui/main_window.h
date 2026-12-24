@@ -61,7 +61,7 @@ public:
     HWND hwnd() const { return hwnd_; }
     bool is_visible() const;
     bool is_foreground_active() const;
-    void show();
+    void show(bool maximized = false);
     void hide();
     RECT window_rect() const;
 

@@ -653,7 +653,7 @@ bool App::init(HINSTANCE instance, bool start_minimized)
         rescan();
 
     if (!start_minimized)
-        main_window_.show();
+        main_window_.show(settings_.window_maximized);
     update_taskbar_buttons(true);
     return true;
 }
@@ -746,10 +746,17 @@ void App::on_window_moved_or_resized()
 
 void App::save_window_state()
 {
-    if (!main_window_.hwnd())
+    const HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
         return;
-    if (IsIconic(main_window_.hwnd()) || IsZoomed(main_window_.hwnd()))
+    if (IsZoomed(hwnd)) {
+        // Remember the maximized state while keeping the last normal rect.
+        settings_.window_maximized = true;
         return;
+    }
+    if (IsIconic(hwnd))
+        return;
+    settings_.window_maximized = false;
     const RECT r = main_window_.window_rect();
     if (r.right <= r.left || r.bottom <= r.top)
         return;

@@ -40,6 +40,7 @@ struct AppSettings {
     int window_y = -32000;
     int window_w = kWindowDefaultWidth;
     int window_h = kWindowDefaultHeight;
+    bool window_maximized = false;
     bool playlist_sidebar = true; // right Playlist sidebar visible
     int sidebar_width = kSidebarWidthDefault;           // left source sidebar (logical px)
     int playlist_sidebar_width = kPlaylistWidthDefault; // right playlist sidebar (logical px)

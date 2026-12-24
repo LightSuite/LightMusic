@@ -359,7 +359,7 @@ void MainWindow::destroy_fonts()
     themed_big_px_ = 0;
 }
 
-void MainWindow::show()
+void MainWindow::show(bool maximized)
 {
     if (!hwnd_)
         return;
@@ -367,7 +367,7 @@ void MainWindow::show()
     if (IsIconic(hwnd_))
         ShowWindow(hwnd_, SW_RESTORE);
     else
-        ShowWindow(hwnd_, SW_SHOW);
+        ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
     UpdateWindow(hwnd_);
     SetForegroundWindow(hwnd_);
 }

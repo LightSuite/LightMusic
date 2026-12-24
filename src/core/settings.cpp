@@ -171,6 +171,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"window_y", settings.window_y);
     int_line(L"window_w", settings.window_w);
     int_line(L"window_h", settings.window_h);
+    int_line(L"window_maximized", settings.window_maximized ? 1 : 0);
     int_line(L"playlist_sidebar", settings.playlist_sidebar ? 1 : 0);
     int_line(L"sidebar_width", settings.sidebar_width);
     int_line(L"playlist_sidebar_width", settings.playlist_sidebar_width);
@@ -268,6 +269,8 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_window_size(value, 640, kWindowDefaultWidth, settings.window_w);
         } else if (key == L"window_h") {
             apply_window_size(value, 480, kWindowDefaultHeight, settings.window_h);
+        } else if (key == L"window_maximized") {
+            apply_bool(value, false, settings.window_maximized);
         } else if (key == L"playlist_sidebar") {
             apply_bool(value, true, settings.playlist_sidebar);
         } else if (key == L"sidebar_width") {
