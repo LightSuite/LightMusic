@@ -3,7 +3,7 @@
 ; Override the exe location with /DExePath=... when building elsewhere.
 
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.1"
 #endif
 #ifndef ExePath
   #define ExePath "..\build\LightMusic.exe"
