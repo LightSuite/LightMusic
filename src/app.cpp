@@ -515,34 +515,54 @@ bool App::init(HINSTANCE instance, bool start_minimized)
                 restored = true;
             } else {
                 // Tracks missing from the cached library are re-inspected from
-                // disk; the common all-in-library case stays zero-copy.
-                std::vector<Track> items;
-                items.reserve(session.paths.size());
-                int mapped_current = -1;
-                for (size_t i = 0; i < session.paths.size(); ++i) {
-                    const std::wstring& item = session.paths[i];
-                    const auto it = index_by_path.find(path_fold_key(item));
-                    Track track;
-                    bool ok = false;
-                    if (it != index_by_path.end() && snapshot &&
-                        it->second < snapshot->size()) {
-                        track = (*snapshot)[it->second];
-                        ok = true;
-                    } else {
-                        ok = inspect_audio_file(item, -1, track);
-                    }
-                    if (!ok)
-                        continue;
-                    if (static_cast<int>(i) == current)
-                        mapped_current = static_cast<int>(items.size());
-                    items.push_back(std::move(track));
-                }
-                if (!items.empty()) {
-                    if (mapped_current < 0)
-                        mapped_current = std::min(current, static_cast<int>(items.size()) - 1);
-                    queue_.set_items(std::move(items), mapped_current);
-                    restored = true;
-                }
+                // disk; this can block on dead/slow drives, so run it off the
+                // UI thread and apply the result from on_timer. The worker
+                // captures only values + shared state, never App.
+                auto state = std::make_shared<SessionRestoreState>();
+                const double restore_sec = session.position_sec;
+                std::vector<std::wstring> paths = std::move(session.paths);
+                std::unordered_map<std::wstring, uint32_t> path_index =
+                    std::move(index_by_path);
+                session_restore_state_ = state;
+                session_restore_thread_ = std::thread(
+                    [state, paths = std::move(paths), current, snapshot,
+                     index_by_path = std::move(path_index), restore_sec]() mutable {
+                        std::vector<Track> items;
+                        items.reserve(paths.size());
+                        int mapped_current = -1;
+                        for (size_t i = 0; i < paths.size(); ++i) {
+                            const std::wstring& item = paths[i];
+                            const auto it = index_by_path.find(path_fold_key(item));
+                            Track track;
+                            bool ok = false;
+                            if (it != index_by_path.end() && snapshot &&
+                                it->second < snapshot->size()) {
+                                track = (*snapshot)[it->second];
+                                ok = true;
+                            } else {
+                                ok = inspect_audio_file(item, -1, track);
+                            }
+                            if (!ok)
+                                continue;
+                            if (static_cast<int>(i) == current)
+                                mapped_current = static_cast<int>(items.size());
+                            items.push_back(std::move(track));
+                        }
+                        std::wstring restore_path;
+                        if (!items.empty()) {
+                            if (mapped_current < 0)
+                                mapped_current = std::min(
+                                    current, static_cast<int>(items.size()) - 1);
+                            restore_path =
+                                items[static_cast<size_t>(mapped_current)].path;
+                        }
+                        std::lock_guard<std::mutex> lock(state->m);
+                        state->items = std::move(items);
+                        state->mapped_current = mapped_current;
+                        state->restore_path = std::move(restore_path);
+                        state->restore_sec = restore_sec;
+                        state->done = true;
+                    });
             }
             if (restored && queue_.current()) {
                 restore_position_path_ = queue_.current()->path;
@@ -650,6 +670,7 @@ void App::shutdown()
             tray_.remove();
         initialized_ = false;
     }
+    abandon_session_restore();
     window_destroyed_ = true;
 }
 
@@ -661,6 +682,7 @@ void App::request_quit()
     save_window_state();
     save_settings_now();
     save_session_now();
+    abandon_session_restore();
     stop_scan_thread();
     cancel_pending_playback();
     player_.stop();
@@ -1031,6 +1053,16 @@ void App::stop_scan_thread()
     if (scan_thread_.joinable())
         scan_thread_.join();
     scan_active_ = false;
+}
+
+void App::abandon_session_restore()
+{
+    // Never join: the worker may be stuck inspecting a dead drive. It owns a
+    // shared_ptr copy of its state and touches no App members, so detaching is
+    // safe and lets the process exit immediately.
+    session_restore_state_.reset();
+    if (session_restore_thread_.joinable())
+        session_restore_thread_.detach();
 }
 
 void App::on_scan_done()
@@ -2551,6 +2583,10 @@ void App::save_session_now()
 {
     if (!initialized_ || !main_window_.hwnd())
         return;
+    // Do not overwrite the persisted session while the async restore is still
+    // pending and the queue has not been populated yet.
+    if (queue_.empty() && session_restore_state_)
+        return;
     const int current = queue_.current_index();
     double position = 0.0;
     if (const Track* current_track = queue_.current()) {
@@ -3406,6 +3442,44 @@ void App::on_timer()
     if (!initialized_ || quitting_)
         return;
     const uint64_t now_ms = GetTickCount64();
+
+    if (session_restore_state_) {
+        auto state = session_restore_state_;
+        bool finished = false;
+        bool apply = false;
+        std::vector<Track> items;
+        int mapped_current = -1;
+        std::wstring restore_path;
+        double restore_sec = 0.0;
+        {
+            std::lock_guard<std::mutex> lock(state->m);
+            if (state->done) {
+                finished = true;
+                if (!state->applied) {
+                    state->applied = true;
+                    apply = true;
+                    items = std::move(state->items);
+                    mapped_current = state->mapped_current;
+                    restore_path = state->restore_path;
+                    restore_sec = state->restore_sec;
+                }
+            }
+        }
+        if (finished) {
+            if (session_restore_thread_.joinable())
+                session_restore_thread_.join();
+            if (apply && !items.empty() && queue_.empty() && !queue_.current()) {
+                mapped_current = std::clamp(
+                    mapped_current, 0, static_cast<int>(items.size()) - 1);
+                queue_.set_items(std::move(items), mapped_current);
+                restore_position_path_ = restore_path;
+                restore_position_sec_ = restore_sec;
+                update_current_row();
+                main_window_.on_playback_changed();
+            }
+            session_restore_state_.reset();
+        }
+    }
 
     {
         std::wstring done_path;

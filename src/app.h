@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -59,6 +60,19 @@ enum class DropTargetKind { Queue, Library, SavedPlaylist };
 struct DropTarget {
     DropTargetKind kind = DropTargetKind::Queue;
     int saved_playlist = -1;
+};
+
+// Shared state between the UI thread and the background session-restore
+// worker. The worker never touches App; it fills this struct and sets done
+// last under the mutex.
+struct SessionRestoreState {
+    std::mutex m;
+    bool done = false;
+    bool applied = false;
+    std::vector<Track> items;
+    int mapped_current = -1;
+    std::wstring restore_path;
+    double restore_sec = 0.0;
 };
 
 // Application controller: owns settings, the library index, the background
@@ -330,6 +344,7 @@ private:
                      std::vector<std::wstring> imported,
                      std::shared_ptr<const std::vector<Track>> snapshot);
     void stop_scan_thread();
+    void abandon_session_restore();
     void refresh_lightapo(bool force);
     void update_taskbar_buttons(bool force = false);
     void show_tray_menu();
@@ -402,6 +417,8 @@ private:
     uint64_t scan_generation_ = 0;
     std::atomic<uint64_t> scan_done_generation_{ 0 };
     std::vector<Track> scan_output_;
+    std::shared_ptr<SessionRestoreState> session_restore_state_;
+    std::thread session_restore_thread_;
 
     uint64_t last_lightapo_poll_ms_ = 0;
     uint64_t last_session_save_ms_ = 0;
