@@ -477,7 +477,16 @@ bool App::init(HINSTANCE instance, bool start_minimized)
         library_.set_tracks(std::move(remapped));
         invalidate_smart_groups();
     }
-    saved_playlists_ = load_all_playlists();
+    {
+        auto state = std::make_shared<PlaylistLoadState>();
+        playlist_load_state_ = state;
+        std::thread([state]() {
+            std::vector<SavedPlaylist> loaded = load_all_playlists();
+            std::lock_guard<std::mutex> lock(state->mutex);
+            state->playlists = std::move(loaded);
+            state->done = true;
+        }).detach();
+    }
 
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -779,11 +788,25 @@ float App::replaygain_linear_gain(const Track& track)
     }
     if (!have && s.replaygain_analyse_on_fly) {
         auto it = rg_analysis_cache_.find(track.path);
-        if (it == rg_analysis_cache_.end()) {
-            const double analysed = analyse_track_gain_db(track.path);
-            if (!std::isnan(analysed)) {
-                rg_analysis_cache_.emplace(track.path, analysed);
-                it = rg_analysis_cache_.find(track.path);
+        if (it == rg_analysis_cache_.end() && !track.path.empty()) {
+            if (!rg_analysis_state_)
+                rg_analysis_state_ = std::make_shared<RgAnalysisState>();
+            bool request = false;
+            {
+                std::lock_guard<std::mutex> lock(rg_analysis_state_->mutex);
+                request = rg_analysis_state_->pending.insert(track.path).second;
+            }
+            if (request) {
+                const std::shared_ptr<RgAnalysisState> state = rg_analysis_state_;
+                const std::wstring path = track.path;
+                std::thread([state, path]() {
+                    const double analysed = analyse_track_gain_db(path);
+                    std::lock_guard<std::mutex> lock(state->mutex);
+                    if (std::isnan(analysed))
+                        state->pending.erase(path);
+                    else
+                        state->results.emplace_back(path, analysed);
+                }).detach();
             }
         }
         if (it != rg_analysis_cache_.end()) {
@@ -802,6 +825,30 @@ void App::apply_audio_settings()
     player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
     if (const Track* current = queue_.current())
         player_.set_track_gain(replaygain_linear_gain(*current));
+}
+
+void App::drain_replaygain_results()
+{
+    if (!rg_analysis_state_)
+        return;
+    std::vector<std::pair<std::wstring, double>> ready;
+    {
+        std::lock_guard<std::mutex> lock(rg_analysis_state_->mutex);
+        if (rg_analysis_state_->results.empty())
+            return;
+        ready.swap(rg_analysis_state_->results);
+        for (const auto& item : ready)
+            rg_analysis_state_->pending.erase(item.first);
+    }
+    const Track* current = queue_.current();
+    bool affects_current = false;
+    for (const auto& item : ready) {
+        rg_analysis_cache_[item.first] = item.second;
+        if (current && current->path == item.first)
+            affects_current = true;
+    }
+    if (affects_current && settings_.replaygain_enabled && settings_.replaygain_analyse_on_fly)
+        apply_audio_settings();
 }
 
 void App::show_options_dialog()
@@ -1049,6 +1096,12 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
     }
 
     if (!scan_cancel_.load()) {
+        // Build the smart groups here (3 O(n) passes with canonical keys) so
+        // the UI thread does not repeat them right after a scan completes.
+        const SmartViewOptions options{ &roots, true };
+        scan_smart_artists_ = build_smart_groups(out, SmartGroupKind::Artist, options);
+        scan_smart_albums_ = build_smart_groups(out, SmartGroupKind::Album, options);
+        scan_smart_genres_ = build_smart_groups(out, SmartGroupKind::Genre, options);
         scan_output_ = std::move(out);
         // Serialize and write the updated library cache on the worker thread:
         // avoids a large UI-thread stall when the scan finishes.
@@ -1090,6 +1143,9 @@ void App::on_scan_done()
     if (scan_pending_) {
         scan_pending_ = false;
         scan_output_.clear();
+        scan_smart_artists_.clear();
+        scan_smart_albums_.clear();
+        scan_smart_genres_.clear();
         rescan();
         main_window_.invalidate_header();
         return;
@@ -1099,9 +1155,16 @@ void App::on_scan_done()
         auto snapshot = std::make_shared<const std::vector<Track>>(std::move(scan_output_));
         scan_output_.clear();
         library_.set_snapshot(snapshot);
-        invalidate_smart_groups();
+        smart_artists_ = std::move(scan_smart_artists_);
+        smart_albums_ = std::move(scan_smart_albums_);
+        smart_genres_ = std::move(scan_smart_genres_);
+        smart_groups_dirty_ = false;
         recompute_view();
         main_window_.on_view_changed(true, false);
+    } else {
+        scan_smart_artists_.clear();
+        scan_smart_albums_.clear();
+        scan_smart_genres_.clear();
     }
     main_window_.invalidate_header();
 }
@@ -1116,6 +1179,24 @@ int App::find_root_for_path(const std::wstring& path) const
     size_t best_len = 0;
     for (size_t i = 0; i < settings_.library_roots.size(); ++i) {
         const std::wstring root = normalize_root(settings_.library_roots[i]);
+        if (root.empty() || !path_is_within_folder(path, root))
+            continue;
+        const size_t len = path_fold_key(root).size();
+        if (len > best_len) {
+            best = static_cast<int>(i);
+            best_len = len;
+        }
+    }
+    return best;
+}
+
+// Worker-thread variant: resolves a root id against a copied roots snapshot.
+static int find_root_in(const std::vector<std::wstring>& roots, const std::wstring& path)
+{
+    int best = -1;
+    size_t best_len = 0;
+    for (size_t i = 0; i < roots.size(); ++i) {
+        const std::wstring root = normalize_root(roots[i]);
         if (root.empty() || !path_is_within_folder(path, root))
             continue;
         const size_t len = path_fold_key(root).size();
@@ -3299,27 +3380,104 @@ void App::copy_to_clipboard(const std::wstring& text)
     CloseClipboard();
 }
 
-std::vector<Track> App::resolve_dropped_tracks(const std::vector<std::wstring>& folders,
-                                               const std::vector<std::wstring>& files) const
+void App::start_track_import(int action, int saved_playlist,
+                             const std::vector<std::wstring>& paths)
 {
-    std::vector<Track> out;
-    auto add_file = [this, &out](const std::wstring& path) {
-        if (path.empty() || !is_supported_audio_ext(extension_of(path)))
+    if (paths.empty())
+        return;
+    auto state = std::make_shared<PendingTrackImport>();
+    state->action = action;
+    state->saved_playlist = saved_playlist;
+    pending_imports_.push_back(state);
+    std::vector<std::wstring> roots = settings_.library_roots;
+    std::thread([state, roots = std::move(roots), paths]() {
+        std::vector<Track> resolved;
+        auto add_file = [&resolved, &roots](const std::wstring& path) {
+            if (path.empty() || !is_supported_audio_ext(extension_of(path)))
+                return;
+            Track track;
+            if (inspect_audio_file(path, find_root_in(roots, path), track))
+                resolved.push_back(std::move(track));
+        };
+        for (const std::wstring& path : paths) {
+            if (path.empty())
+                continue;
+            const DWORD attrs = GetFileAttributesW(path.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES)
+                continue;
+            if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+                for (const std::wstring& file : list_audio_files(path))
+                    add_file(file);
+            } else {
+                add_file(path);
+            }
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->tracks = std::move(resolved);
+        state->done = true;
+    }).detach();
+}
+
+void App::drain_playlist_load()
+{
+    if (!playlist_load_state_)
+        return;
+    std::vector<SavedPlaylist> loaded;
+    {
+        std::lock_guard<std::mutex> lock(playlist_load_state_->mutex);
+        if (!playlist_load_state_->done)
             return;
-        Track track;
-        if (inspect_audio_file(path, find_root_for_path(path), track))
-            out.push_back(std::move(track));
-    };
-    for (const std::wstring& file : files)
-        add_file(file);
-    for (const std::wstring& folder : folders) {
-        if (folder.empty())
-            continue;
-        const std::vector<std::wstring> found = list_audio_files(folder);
-        for (const std::wstring& path : found)
-            add_file(path);
+        loaded = std::move(playlist_load_state_->playlists);
     }
-    return out;
+    playlist_load_state_.reset();
+    // A playlist created before the load finished wins over the stale disk set.
+    if (!saved_playlists_.empty())
+        return;
+    saved_playlists_ = std::move(loaded);
+    sort_saved_playlists();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+    }
+    main_window_.on_saved_playlists_changed();
+}
+
+void App::drain_pending_imports()
+{
+    for (auto it = pending_imports_.begin(); it != pending_imports_.end();) {
+        const std::shared_ptr<PendingTrackImport> state = *it;
+        std::vector<Track> tracks;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->done) {
+                ++it;
+                continue;
+            }
+            tracks = std::move(state->tracks);
+        }
+        it = pending_imports_.erase(it);
+        if (state->action == 0) {
+            if (!tracks.empty())
+                play_tracks(std::move(tracks), 0);
+        } else if (state->action == 1) {
+            append_tracks_to_queue(std::move(tracks));
+        } else {
+            const int index = state->saved_playlist;
+            if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+                continue;
+            if (tracks.empty()) {
+                show_drop_status(L"No supported audio files found.");
+                continue;
+            }
+            const int added = add_tracks_to_saved_playlist(index, tracks);
+            if (added <= 0) {
+                show_drop_status(L"No new tracks were added to the playlist.");
+                continue;
+            }
+            status_error_.clear();
+            main_window_.invalidate_transport();
+        }
+    }
 }
 
 void App::append_tracks_to_queue(std::vector<Track> tracks)
@@ -3347,25 +3505,9 @@ void App::show_drop_status(const std::wstring& message)
 
 void App::open_external_paths(const std::vector<std::wstring>& paths)
 {
-    std::vector<Track> items;
-    for (const std::wstring& path : paths) {
-        const DWORD attrs = GetFileAttributesW(path.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES)
-            continue;
-        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
-            for (const std::wstring& file : list_audio_files(path)) {
-                Track track;
-                if (inspect_audio_file(file, -1, track))
-                    items.push_back(std::move(track));
-            }
-        } else {
-            Track track;
-            if (inspect_audio_file(path, -1, track))
-                items.push_back(std::move(track));
-        }
-    }
-    if (!items.empty())
-        play_tracks(std::move(items), 0);
+    // Folder walks and tag inspection run on a worker; playback starts when
+    // the result is drained from on_timer.
+    start_track_import(0, -1, paths);
 }
 
 void App::on_files_dropped(const DropTarget& target,
@@ -3377,18 +3519,9 @@ void App::on_files_dropped(const DropTarget& target,
         const int index = target.saved_playlist;
         if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
             return;
-        const std::vector<Track> tracks = resolve_dropped_tracks(folders, files);
-        if (tracks.empty()) {
-            show_drop_status(L"No supported audio files found.");
-            return;
-        }
-        const int added = add_tracks_to_saved_playlist(index, tracks);
-        if (added <= 0) {
-            show_drop_status(L"No new tracks were added to the playlist.");
-            return;
-        }
-        status_error_.clear();
-        main_window_.invalidate_transport();
+        std::vector<std::wstring> paths = folders;
+        paths.insert(paths.end(), files.begin(), files.end());
+        start_track_import(2, index, paths);
         return;
     }
 
@@ -3433,7 +3566,11 @@ void App::on_files_dropped(const DropTarget& target,
 
     // Queue target (Minimal mode, right playlist sidebar, or the rest of the
     // window in Full mode): append dropped tracks without interrupting playback.
-    append_tracks_to_queue(resolve_dropped_tracks(folders, files));
+    {
+        std::vector<std::wstring> paths = folders;
+        paths.insert(paths.end(), files.begin(), files.end());
+        start_track_import(1, -1, paths);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -3531,6 +3668,10 @@ void App::on_timer()
     if (!initialized_ || quitting_)
         return;
     const uint64_t now_ms = GetTickCount64();
+
+    drain_replaygain_results();
+    drain_playlist_load();
+    drain_pending_imports();
 
     if (session_restore_state_) {
         auto state = session_restore_state_;

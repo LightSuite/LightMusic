@@ -235,7 +235,6 @@ void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
     if (r <= l || b <= t || !pixels_)
         return;
 
-    GdiFlush();
     const uint32_t value = pixel_value(color);
     for (int y = t; y < b; ++y) {
         uint32_t* row = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
@@ -260,7 +259,6 @@ void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
         return;
     }
 
-    GdiFlush();
     const int cr = GetRValue(color);
     const int cg = GetGValue(color);
     const int cb = GetBValue(color);

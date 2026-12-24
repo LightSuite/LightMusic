@@ -1210,6 +1210,8 @@ void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
     sync_sidebar();
     if (reset_scroll)
         sidebar_.ensure_visible();
+    painted_current_row_ = app_->current_row();
+    painted_playing_ = app_->player_state() == PlayerState::Playing;
     InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
@@ -1279,8 +1281,27 @@ void MainWindow::on_playback_changed()
     sync_sidebar();
     transport_.set_live(app_->transport_state().live);
     invalidate_transport();
-    if (!app_->minimal_mode() || minimal_library_pane())
-        invalidate_list();
+    if (!app_->minimal_mode() || minimal_library_pane()) {
+        // Standard library views only draw a playing/current marker on the
+        // current row, so track-change repaints stay scoped to the old and
+        // new current rows instead of the whole list.
+        if (app_->view_mode() != ViewMode::Radio && !app_->explorer_mode()) {
+            const int cur = app_->current_row();
+            const bool playing = app_->player_state() == PlayerState::Playing;
+            if (cur != painted_current_row_ || playing != painted_playing_) {
+                for (int row : { painted_current_row_, cur }) {
+                    if (row < 0)
+                        continue;
+                    const RECT rr = track_list_.row_rect(row);
+                    InvalidateRect(hwnd_, &rr, FALSE);
+                }
+                painted_current_row_ = cur;
+                painted_playing_ = playing;
+            }
+        } else {
+            invalidate_list();
+        }
+    }
     if (playlist_visible())
         invalidate_playlist();
 }
@@ -1367,11 +1388,12 @@ void MainWindow::invalidate_transport_progress()
         InvalidateRect(hwnd_, &rc_transport_, FALSE);
 }
 
-void MainWindow::invalidate_toolbar()
+void MainWindow::invalidate_toolbar(bool relayout)
 {
     if (!hwnd_)
         return;
-    layout();
+    if (relayout)
+        layout();
     InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
 }
 
@@ -2195,11 +2217,29 @@ void MainWindow::update_hover(POINT pt)
     const bool hot_scroll =
         hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack;
     if (new_row != hover_row_ || hot_scroll != scrollbar_hot_) {
+        const int old_row = hover_row_;
+        const bool old_hot_scroll = scrollbar_hot_;
         hover_row_ = new_row;
         scrollbar_hot_ = hot_scroll;
         track_list_.set_hover(new_row);
         track_list_.set_scrollbar_active(hot_scroll, drag_ == DRAG_LIST_THUMB);
-        invalidate_list();
+        if (new_row != old_row) {
+            for (int row : { old_row, new_row }) {
+                if (row < 0)
+                    continue;
+                const RECT rr = track_list_.row_rect(row);
+                if (hwnd_)
+                    InvalidateRect(hwnd_, &rr, FALSE);
+            }
+            if (old_row < 0 && new_row < 0)
+                invalidate_list();
+        }
+        if (hot_scroll != old_hot_scroll && hwnd_) {
+            const RECT rows_r = track_list_.rows_rect();
+            const RECT content = track_list_.rows_content_rect();
+            const RECT gutter{ content.right, rows_r.top, rows_r.right, rows_r.bottom };
+            InvalidateRect(hwnd_, &gutter, FALSE);
+        }
     }
     const int resize_target =
         app_->view_mode() == ViewMode::Radio ? -1 : track_list_.column_resize_target_at(pt);
@@ -2207,7 +2247,10 @@ void MainWindow::update_hover(POINT pt)
         hit.kind == TrackListHit::Header && resize_target < 0 ? hit.column : -1;
     if (new_col != hover_header_col_) {
         hover_header_col_ = new_col;
-        invalidate_list();
+        if (hwnd_) {
+            const RECT head = track_list_.header_rect();
+            InvalidateRect(hwnd_, &head, FALSE);
+        }
     }
 
     // Playlist sidebar (rows, scrollbar).
@@ -2226,7 +2269,15 @@ void MainWindow::update_hover(POINT pt)
         playlist_scrollbar_hot_ = playlist_hot_scroll;
         playlist_.set_hover(new_playlist_row);
         playlist_.set_scrollbar_active(playlist_hot_scroll, drag_ == DRAG_PLAYLIST_THUMB);
-        invalidate_playlist();
+        if (hwnd_ && playlist_visible()) {
+            const RECT rows_r = playlist_.rows_rect();
+            if (rows_r.right > rows_r.left && rows_r.bottom > rows_r.top)
+                InvalidateRect(hwnd_, &rows_r, FALSE);
+            else
+                invalidate_playlist();
+        } else {
+            invalidate_playlist();
+        }
     }
 
     ensure_mouse_tracking();
@@ -2330,8 +2381,53 @@ void MainWindow::on_mouse_leave()
     reset_interaction_state(kResetMouseTracking);
     if (drag_ != DRAG_NONE)
         return;
+    const bool had_caption = caption_hover_ != 0;
+    const int had_id = hover_id_;
+    const TransportControl had_transport = hover_transport_;
+    const bool had_sidebar = hover_sidebar_.kind != SidebarHit::None;
+    const int had_row = hover_row_;
+    const int had_header_col = hover_header_col_;
+    const int had_playlist_row = hover_playlist_row_;
+    const bool had_crumb = hover_crumb_ != -1;
+    const bool had_list_scroll_hot = scrollbar_hot_;
+    const bool had_playlist_scroll_hot = playlist_scrollbar_hot_;
+    const bool had_sidebar_scroll_hot = sidebar_scrollbar_hot_;
     reset_interaction_state(kResetHoverAll | kResetWidgetHover | kResetWidgetScrollbars);
-    invalidate_all();
+    if (!hwnd_)
+        return;
+    if (had_caption)
+        InvalidateRect(hwnd_, &rc_caption_, FALSE);
+    if (had_id != ID_NONE)
+        invalidate_for_control(had_id);
+    if (had_transport != TransportControl::None)
+        invalidate_transport();
+    if (had_sidebar || had_sidebar_scroll_hot)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+    if (had_crumb)
+        InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
+    if (had_row >= 0) {
+        const RECT rr = track_list_.row_rect(had_row);
+        InvalidateRect(hwnd_, &rr, FALSE);
+    }
+    if (had_header_col >= 0) {
+        const RECT head = track_list_.header_rect();
+        InvalidateRect(hwnd_, &head, FALSE);
+    }
+    if (had_list_scroll_hot) {
+        const RECT rows_r = track_list_.rows_rect();
+        const RECT content = track_list_.rows_content_rect();
+        const RECT gutter{ content.right, rows_r.top, rows_r.right, rows_r.bottom };
+        InvalidateRect(hwnd_, &gutter, FALSE);
+    }
+    if (had_playlist_row >= 0 || had_playlist_scroll_hot) {
+        if (playlist_visible()) {
+            const RECT rows_r = playlist_.rows_rect();
+            if (rows_r.right > rows_r.left && rows_r.bottom > rows_r.top)
+                InvalidateRect(hwnd_, &rows_r, FALSE);
+            else
+                invalidate_playlist();
+        }
+    }
 }
 
 void MainWindow::on_mouse_down(POINT pt)
@@ -3096,7 +3192,7 @@ void MainWindow::on_filter_edited()
 {
     if (!app_)
         return;
-    invalidate_toolbar();
+    invalidate_toolbar(false);
 }
 
 void MainWindow::playlist_move_selection(int delta)
@@ -4382,7 +4478,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             app_->on_timer();
             if (app_->scanning() && is_foreground_active()) {
                 ++scan_tick_;
-                invalidate_toolbar();
+                invalidate_toolbar(false);
             }
             if (volume_indicator_until_ms_ != 0 && drag_ != DRAG_VOLUME &&
                 GetTickCount64() >= volume_indicator_until_ms_) {

@@ -79,7 +79,7 @@ public:
     void invalidate_all();
     void invalidate_transport();
     void invalidate_transport_progress();
-    void invalidate_toolbar();
+    void invalidate_toolbar(bool relayout = true);
     void invalidate_header();
     void apply_themed_icons(const Theme& theme);
     // Theme-recoloured icon for the tray (biggest themed size; the shell
@@ -290,6 +290,8 @@ private:
     bool scrollbar_hot_ = false;
     bool playlist_scrollbar_hot_ = false;
     bool sidebar_scrollbar_hot_ = false;
+    int painted_current_row_ = -1;
+    bool painted_playing_ = false;
     bool search_focused_ = false;
     bool playlist_active_ = false;
     bool minimal_folders_ = true; // Music Folders sidebar open in Minimal mode (default on)

@@ -133,6 +133,7 @@ public:
     const AppSettings& settings() const { return settings_; }
     const Theme& theme() const { return theme_; }
     ViewMode view_mode() const { return view_mode_; }
+    int current_row() const { return current_row_; }
     const std::wstring& filter_text() const { return filter_text_; }
     const std::wstring& view_title() const { return view_title_; }
     bool scanning() const { return scan_active_; }
@@ -357,8 +358,6 @@ private:
     int find_root_for_path(const std::wstring& path) const;
     bool add_root_internal(const std::wstring& path);
     bool is_imported_file_path(const std::wstring& path) const;
-    std::vector<Track> resolve_dropped_tracks(const std::vector<std::wstring>& folders,
-                                              const std::vector<std::wstring>& files) const;
     void append_tracks_to_queue(std::vector<Track> tracks);
     void show_drop_status(const std::wstring& message);
     void clear_playlist_order_backup();
@@ -430,6 +429,39 @@ private:
     uint64_t last_session_save_ms_ = 0;
     uint64_t last_taskbar_init_ms_ = 0;
     std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)
+    // On-the-fly ReplayGain analysis runs on a detached worker; state is
+    // shared so detached workers never touch App after destruction.
+    struct RgAnalysisState {
+        std::mutex mutex;
+        std::unordered_set<std::wstring> pending;
+        std::vector<std::pair<std::wstring, double>> results;
+    };
+    std::shared_ptr<RgAnalysisState> rg_analysis_state_;
+    void drain_replaygain_results();
+    // Background startup playlist load (tag inspection per entry is disk I/O).
+    struct PlaylistLoadState {
+        std::mutex mutex;
+        bool done = false;
+        std::vector<SavedPlaylist> playlists;
+    };
+    std::shared_ptr<PlaylistLoadState> playlist_load_state_;
+    void drain_playlist_load();
+    // Background track resolution for drag & drop and shell "open with".
+    struct PendingTrackImport {
+        std::mutex mutex;
+        bool done = false;
+        std::vector<Track> tracks;
+        int action = 0; // 0 play, 1 append to queue, 2 append to saved playlist
+        int saved_playlist = -1;
+    };
+    std::vector<std::shared_ptr<PendingTrackImport>> pending_imports_;
+    void drain_pending_imports();
+    void start_track_import(int action, int saved_playlist,
+                            const std::vector<std::wstring>& paths);
+    // Smart groups built on the scan worker and adopted on scan completion.
+    std::vector<SmartGroup> scan_smart_artists_;
+    std::vector<SmartGroup> scan_smart_albums_;
+    std::vector<SmartGroup> scan_smart_genres_;
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
     bool pending_play_ = false;

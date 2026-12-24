@@ -118,6 +118,34 @@ void clear_layout_cache()
     g_layout_cache.clear();
 }
 
+// Partial eviction keeps the hot layouts cached while bounding memory; a full
+// clear forces every visible cell to re-layout after the cap is reached.
+void evict_some_layouts()
+{
+    size_t index = 0;
+    for (auto it = g_layout_cache.begin(); it != g_layout_cache.end();) {
+        if ((index++ & 3u) == 0) {
+            if (it->second.layout)
+                it->second.layout->Release();
+            it = g_layout_cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+template <typename Map>
+void evict_some_entries(Map& cache)
+{
+    size_t index = 0;
+    for (auto it = cache.begin(); it != cache.end();) {
+        if ((index++ & 3u) == 0)
+            it = cache.erase(it);
+        else
+            ++it;
+    }
+}
+
 void clear_text_caches()
 {
     g_measure_cache.clear();
@@ -224,9 +252,10 @@ public:
     {
         if (!disabled)
             return E_POINTER;
-        /* Fractional glyph positioning: snapping every glyph origin to the
-           pixel grid makes small text look stair-stepped/pixelated. */
-        *disabled = TRUE;
+        /* Snap glyph origins and baselines to the pixel grid like native
+           Win32/DirectWrite text: fractional positions (zoom scales, centered
+           paragraphs) otherwise get subpixel antialiasing and read as blurry. */
+        *disabled = FALSE;
         return S_OK;
     }
 
@@ -377,9 +406,16 @@ IDWriteBitmapRenderTarget* text_create_render_target(HDC reference_dc, int width
     if (SUCCEEDED(target->QueryInterface(IID_IDWriteBitmapRenderTarget1,
                                          reinterpret_cast<void**>(&target1))) &&
         target1) {
-        /* Grayscale smoothing: ClearType subpixel fringes look rainbow-heavy
-           in screenshots and over the coloured fills this UI draws text on. */
-        target1->SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        /* Match native Windows text rendering: use ClearType subpixel
+           antialiasing when the system has it enabled (default), grayscale
+           only when the user disabled it. The seeded canvas background makes
+           the fringe blending accurate on light and dark fills. */
+        const float clear_type_level = g_rendering_params
+                                           ? g_rendering_params->GetClearTypeLevel()
+                                           : 0.0f;
+        target1->SetTextAntialiasMode(clear_type_level > 0.0f
+                                          ? DWRITE_TEXT_ANTIALIAS_MODE_CLEARTYPE
+                                          : DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target1->Release();
     }
     return target;
@@ -493,7 +529,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                 static_cast<int>(std::ceil(metrics.top + metrics.height)) + 4;
         }
         if (g_layout_cache.size() >= kMaxLayoutCache)
-            clear_layout_cache();
+            evict_some_layouts();
         cached = g_layout_cache.emplace(std::move(key), new_entry).first;
     }
 
@@ -507,7 +543,6 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     if (box_right <= box_left || box_bottom <= box_top)
         return;
 
-    GdiFlush();
     HDC target_dc = target->GetMemoryDC();
 
     /* Seed the render target with the pixels already on the canvas so
@@ -521,7 +556,6 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     BitmapTextRenderer renderer(target, g_rendering_params, color);
     layout_entry.layout->Draw(nullptr, &renderer, static_cast<FLOAT>(rect.left),
                               static_cast<FLOAT>(rect.top));
-    GdiFlush();
     BitBlt(canvas_dc, box_left, box_top, box_width, box_height,
            target_dc, box_left, box_top, SRCCOPY);
 }
@@ -558,7 +592,7 @@ SIZE text_measure(const UiFont& font, const std::wstring& value)
         layout->Release();
     }
     if (g_measure_cache.size() >= kMaxMeasureCache)
-        g_measure_cache.clear();
+        evict_some_entries(g_measure_cache);
     g_measure_cache.emplace(std::move(key), size);
     return size;
 }
