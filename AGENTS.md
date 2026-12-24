@@ -22,7 +22,9 @@ with LightAPO when installed.
 - Single source of truth: `src\app_version.h` (`LIGHTMUSIC_VERSION_MAJOR/MINOR/PATCH`,
   `LIGHTMUSIC_VERSION_ANSI`, `LIGHTMUSIC_VERSION_WIDE`).
 - Window title shows `LightMusic v<version>`; resource VERSIONINFO uses the
-  same header. Bump only `app_version.h`.
+  same header. Bump only `app_version.h`; `scripts\release-local.ps1` syncs the
+  `src\app.manifest` identity version to `<version>.0` automatically at release
+  time, and CI validates only `app_version.h` against the tag.
 
 ## Architecture
 

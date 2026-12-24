@@ -29,14 +29,6 @@ jobs:
               throw 'Could not read LIGHTMUSIC_VERSION_ANSI from app_version.h'
           }
           $version = $Matches[1]
-          $manifest = Get-Content src\app.manifest -Raw
-          if ($manifest -notmatch 'assemblyIdentity[^>]*?version="([^"]+)"') {
-              throw 'Could not read version from app.manifest'
-          }
-          $manifest_version = $Matches[1]
-          if ($manifest_version -ne "$version.0") {
-              throw "app.manifest version $manifest_version does not match app_version.h $version"
-          }
           $tag = "${{ github.ref_name }}"
           if ($tag -ne "v$version") {
               throw "Tag $tag does not match app_version.h v$version"

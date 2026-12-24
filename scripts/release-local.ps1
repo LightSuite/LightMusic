@@ -16,6 +16,19 @@ function Log-Step([string]$Message) {
     Write-Host "[release $(Get-Date -Format HH:mm:ss)] $Message"
 }
 
+# app_version.h is the single source of truth; keep the manifest identity in
+# sync at release time so it never drifts and blocks a tag build.
+$ManifestPath = Join-Path $Root "src\app.manifest"
+$Manifest = Get-Content $ManifestPath -Raw
+$ManifestUpdated = [regex]::Replace(
+    $Manifest,
+    '(assemblyIdentity[^>]*?version=")[^"]+(")',
+    '${1}' + $Version + '.0${2}')
+if ($ManifestUpdated -ne $Manifest) {
+    [System.IO.File]::WriteAllText($ManifestPath, $ManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
+    Log-Step "Synced app.manifest version to $Version.0"
+}
+
 Log-Step "Stopping LightMusic if running"
 Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
