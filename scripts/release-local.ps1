@@ -12,12 +12,22 @@ if ($VersionHeader -notmatch 'LIGHTMUSIC_VERSION_ANSI\s+"([^"]+)"') {
 $Version = $Matches[1]
 Write-Output "LightMusic ${Version}: build + test + package"
 
+function Log-Step([string]$Message) {
+    Write-Host "[release $(Get-Date -Format HH:mm:ss)] $Message"
+}
+
+Log-Step "Stopping LightMusic if running"
 Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
-& cmd /c "`"$(Join-Path $Root 'scripts\build.bat')`""
-if ($LASTEXITCODE -ne 0) { throw "Build failed" }
+$BuildLog = Join-Path $env:TEMP "LightMusic-release-$Version-build.log"
+Log-Step "Building (full log: $BuildLog)"
+& (Join-Path $Root 'scripts\build.bat') 2>&1 | Tee-Object -FilePath $BuildLog
+$BuildExit = $LASTEXITCODE
+if ($BuildExit -ne 0) { throw "Build failed with exit code $BuildExit (see $BuildLog)" }
+Log-Step "Build OK"
 
+Log-Step "Staging portable package"
 $Stage = Join-Path $env:TEMP "LightMusic-release-$Version"
 if (Test-Path $Stage) { Remove-Item $Stage -Recurse -Force }
 foreach ($Dir in @("scripts", "resources", "docs\screenshots", "src", "third_party")) {
@@ -35,6 +45,7 @@ Get-ChildItem (Join-Path $Stage "third_party") -Filter "*.o" -Recurse -ErrorActi
     Remove-Item -Force -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $Root "README.md"), (Join-Path $Root "LICENSE") $Stage
 
+Log-Step "Creating zip"
 $OutDir = if ($BackupDir) { $BackupDir } else { Join-Path $Root "dist" }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $Zip = Join-Path $OutDir "LightMusic-v$Version-win64.zip"
@@ -58,6 +69,7 @@ $Iscc = @(
     (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
 ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
 $Setup = $null
+Log-Step "Building setup.exe (ISCC: $(if ($Iscc) { $Iscc } else { 'not found, skipping' }))"
 if ($Iscc) {
     & $Iscc "/DAppVersion=$Version" (Join-Path $Root "installer\LightMusic.iss")
     if ($LASTEXITCODE -ne 0) { throw "Setup packaging failed" }
