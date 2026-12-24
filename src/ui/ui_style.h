@@ -114,7 +114,7 @@ inline constexpr int kRadiusChip = 14;
 inline constexpr int kRadiusRound = 16;
 inline constexpr int kSegmentPad = 3;
 inline constexpr int kSegmentTextPad = 24;
-inline constexpr int kSegmentMinHeight = 26;
+inline constexpr int kSegmentMinHeight = 32;
 inline constexpr int kSegmentTextVPad = 10;
 } // namespace ui_metrics
 
@@ -129,7 +129,9 @@ inline COLORREF style_press_fill(const Theme& t)
 }
 inline COLORREF style_hover_card(const Theme& t)
 {
-    return blend_color(t.card, t.text, t.dark ? 0.07 : 0.05);
+    // Clearly stronger than the zebra band so hover always reads as its own
+    // state, including when it lands on an alternating row.
+    return blend_color(t.card, t.text, t.dark ? 0.15 : 0.12);
 }
 inline COLORREF style_selected_card(const Theme& t)
 {
@@ -153,7 +155,10 @@ inline COLORREF style_current_side(const Theme& t)
 }
 inline COLORREF style_alt_row(const Theme& t)
 {
-    return blend_color(t.card, t.bg, 0.5);
+    // Zebra banding: a gentle step from the card surface toward the page
+    // background. Stays lighter than the hover tint in light mode and
+    // darker than the card in dark mode so hover/selection stay distinct.
+    return blend_color(t.card, t.bg, t.dark ? 0.8 : 1.0);
 }
 inline COLORREF style_header_bg(const Theme& t)
 {
@@ -243,8 +248,11 @@ inline COLORREF style_toggle_icon(const Theme& t, bool on)
 template <typename ScaleFn>
 inline int segmented_control_height(const ScaleFn& s, int max_text_height)
 {
-    return std::max(s(ui_metrics::kSegmentMinHeight),
-                    max_text_height + s(ui_metrics::kSegmentTextVPad));
+    int height = std::max(s(ui_metrics::kSegmentMinHeight),
+                          max_text_height + s(ui_metrics::kSegmentTextVPad));
+    // Even height keeps `center - height / 2` symmetric (no half-pixel drop)
+    // and gives the pill and its inner segment integer concentric radii.
+    return height + (height & 1);
 }
 template <typename ScaleFn>
 inline int segmented_control_width(const ScaleFn& s, int text_width, int min_logical_width)
