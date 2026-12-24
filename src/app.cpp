@@ -770,7 +770,7 @@ void App::update_shortcut_icon_file()
     // The shell icon is fixed. Avoid PNG/ICO encoding on every launch once
     // the file exists; a distinct filename above invalidates prior blue files.
     if (GetFileAttributesW(icon_path.c_str()) == INVALID_FILE_ATTRIBUTES &&
-        !write_themed_icon_file(icon_path.c_str(), fixed_violet_icon_theme()))
+        !write_themed_icon_file(icon_path.c_str(), fixed_blue_icon_theme()))
         return;
     shell_integration::refresh_shortcut_icons();
 }

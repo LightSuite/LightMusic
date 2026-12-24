@@ -309,9 +309,9 @@ bool apply_shortcut(bool start_menu, bool on)
 std::wstring themed_icon_file_path()
 {
     const std::wstring dir = app_data_dir();
-    // Use a new fixed-color filename so an old accent/blue cache is never
-    // mistaken for the violet shell icon.
-    return dir.empty() ? std::wstring() : dir + L"\\app_icon_violet.ico";
+    // Color-specific filename: Explorer's icon cache keys on the path, so a
+    // fresh name is the reliable way to invalidate the previous color.
+    return dir.empty() ? std::wstring() : dir + L"\\app_icon_blue.ico";
 }
 
 void refresh_shortcut_icons()

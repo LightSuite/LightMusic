@@ -157,8 +157,8 @@ void MainWindow::create(App* app, HINSTANCE instance)
         std::max(16, static_cast<int>(GetSystemMetricsForDpi(SM_CXSMICON, static_cast<UINT>(dpi_))));
     const int class_big_px =
         std::max(32, static_cast<int>(GetSystemMetricsForDpi(SM_CXICON, static_cast<UINT>(dpi_))));
-    themed_icon_small_ = create_themed_app_icon(fixed_violet_icon_theme(), class_small_px);
-    themed_icon_big_ = create_themed_app_icon(fixed_violet_icon_theme(), class_big_px);
+    themed_icon_small_ = create_themed_app_icon(fixed_blue_icon_theme(), class_small_px);
+    themed_icon_big_ = create_themed_app_icon(fixed_blue_icon_theme(), class_big_px);
     themed_small_px_ = themed_icon_small_ ? class_small_px : 0;
     themed_big_px_ = themed_icon_big_ ? class_big_px : 0;
 
@@ -305,7 +305,7 @@ void MainWindow::apply_themed_icons(const Theme& theme)
     }
     // Taskbar/tray use the fixed violet artwork; only the in-app surfaces above
     // the toolbar icon follow the live system accent.
-    const Theme external = fixed_violet_icon_theme();
+    const Theme external = fixed_blue_icon_theme();
     // The external icons are fixed artwork: regenerating them only matters
     // when the requested size changed (DPI), not on every theme change.
     HICON new_small = nullptr;

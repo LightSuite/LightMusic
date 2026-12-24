@@ -366,11 +366,11 @@ HICON create_themed_app_icon(const Theme& theme, int size_px)
     return icon;
 }
 
-Theme fixed_violet_icon_theme()
+Theme fixed_blue_icon_theme()
 {
     Theme theme;
     theme.dark = false;
-    theme.accent = RGB(128, 0, 255); // Fixed violet for shell icon surfaces.
+    theme.accent = RGB(0, 95, 184); // Fixed Windows blue for shell icon surfaces.
     theme.on_accent = RGB(255, 255, 255);
     return theme;
 }
