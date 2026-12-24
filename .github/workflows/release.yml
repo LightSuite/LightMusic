@@ -30,11 +30,12 @@ jobs:
           }
           $version = $Matches[1]
           $manifest = Get-Content src\app.manifest -Raw
-          if ($manifest -notmatch 'version="([^"]+)"') {
+          if ($manifest -notmatch 'assemblyIdentity[^>]*?version="([^"]+)"') {
               throw 'Could not read version from app.manifest'
           }
-          if ($Matches[1] -ne "$version.0") {
-              throw "app.manifest version $($Matches[1]) does not match app_version.h $version"
+          $manifest_version = $Matches[1]
+          if ($manifest_version -ne "$version.0") {
+              throw "app.manifest version $manifest_version does not match app_version.h $version"
           }
           $tag = "${{ github.ref_name }}"
           if ($tag -ne "v$version") {
