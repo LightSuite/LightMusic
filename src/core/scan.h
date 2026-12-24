@@ -1,0 +1,14 @@
+#pragma once
+
+#include <string>
+#include <vector>
+
+// Lower-case extension without the leading dot ("mp3", "flac", ...).
+std::wstring extension_of(const std::wstring& path);
+
+// True for every extension LightMusic lists as playable audio.
+bool is_supported_audio_ext(const std::wstring& ext_lower_no_dot);
+
+// Recursively lists supported audio files under root (sorted, deterministic).
+// Skips symlinks/reparse loops and unreadable directories; never throws.
+std::vector<std::wstring> list_audio_files(const std::wstring& root);

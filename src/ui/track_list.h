@@ -1,0 +1,168 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "explorer.h"
+#include "gfx.h"
+#include "theme.h"
+#include "track.h"
+#include "ui_style.h"
+
+// Row data provider implemented by the application controller. The list asks
+// for references into existing track storage so painting never copies tracks.
+class TrackRowModel {
+public:
+    virtual ~TrackRowModel() = default;
+    virtual size_t row_count() const = 0;
+    virtual const Track& row_track(size_t row) const = 0;
+    virtual bool row_is_current(size_t row) const = 0;
+    virtual bool row_is_queue() const = 0; // # column shows queue position
+    virtual int row_number(size_t row) const = 0;
+};
+
+// Row data provider for the optional Explorer (folder) view. Rows are either
+// folders or audio files; folder rows have no track.
+class ExplorerRowModel {
+public:
+    virtual ~ExplorerRowModel() = default;
+    virtual const ExplorerEntry& explorer_entry(size_t row) const = 0;
+    virtual const Track* explorer_track_at(size_t row) const = 0;
+    virtual bool explorer_row_is_current(size_t row) const = 0;
+    virtual bool explorer_top_level() const = 0; // showing the configured roots
+};
+
+enum TrackListColumn {
+    COL_NUMBER = 0,
+    COL_TITLE,
+    COL_ARTIST,
+    COL_ALBUM,
+    COL_DURATION,
+    COL_FORMAT,
+    COL_BITRATE,
+    COL_SIZE,
+    COL_PATH,
+    COL_COUNT
+};
+
+constexpr uint32_t kAllColumnsMask = 0x1FFu;
+
+// Explorer column order: Name, Title, Artist, Album, Duration, Format,
+// Bitrate, Size (bits 0..7 of settings.visible_columns).
+constexpr int kExplorerColumnCount = 8;
+constexpr uint32_t kExplorerColumnsMask = 0xFFu;
+
+// Maps between UI columns and TrackQuery::sort_column (0..5), -1 when unsortable.
+int track_sort_column_for_ui(int ui_column);
+int track_ui_column_for_sort(int sort_column);
+// Header label and visibility bit for a column (0..COL_COUNT-1).
+const wchar_t* track_list_column_label(int column);
+const wchar_t* explorer_column_label(int column);
+uint32_t track_list_column_bit(int column);
+
+struct TrackListHit {
+    enum Kind { None, Row, Header, Scrollbar, ScrollTrack };
+    Kind kind = None;
+    int row = -1;
+    int column = -1;
+};
+
+struct TrackListEmptyState {
+    std::wstring title;
+    std::wstring hint;
+};
+
+// Virtual owner-drawn track table: column header (sortable) + fixed-height
+// rows scrolled by whole rows, with a thin custom scrollbar in a right gutter.
+// Owns Windows Explorer style multi-selection (selection set, focus row and
+// shift anchor) plus the rubber-band marquee rectangle drawn over the rows.
+class TrackList {
+public:
+    static constexpr int kRowLogical = 26;
+    static constexpr int kHeaderLogical = 28;
+    static constexpr int kGutterLogical = 12;
+    static constexpr int kMinThumbLogical = 28;
+
+    void set_dpi(int dpi);
+    void set_bounds(const RECT& bounds); // header + rows area
+    void set_visible_columns(uint32_t mask);
+    uint32_t visible_columns() const { return visible_mask_; }
+    void set_explorer_mode(bool on);
+    bool explorer_mode() const { return explorer_mode_; }
+
+    RECT bounds() const { return bounds_; }
+    RECT header_rect() const;
+    RECT rows_rect() const;
+    RECT rows_content_rect() const; // rows area without the scrollbar gutter
+    int row_height() const { return row_h_; }
+    int visible_rows() const;
+
+    // View state.
+    int hover() const { return hover_; }
+    void set_hover(int row);
+    void set_scroll_row(int row, size_t row_count);
+    int scroll_row() const { return first_row_; }
+    void scroll_rows(int delta, size_t row_count);
+    void scroll_to_show(int row, size_t row_count);
+    void clamp(size_t row_count, bool reset_scroll);
+    void reset();
+
+    // Multi-selection state.
+    bool is_selected(int row) const;
+    int focus_row() const { return focus_; }
+    int anchor_row() const { return anchor_; }
+    int selected_count() const;
+    int first_selected_row() const;
+    std::vector<int> selected_rows() const; // ascending order
+    void select_single(int row, size_t row_count, bool ensure_visible);
+    void set_selection(const std::vector<int>& rows, int focus, int anchor, size_t row_count);
+    void select_range(int anchor, int row, bool additive, size_t row_count);
+    void toggle_row(int row, size_t row_count);
+    void select_all(size_t row_count);
+    void clear_selection();
+
+    // Rubber-band marquee overlay (drawn over the rows, clipped to rows rect).
+    void set_marquee(bool active, const RECT& rect);
+    bool marquee_active() const { return marquee_active_; }
+
+    TrackListHit hit_test(POINT pt, size_t row_count) const;
+    int row_at_y(int y) const;
+    int column_at_x(int x) const;
+    RECT row_rect(int row) const;          // client rect of a visible row
+    RECT column_text_rect(int column) const;
+    RECT empty_action_rect() const;        // centered action button in empty state
+
+    bool need_scrollbar(size_t row_count) const;
+    RECT scrollbar_thumb_rect(size_t row_count) const;
+    int scroll_from_thumb_top(int thumb_top, size_t row_count) const;
+    void set_scrollbar_active(bool hot, bool dragging);
+
+    void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TrackRowModel& model,
+               int sort_column, bool sort_desc, int hover_column, bool playing,
+               const TrackListEmptyState& empty, const ExplorerRowModel* explorer = nullptr) const;
+
+private:
+    void relayout();
+    void normalize_size(size_t row_count);
+    bool column_visible(int column) const;
+
+    int dpi_ = 96;
+    RECT bounds_{};
+    RECT columns_[COL_COUNT]{};
+    int row_h_ = 26;
+    int header_h_ = 28;
+    int gutter_ = 12;
+    uint32_t visible_mask_ = kAllColumnsMask;
+    bool explorer_mode_ = false;
+    std::vector<uint8_t> selected_;
+    int focus_ = -1;
+    int anchor_ = -1;
+    int hover_ = -1;
+    int first_row_ = 0;
+    bool scrollbar_hot_ = false;
+    bool scrollbar_drag_ = false;
+    bool marquee_active_ = false;
+    RECT marquee_rect_{};
+};

@@ -1,0 +1,109 @@
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <list>
+#include <memory>
+#include <string>
+#include <unordered_map>
+
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+struct ArtworkBlob;
+struct IWICImagingFactory;
+struct Track;
+
+// Decodes cover art into small HBITMAP thumbnails for the custom-drawn UI,
+// with a bounded LRU cache. Embedded artwork (via core/artwork) wins; when a
+// track has none (or its embedded image fails to decode), a conventional
+// sidecar image in the track's folder (cover.*, folder.*, front.*, album*,
+// albumart.*, thumb.jpg) is used instead.
+//
+// Cache keys:
+//   - embedded art and negative results: track path + size/mtime + max_edge
+//   - sidecar art: sidecar path + size/mtime + max_edge, so tracks sharing a
+//     folder cover share one decoded HBITMAP; each resolved track also gets an
+//     alias entry pointing at that shared bitmap for fast repeat lookups.
+//
+// Ownership: every HBITMAP returned here is owned by the cache. It stays valid
+// until clear(), cache destruction or LRU eviction (48 entries); callers must
+// not DeleteObject it and must not hold it across other lookups that may evict
+// it.
+//
+// Pixel format: top-down 32bpp BI_RGB DIB section (CreateDIBSection) with
+// premultiplied BGRA pixels, ready for AlphaBlend with AC_SRC_ALPHA or
+// StretchDIBits. Images with no alpha information (or fully zero alpha) are
+// returned opaque with alpha 0xFF.
+//
+// Threading: call from a COM-initialized thread (the UI thread, STA). The cache
+// never calls CoInitialize/CoUninitialize; if COM is not initialized the calls
+// return nullptr gracefully.
+class ArtworkCache {
+public:
+    ArtworkCache();
+    ~ArtworkCache();
+    ArtworkCache(const ArtworkCache&) = delete;
+    ArtworkCache& operator=(const ArtworkCache&) = delete;
+
+    // Returns a cached thumbnail for track.path, or decodes one when missing.
+    // max_edge_px is clamped to [16, 1024]; the thumbnail fits within that box
+    // while preserving the source aspect ratio (small covers are upscaled).
+    // nullptr when the file is missing, has neither embedded nor sidecar
+    // artwork, or decoding fails; failures are cached too so repeated paints do
+    // not re-read the file.
+    HBITMAP get_thumbnail(const Track& track, int max_edge_px);
+    HBITMAP get_thumbnail_for_path(const std::wstring& path, int max_edge_px);
+
+    // Destroys every cached HBITMAP (including negative entries).
+    void clear();
+
+    // Number of cached entries, including tracks known to have no artwork.
+    size_t size() const;
+
+private:
+    struct BitmapHandle {
+        HBITMAP bitmap = nullptr;
+        ~BitmapHandle();
+    };
+    using BitmapPtr = std::shared_ptr<BitmapHandle>;
+
+    struct Entry {
+        std::wstring path;
+        uint64_t file_size = 0;
+        int64_t mtime_unix = 0;
+        int max_edge_px = 0;
+        BitmapPtr bitmap; // null = negative entry (no decodable artwork)
+    };
+    struct Key {
+        std::wstring path;
+        uint64_t file_size = 0;
+        int64_t mtime_unix = 0;
+        int max_edge_px = 0;
+        bool operator==(const Key& other) const
+        {
+            return file_size == other.file_size && mtime_unix == other.mtime_unix &&
+                   max_edge_px == other.max_edge_px && path == other.path;
+        }
+    };
+    struct KeyHash {
+        size_t operator()(const Key& key) const;
+    };
+    using EntryList = std::list<Entry>;
+    using EntryMap = std::unordered_map<Key, EntryList::iterator, KeyHash>;
+
+    bool ensure_factory();
+    HBITMAP decode_thumbnail(const ArtworkBlob& blob, int max_edge_px) const;
+    bool lookup_touch(const Key& key, HBITMAP& out_bitmap, BitmapPtr* out_owner);
+    HBITMAP insert_entry(Key key, BitmapPtr bitmap);
+    void evict_over_limit();
+
+    EntryList entries_; // most recently used first
+    EntryMap map_;
+    IWICImagingFactory* factory_ = nullptr;
+};

@@ -1,0 +1,2619 @@
+#include "app.h"
+#include "app_icon.h"
+#include "themed_menu.h"
+#include "session_store.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <cwctype>
+#include <unordered_map>
+#include <unordered_set>
+
+#include <objbase.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shobjidl.h>
+
+#include "cache.h"
+#include "format.h"
+#include "scan.h"
+#include "storage.h"
+#include "tags.h"
+
+namespace {
+
+constexpr UINT_PTR kTickTimerId = 1;
+constexpr UINT kTickIntervalMs = 100;
+
+std::wstring normalize_root(std::wstring path)
+{
+    while (!path.empty() && std::iswspace(path.front()))
+        path.erase(path.begin());
+    while (!path.empty() && std::iswspace(path.back()))
+        path.pop_back();
+    for (wchar_t& c : path) {
+        if (c == L'/')
+            c = L'\\';
+    }
+    while (path.size() > 3 && path.back() == L'\\')
+        path.pop_back();
+    if (path.size() == 2 && path[1] == L':')
+        path.push_back(L'\\');
+    return path;
+}
+
+bool equals_ci(const std::wstring& a, const std::wstring& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i]))
+            return false;
+    }
+    return true;
+}
+
+std::wstring upper_ascii(std::wstring value)
+{
+    for (wchar_t& c : value) {
+        if (c >= L'a' && c <= L'z')
+            c = static_cast<wchar_t>(c - L'a' + L'A');
+    }
+    return value;
+}
+
+bool stat_file(const std::wstring& path, uint64_t& size, int64_t& mtime)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+        return false;
+    size = (static_cast<uint64_t>(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
+    ULARGE_INTEGER ticks;
+    ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    const uint64_t epoch = 116444736000000000ull;
+    mtime = ticks.QuadPart >= epoch
+                ? static_cast<int64_t>((ticks.QuadPart - epoch) / 10000000ull)
+                : 0;
+    return true;
+}
+
+void reveal_path(const std::wstring& path)
+{
+    if (path.empty())
+        return;
+    const std::wstring params = L"/select,\"" + path + L"\"";
+    ShellExecuteW(nullptr, nullptr, L"explorer.exe", params.c_str(), nullptr, SW_SHOWNORMAL);
+}
+
+std::wstring display_name_of(const std::wstring& path)
+{
+    std::wstring p = path;
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/'))
+        p.pop_back();
+    const size_t slash = p.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash + 1 < p.size())
+        return p.substr(slash + 1);
+    return p;
+}
+
+std::wstring fold_lower(const std::wstring& value)
+{
+    std::wstring out;
+    out.reserve(value.size());
+    for (wchar_t c : value)
+        out.push_back(static_cast<wchar_t>(std::towlower(static_cast<wint_t>(c))));
+    return out;
+}
+
+int compare_folded(const std::wstring& a, const std::wstring& b)
+{
+    if (a == b)
+        return 0;
+    return a < b ? -1 : 1;
+}
+
+std::wstring file_name_of(const std::wstring& path)
+{
+    const size_t slash = path.find_last_of(L"\\/");
+    return slash == std::wstring::npos ? path : path.substr(slash + 1);
+}
+
+std::wstring playlist_path_key(const std::wstring& path)
+{
+    std::wstring out = fold_lower(path);
+    for (wchar_t& c : out) {
+        if (c == L'/')
+            c = L'\\';
+    }
+    return out;
+}
+
+} // namespace
+
+UINT app_show_main_message()
+{
+    static const UINT message = RegisterWindowMessageW(L"LightMusic.ShowMain");
+    return message;
+}
+
+App::App() = default;
+
+App::~App()
+{
+    shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// TrackRowModel
+// ---------------------------------------------------------------------------
+
+size_t App::row_count() const
+{
+    if (settings_.explorer_view)
+        return explorer_entries_.size();
+    return visible_.size();
+}
+
+const Track& App::row_track(size_t row) const
+{
+    if (settings_.explorer_view) {
+        static const Track empty;
+        const Track* track = explorer_track_at(row);
+        return track ? *track : empty;
+    }
+    return active_tracks()[visible_[row]];
+}
+
+const std::vector<Track>& App::active_tracks() const
+{
+    if (view_mode_ == ViewMode::SavedPlaylist)
+        return playlist_library_.tracks();
+    if (view_mode_is_smart(view_mode_))
+        return smart_library_.tracks();
+    return library_.tracks();
+}
+
+bool App::row_is_current(size_t row) const
+{
+    if (settings_.explorer_view)
+        return explorer_row_is_current(row);
+    return static_cast<int>(row) == current_row_;
+}
+
+const ExplorerEntry& App::explorer_entry(size_t row) const
+{
+    static const ExplorerEntry empty;
+    if (row >= explorer_entries_.size())
+        return empty;
+    return explorer_entries_[row];
+}
+
+const Track* App::explorer_track_at(size_t row) const
+{
+    if (row >= explorer_entries_.size())
+        return nullptr;
+    const ExplorerEntry& entry = explorer_entries_[row];
+    if (entry.is_folder)
+        return nullptr;
+    const std::vector<Track>& tracks = library_.tracks();
+    if (entry.track_index >= tracks.size())
+        return nullptr;
+    return &tracks[entry.track_index];
+}
+
+bool App::explorer_row_is_current(size_t row) const
+{
+    if (row >= explorer_entries_.size())
+        return false;
+    const ExplorerEntry& entry = explorer_entries_[row];
+    if (entry.is_folder)
+        return false;
+    const Track* current = queue_.current();
+    return current && current->path == entry.full_path;
+}
+
+bool App::explorer_top_level() const
+{
+    return explorer_root_.empty();
+}
+
+bool App::row_is_queue() const
+{
+    return false;
+}
+
+int App::row_number(size_t row) const
+{
+    const Track& t = active_tracks()[visible_[row]];
+    return t.track_no > 0 ? static_cast<int>(t.track_no) : static_cast<int>(row) + 1;
+}
+
+size_t App::queue_size() const
+{
+    return queue_.size();
+}
+
+const Track* App::queue_track(size_t index) const
+{
+    const std::vector<Track>& items = queue_.items();
+    if (index >= items.size())
+        return nullptr;
+    return &items[index];
+}
+
+int App::queue_current_index() const
+{
+    return queue_.current_index();
+}
+
+const Track* App::visible_track(int row) const
+{
+    if (row < 0 || static_cast<size_t>(row) >= row_count())
+        return nullptr;
+    if (settings_.explorer_view)
+        return explorer_track_at(static_cast<size_t>(row));
+    return &row_track(static_cast<size_t>(row));
+}
+
+std::wstring App::visible_path(int row) const
+{
+    if (row < 0 || static_cast<size_t>(row) >= row_count())
+        return std::wstring();
+    if (settings_.explorer_view)
+        return explorer_entries_[static_cast<size_t>(row)].full_path;
+    const Track* t = visible_track(row);
+    return t ? t->path : std::wstring();
+}
+
+int App::find_visible_row_by_path(const std::wstring& path) const
+{
+    if (path.empty())
+        return -1;
+    const size_t count = row_count();
+    if (settings_.explorer_view) {
+        for (size_t r = 0; r < count; ++r) {
+            if (equals_ci(explorer_entries_[r].full_path, path))
+                return static_cast<int>(r);
+        }
+        return -1;
+    }
+    for (size_t r = 0; r < count; ++r) {
+        if (row_track(r).path == path)
+            return static_cast<int>(r);
+    }
+    return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Startup / shutdown
+// ---------------------------------------------------------------------------
+
+bool App::init(HINSTANCE instance, bool start_minimized)
+{
+    instance_ = instance;
+
+    theme_ = load_theme();
+
+    if (!load_settings(settings_))
+        settings_ = AppSettings{};
+    settings_.volume = std::clamp(settings_.volume, 0, 100);
+    settings_.repeat_mode = std::clamp(settings_.repeat_mode, 0, 2);
+    settings_.sort_column = std::clamp(settings_.sort_column, 0, 5);
+    settings_.visible_columns &= 0x1FFu;
+    if (settings_.visible_columns == 0)
+        settings_.visible_columns = 0x1FFu;
+
+    // Show cached tracks immediately, keeping entries that still live under a
+    // configured root (re-mapping their root id) or that are persisted imported
+    // files (root id -1). Duplicate paths are skipped case-insensitively.
+    std::vector<Track> cached;
+    if (load_library_cache(cached)) {
+        std::vector<Track> remapped;
+        remapped.reserve(cached.size());
+        std::unordered_set<std::wstring> seen;
+        seen.reserve(cached.size() * 2 + 8);
+        for (Track& track : cached) {
+            const int root = find_root_for_path(track.path);
+            if (root < 0 && !is_imported_file_path(track.path))
+                continue;
+            if (!seen.insert(playlist_path_key(track.path)).second)
+                continue;
+            track.root_id = root >= 0 ? static_cast<int64_t>(root) : -1;
+            remapped.push_back(std::move(track));
+        }
+        library_.set_tracks(std::move(remapped));
+        cached_tracks_ = library_.tracks();
+        invalidate_smart_groups();
+    }
+    saved_playlists_ = load_all_playlists();
+
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    {
+        QueueSession session;
+        if (load_queue_session(session) && !session.tracks.empty()) {
+            int current = session.current_index;
+            if (current < 0 || current >= static_cast<int>(session.tracks.size()))
+                current = 0;
+            queue_.set_items(std::move(session.tracks), current);
+            if (queue_.current()) {
+                restore_position_path_ = queue_.current()->path;
+                restore_position_sec_ = session.position_sec;
+            }
+        }
+    }
+    player_.set_volume(static_cast<float>(settings_.volume) / 100.0f);
+    volume_before_mute_ = settings_.volume > 0 ? settings_.volume : 80;
+
+    if (settings_.explorer_view)
+        reset_explorer_location();
+    recompute_view();
+    lightapo_ = lightapo_query();
+
+    main_window_.create(this, instance_);
+    if (!main_window_.hwnd())
+        return false;
+    apply_window_theme(main_window_.hwnd(), theme_);
+    main_window_.on_view_changed(false, true);
+
+    tray_.add(main_window_.hwnd(),
+              main_window_.tray_icon() ? main_window_.tray_icon()
+                                        : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
+              L"LightMusic");
+    SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
+    initialized_ = true;
+
+    if (!settings_.minimal_mode &&
+        (!settings_.library_roots.empty() || !settings_.imported_files.empty()))
+        rescan();
+
+    if (!start_minimized)
+        main_window_.show();
+    update_taskbar_buttons(true);
+    return true;
+}
+
+void App::shutdown()
+{
+    if (initialized_) {
+        save_window_state();
+        save_settings_now();
+        save_session_now();
+        stop_scan_thread();
+        player_.stop();
+        taskbar_buttons_.shutdown();
+        if (main_window_.hwnd()) {
+            KillTimer(main_window_.hwnd(), kTickTimerId);
+            if (tray_.added())
+                tray_.remove();
+            main_window_.destroy();
+        }
+        if (tray_.added())
+            tray_.remove();
+        initialized_ = false;
+    }
+    window_destroyed_ = true;
+}
+
+void App::request_quit()
+{
+    if (quitting_)
+        return;
+    quitting_ = true;
+    save_window_state();
+    save_settings_now();
+    save_session_now();
+    stop_scan_thread();
+    player_.stop();
+    taskbar_buttons_.shutdown();
+    if (main_window_.hwnd())
+        KillTimer(main_window_.hwnd(), kTickTimerId);
+    if (tray_.added())
+        tray_.remove();
+    if (main_window_.hwnd())
+        main_window_.destroy();
+    if (!window_destroyed_)
+        PostQuitMessage(0);
+}
+
+void App::on_main_destroyed()
+{
+    window_destroyed_ = true;
+    PostQuitMessage(0);
+}
+
+void App::on_close_requested()
+{
+    if (quitting_)
+        return;
+    if (settings_.close_to_tray) {
+        save_window_state();
+        save_settings_now();
+        save_session_now();
+        taskbar_buttons_.shutdown();
+        main_window_.hide();
+    } else {
+        request_quit();
+    }
+}
+
+void App::show_main()
+{
+    if (quitting_)
+        return;
+    main_window_.show();
+    taskbar_buttons_.shutdown();
+    update_taskbar_buttons(true);
+}
+
+void App::on_window_moved_or_resized()
+{
+    save_window_state();
+    save_settings_now();
+}
+
+void App::save_window_state()
+{
+    if (!main_window_.hwnd())
+        return;
+    if (IsIconic(main_window_.hwnd()) || IsZoomed(main_window_.hwnd()))
+        return;
+    const RECT r = main_window_.window_rect();
+    if (r.right <= r.left || r.bottom <= r.top)
+        return;
+    settings_.window_x = r.left;
+    settings_.window_y = r.top;
+    settings_.window_w = r.right - r.left;
+    settings_.window_h = r.bottom - r.top;
+}
+
+void App::save_settings_now()
+{
+    save_settings(settings_);
+}
+
+void App::update_tray_icon()
+{
+    if (HICON icon = main_window_.tray_icon())
+        tray_.update_icon(icon);
+}
+
+void App::on_system_theme_changed()
+{
+    theme_ = load_theme();
+    apply_window_theme(main_window_.hwnd(), theme_);
+    main_window_.apply_themed_icons(theme_);
+    update_tray_icon();
+    if (taskbar_buttons_.initialized())
+        update_taskbar_buttons(true);
+    main_window_.invalidate_all();
+}
+
+void App::on_taskbar_created()
+{
+    if (!main_window_.hwnd())
+        return;
+    tray_.add(main_window_.hwnd(),
+              main_window_.tray_icon() ? main_window_.tray_icon()
+                                        : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
+              L"LightMusic");
+    if (main_window_.is_visible()) {
+        taskbar_buttons_.shutdown();
+        update_taskbar_buttons(true);
+    }
+}
+
+void App::on_taskbar_command(int id)
+{
+    switch (id) {
+    case TaskbarButtons::kIdPrevious: prev_track(); break;
+    case TaskbarButtons::kIdPlayPause: toggle_play_pause(); break;
+    case TaskbarButtons::kIdNext: next_track(); break;
+    default: break;
+    }
+    update_taskbar_buttons();
+}
+
+void App::update_taskbar_buttons(bool force)
+{
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd || !IsWindow(hwnd))
+        return;
+    if (!taskbar_buttons_.initialized()) {
+        if (!main_window_.is_visible())
+            return;
+        const int dpi = static_cast<int>(GetDpiForWindow(hwnd));
+        const int icon_size = std::max(12, MulDiv(16, dpi > 0 ? dpi : 96, 96));
+        if (!taskbar_buttons_.init(hwnd, theme_.text, icon_size))
+            return;
+        force = true;
+    }
+    const PlayerInfo info = player_.info();
+    const bool has_queue = !queue_.empty();
+    const bool playing = info.state == PlayerState::Playing;
+    taskbar_buttons_.update(has_queue, playing, theme_.text, force);
+}
+
+// ---------------------------------------------------------------------------
+// Background scan
+// ---------------------------------------------------------------------------
+
+void App::rescan()
+{
+    if (quitting_)
+        return;
+    if (scan_active_) {
+        scan_pending_ = true;
+        scan_cancel_.store(true);
+        return;
+    }
+    if (settings_.library_roots.empty() && settings_.imported_files.empty()) {
+        cached_tracks_.clear();
+        library_.clear();
+        invalidate_smart_groups();
+        save_library_cache(cached_tracks_);
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+        return;
+    }
+    start_scan_worker();
+}
+
+void App::start_scan_worker()
+{
+    scan_cancel_.store(false);
+    scan_active_ = true;
+    const uint64_t generation = ++scan_generation_;
+    scan_done_generation_.store(0);
+    std::vector<std::wstring> roots = settings_.library_roots;
+    std::vector<std::wstring> imported = settings_.imported_files;
+    scan_thread_ = std::thread(&App::scan_worker, this, generation, std::move(roots),
+                               std::move(imported));
+    main_window_.invalidate_header();
+}
+
+void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
+                      std::vector<std::wstring> imported)
+{
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+
+    // cached_tracks_ is read-only while this worker runs: the UI thread only
+    // replaces it after joining us in App::on_scan_done.
+    std::unordered_map<std::wstring, size_t> cache_index;
+    cache_index.reserve(cached_tracks_.size() * 2 + 8);
+    for (size_t i = 0; i < cached_tracks_.size(); ++i)
+        cache_index.emplace(playlist_path_key(cached_tracks_[i].path), i);
+
+    // Tracks included once by case-insensitive path, across roots and imported.
+    std::unordered_set<std::wstring> seen;
+    seen.reserve(cached_tracks_.size() + imported.size() + 16);
+
+    auto try_cached = [&](const std::wstring& path, const std::wstring& key, int64_t root_id,
+                          Track& out) -> bool {
+        auto it = cache_index.find(key);
+        if (it == cache_index.end() || it->second >= cached_tracks_.size())
+            return false;
+        const Track& cached = cached_tracks_[it->second];
+        uint64_t size = 0;
+        int64_t mtime = 0;
+        if (!stat_file(path, size, mtime) || size != cached.file_size ||
+            std::llabs(mtime - cached.mtime_unix) > 2)
+            return false;
+        out = cached;
+        out.root_id = root_id;
+        return true;
+    };
+
+    std::vector<Track> out;
+    for (size_t r = 0; r < roots.size(); ++r) {
+        if (scan_cancel_.load())
+            break;
+        std::vector<std::wstring> files = list_audio_files(roots[r]);
+        for (const std::wstring& path : files) {
+            if (scan_cancel_.load())
+                break;
+            const std::wstring key = playlist_path_key(path);
+            if (!seen.insert(key).second)
+                continue;
+            Track cached;
+            if (try_cached(path, key, static_cast<int64_t>(r), cached)) {
+                out.push_back(std::move(cached));
+                continue;
+            }
+            Track track;
+            if (inspect_audio_file(path, static_cast<int64_t>(r), track))
+                out.push_back(std::move(track));
+        }
+    }
+
+    // Persisted loose files added to the library (not inside a scanned root).
+    for (const std::wstring& path : imported) {
+        if (scan_cancel_.load())
+            break;
+        if (path.empty() || !is_supported_audio_ext(extension_of(path)))
+            continue;
+        const std::wstring key = playlist_path_key(path);
+        if (!seen.insert(key).second)
+            continue;
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+            continue;
+        Track cached;
+        if (try_cached(path, key, -1, cached)) {
+            out.push_back(std::move(cached));
+            continue;
+        }
+        Track track;
+        if (inspect_audio_file(path, -1, track))
+            out.push_back(std::move(track));
+    }
+
+    if (!scan_cancel_.load())
+        scan_output_ = std::move(out);
+    scan_done_generation_.store(generation, std::memory_order_release);
+    if (main_window_.hwnd())
+        PostMessageW(main_window_.hwnd(), WM_APP_SCAN_DONE, 0, 0);
+}
+
+void App::stop_scan_thread()
+{
+    scan_cancel_.store(true);
+    scan_pending_ = false;
+    if (scan_thread_.joinable())
+        scan_thread_.join();
+    scan_active_ = false;
+}
+
+void App::on_scan_done()
+{
+    if (scan_thread_.joinable())
+        scan_thread_.join();
+    scan_active_ = false;
+
+    const uint64_t done = scan_done_generation_.load(std::memory_order_acquire);
+    const bool fresh = done == scan_generation_ && !scan_cancel_.load();
+
+    if (scan_pending_) {
+        scan_pending_ = false;
+        scan_output_.clear();
+        rescan();
+        main_window_.invalidate_header();
+        return;
+    }
+
+    if (fresh) {
+        cached_tracks_ = std::move(scan_output_);
+        scan_output_.clear();
+        library_.set_tracks(std::vector<Track>(cached_tracks_));
+        invalidate_smart_groups();
+        save_library_cache(cached_tracks_);
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+    }
+    main_window_.invalidate_header();
+}
+
+// ---------------------------------------------------------------------------
+// Library roots
+// ---------------------------------------------------------------------------
+
+int App::find_root_for_path(const std::wstring& path) const
+{
+    int best = -1;
+    size_t best_len = 0;
+    for (size_t i = 0; i < settings_.library_roots.size(); ++i) {
+        const std::wstring root = normalize_root(settings_.library_roots[i]);
+        size_t n = root.size();
+        while (n > 0 && (root[n - 1] == L'\\' || root[n - 1] == L'/'))
+            --n;
+        if (n == 0 || path.size() < n)
+            continue;
+        bool match = true;
+        for (size_t k = 0; k < n; ++k) {
+            if (std::towlower(path[k]) != std::towlower(root[k])) {
+                match = false;
+                break;
+            }
+        }
+        if (!match)
+            continue;
+        const bool drive_root = (n == 2 && root[1] == L':');
+        if (!drive_root && path.size() > n && path[n] != L'\\' && path[n] != L'/')
+            continue;
+        if (n > best_len) {
+            best = static_cast<int>(i);
+            best_len = n;
+        }
+    }
+    return best;
+}
+
+bool App::add_root_internal(const std::wstring& raw_path)
+{
+    std::wstring path = normalize_root(raw_path);
+    if (path.empty())
+        return false;
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES || !(attrs & FILE_ATTRIBUTE_DIRECTORY))
+        return false;
+    for (const std::wstring& existing : settings_.library_roots) {
+        if (equals_ci(normalize_root(existing), path))
+            return false;
+    }
+    settings_.library_roots.push_back(path);
+    return true;
+}
+
+bool App::is_imported_file_path(const std::wstring& path) const
+{
+    const std::wstring key = playlist_path_key(path);
+    for (const std::wstring& imported : settings_.imported_files) {
+        if (playlist_path_key(imported) == key)
+            return true;
+    }
+    return false;
+}
+
+void App::add_root(const std::wstring& path)
+{
+    if (!add_root_internal(path))
+        return;
+    save_settings_now();
+    if (settings_.explorer_view && explorer_root_.empty())
+        recompute_explorer_entries();
+    main_window_.on_roots_changed();
+    rescan();
+}
+
+void App::add_folder_dialog()
+{
+    if (!initialized_ || quitting_)
+        return;
+    HWND owner = main_window_.hwnd();
+    std::vector<std::wstring> picked;
+
+    IFileOpenDialog* dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_IFileOpenDialog, reinterpret_cast<void**>(&dialog));
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                               FOS_ALLOWMULTISELECT | FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(L"Add music folder");
+        if (SUCCEEDED(dialog->Show(owner))) {
+            IShellItemArray* results = nullptr;
+            if (SUCCEEDED(dialog->GetResults(&results)) && results) {
+                DWORD count = 0;
+                results->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr;
+                    if (FAILED(results->GetItemAt(i, &item)) || !item)
+                        continue;
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                        picked.emplace_back(path);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+                results->Release();
+            }
+        }
+        dialog->Release();
+    } else {
+        BROWSEINFOW info{};
+        info.hwndOwner = owner;
+        info.lpszTitle = L"Add music folder";
+        info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
+        PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&info);
+        if (pidl) {
+            wchar_t path[MAX_PATH] = {};
+            if (SHGetPathFromIDListW(pidl, path) && path[0])
+                picked.emplace_back(path);
+            CoTaskMemFree(pidl);
+        }
+    }
+
+    bool added = false;
+    for (const std::wstring& path : picked) {
+        if (add_root_internal(path))
+            added = true;
+    }
+    if (added) {
+        save_settings_now();
+        if (settings_.explorer_view && explorer_root_.empty())
+            recompute_explorer_entries();
+        main_window_.on_roots_changed();
+        rescan();
+    }
+}
+
+void App::remove_root(size_t index)
+{
+    if (index >= settings_.library_roots.size())
+        return;
+    settings_.library_roots.erase(settings_.library_roots.begin() + static_cast<ptrdiff_t>(index));
+
+    if (view_mode_ == ViewMode::Folder) {
+        if (source_root_id_ == static_cast<int64_t>(index)) {
+            view_mode_ = ViewMode::AllTracks;
+            view_title_ = L"All Tracks";
+            source_root_id_ = -1;
+            source_folder_prefix_.clear();
+        } else if (source_root_id_ > static_cast<int64_t>(index)) {
+            --source_root_id_;
+        }
+    }
+    if (settings_.explorer_view && !explorer_root_.empty()) {
+        const int new_root = find_root_for_path(explorer_root_);
+        if (new_root < 0)
+            reset_explorer_location();
+    }
+
+    // Reflect the removal immediately in the live library; the rescan that
+    // follows rebuilds everything from the cached snapshot.
+    if (!scan_active_) {
+        std::vector<Track> kept;
+        const std::vector<Track>& src = library_.tracks();
+        kept.reserve(src.size());
+        for (const Track& t : src) {
+            if (t.root_id == static_cast<int64_t>(index))
+                continue;
+            Track copy = t;
+            if (copy.root_id > static_cast<int64_t>(index))
+                --copy.root_id;
+            kept.push_back(std::move(copy));
+        }
+        library_.set_tracks(std::move(kept));
+        cached_tracks_ = library_.tracks();
+        invalidate_smart_groups();
+    }
+
+    save_settings_now();
+    recompute_view();
+    main_window_.on_roots_changed();
+    rescan();
+}
+
+// ---------------------------------------------------------------------------
+// View, filter, sort
+// ---------------------------------------------------------------------------
+
+void App::recompute_view()
+{
+    displayed_duration_ = 0.0;
+    visible_.clear();
+    if (view_mode_ == ViewMode::SavedPlaylist &&
+        (saved_playlist_index_ < 0 ||
+         saved_playlist_index_ >= static_cast<int>(saved_playlists_.size()))) {
+        view_mode_ = ViewMode::AllTracks;
+        saved_playlist_index_ = -1;
+        view_title_ = L"All Tracks";
+        playlist_library_.clear();
+    }
+    TrackQuery query;
+    query.filter = filter_text_;
+    query.sort_column = settings_.sort_column;
+    query.sort_descending = settings_.sort_descending;
+    const std::vector<Track>* tracks = &library_.tracks();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+        playlist_library_.query(query, visible_);
+        tracks = &playlist_library_.tracks();
+    } else if (view_mode_is_smart(view_mode_)) {
+        rebuild_smart_library();
+        smart_library_.query(query, visible_);
+        tracks = &smart_library_.tracks();
+        view_title_ = smart_view_title();
+    } else {
+        if (view_mode_ == ViewMode::Folder) {
+            query.root_id = source_root_id_;
+            query.folder_prefix = source_folder_prefix_;
+        }
+        library_.query(query, visible_);
+    }
+    displayed_count_ = visible_.size();
+    for (uint32_t idx : visible_) {
+        if (idx < tracks->size())
+            displayed_duration_ += (*tracks)[idx].duration_sec;
+    }
+    update_current_row();
+    if (settings_.explorer_view)
+        recompute_explorer_entries();
+}
+
+void App::update_current_row()
+{
+    current_row_ = -1;
+    const Track* current = queue_.current();
+    if (!current)
+        return;
+    const std::vector<Track>& tracks = active_tracks();
+    for (size_t r = 0; r < visible_.size(); ++r) {
+        const uint32_t idx = visible_[r];
+        if (idx < tracks.size() && tracks[idx].path == current->path) {
+            current_row_ = static_cast<int>(r);
+            break;
+        }
+    }
+}
+
+void App::set_view_all()
+{
+    view_mode_ = ViewMode::AllTracks;
+    saved_playlist_index_ = -1;
+    playlist_library_.clear();
+    smart_library_.clear();
+    smart_name_.clear();
+    smart_artist_.clear();
+    view_title_ = L"All Tracks";
+    source_root_id_ = -1;
+    source_folder_prefix_.clear();
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::set_minimal_mode(bool on)
+{
+    if (settings_.minimal_mode == on)
+        return;
+    settings_.minimal_mode = on;
+    save_settings_now();
+    main_window_.on_minimal_mode_changed();
+    // Entering Full mode after a minimal session starts with an empty library:
+    // bring the (persisted) roots/imported files up to date if no scan is
+    // already running. Going minimal lets any active scan finish quietly.
+    if (!on && !scan_active_ &&
+        (!settings_.library_roots.empty() || !settings_.imported_files.empty())) {
+        rescan();
+    }
+}
+
+void App::toggle_playlist_sidebar()
+{
+    if (settings_.minimal_mode)
+        return; // the queue is always the primary view in minimal mode
+    settings_.playlist_sidebar = !settings_.playlist_sidebar;
+    save_settings_now();
+    main_window_.on_playlist_sidebar_changed();
+}
+
+void App::set_visible_columns(uint32_t mask)
+{
+    mask &= 0x1FFu;
+    if (mask == 0 || mask == settings_.visible_columns)
+        return;
+    settings_.visible_columns = mask;
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_view_folder(int64_t root_id, const std::wstring& prefix, const std::wstring& title)
+{
+    view_mode_ = ViewMode::Folder;
+    saved_playlist_index_ = -1;
+    playlist_library_.clear();
+    smart_library_.clear();
+    smart_name_.clear();
+    smart_artist_.clear();
+    source_root_id_ = root_id;
+    source_folder_prefix_ = prefix;
+    view_title_ = title.empty() ? L"Folder" : title;
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::set_filter(const std::wstring& text)
+{
+    if (text == filter_text_)
+        return;
+    filter_text_ = text;
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::clear_filter()
+{
+    set_filter(std::wstring());
+}
+
+void App::toggle_sort(int ui_column)
+{
+    const int sort_column = track_sort_column_for_ui(ui_column);
+    if (sort_column < 0)
+        return;
+    if (settings_.sort_column == sort_column) {
+        settings_.sort_descending = !settings_.sort_descending;
+    } else {
+        settings_.sort_column = sort_column;
+        settings_.sort_descending = false;
+    }
+    save_settings_now();
+    recompute_view();
+    main_window_.on_view_changed(true, false);
+}
+
+// ---------------------------------------------------------------------------
+// Smart views (Artists / Albums / Genres)
+// ---------------------------------------------------------------------------
+
+void App::invalidate_smart_groups()
+{
+    smart_groups_dirty_ = true;
+}
+
+void App::ensure_smart_groups()
+{
+    if (!smart_groups_dirty_)
+        return;
+    const std::vector<Track>& tracks = library_.tracks();
+    smart_artists_ = build_smart_groups(tracks, SmartGroupKind::Artist);
+    smart_albums_ = build_smart_groups(tracks, SmartGroupKind::Album);
+    smart_genres_ = build_smart_groups(tracks, SmartGroupKind::Genre);
+    smart_groups_dirty_ = false;
+}
+
+const std::vector<SmartGroup>& App::smart_groups(SmartGroupKind kind)
+{
+    ensure_smart_groups();
+    switch (kind) {
+    case SmartGroupKind::Artist:
+        return smart_artists_;
+    case SmartGroupKind::Album:
+        return smart_albums_;
+    case SmartGroupKind::Genre:
+        return smart_genres_;
+    }
+    return smart_artists_;
+}
+
+std::vector<Track> App::smart_group_tracks(SmartGroupKind kind, const std::wstring& name,
+                                           const std::wstring& artist) const
+{
+    const std::vector<Track>& tracks = library_.tracks();
+    if (tracks.empty())
+        return std::vector<Track>();
+    std::vector<uint32_t> indices;
+    switch (kind) {
+    case SmartGroupKind::Artist:
+        indices = tracks_for_artist(tracks, name);
+        break;
+    case SmartGroupKind::Album:
+        indices = tracks_for_album(tracks, name, artist);
+        break;
+    case SmartGroupKind::Genre:
+        indices = tracks_for_genre(tracks, name);
+        break;
+    }
+    std::vector<Track> out;
+    out.reserve(indices.size());
+    for (uint32_t index : indices) {
+        if (index < tracks.size())
+            out.push_back(tracks[index]);
+    }
+    return out;
+}
+
+std::wstring App::smart_view_title() const
+{
+    if (smart_kind_ == SmartGroupKind::Album && !smart_artist_.empty())
+        return smart_name_ + L" \u00B7 " + smart_artist_;
+    return smart_name_;
+}
+
+void App::rebuild_smart_library()
+{
+    smart_library_.set_tracks(smart_group_tracks(smart_kind_, smart_name_, smart_artist_));
+}
+
+void App::open_smart_group(SmartGroupKind kind, const std::wstring& name,
+                           const std::wstring& artist)
+{
+    if (name.empty())
+        return;
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+        explorer_entries_.clear();
+    }
+    saved_playlist_index_ = -1;
+    playlist_library_.clear();
+    source_root_id_ = -1;
+    source_folder_prefix_.clear();
+    smart_kind_ = kind;
+    smart_name_ = name;
+    smart_artist_ = kind == SmartGroupKind::Album ? artist : std::wstring();
+    switch (kind) {
+    case SmartGroupKind::Artist:
+        view_mode_ = ViewMode::SmartArtist;
+        break;
+    case SmartGroupKind::Album:
+        view_mode_ = ViewMode::SmartAlbum;
+        break;
+    case SmartGroupKind::Genre:
+        view_mode_ = ViewMode::SmartGenre;
+        break;
+    }
+    view_title_ = smart_view_title();
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::play_smart_group(SmartGroupKind kind, const std::wstring& name,
+                           const std::wstring& artist)
+{
+    std::vector<Track> items = smart_group_tracks(kind, name, artist);
+    if (items.empty())
+        return;
+    play_tracks(std::move(items), 0);
+}
+
+void App::add_smart_group_to_queue(SmartGroupKind kind, const std::wstring& name,
+                                   const std::wstring& artist)
+{
+    const std::vector<Track> items = smart_group_tracks(kind, name, artist);
+    if (items.empty())
+        return;
+    add_to_queue_tracks(items);
+}
+
+// ---------------------------------------------------------------------------
+// Explorer (folder) view
+// ---------------------------------------------------------------------------
+
+void App::reset_explorer_location()
+{
+    if (settings_.library_roots.size() == 1) {
+        explorer_root_ = normalize_root(settings_.library_roots[0]);
+        explorer_folder_ = explorer_root_;
+        explorer_root_name_ = display_name_of(explorer_root_);
+    } else {
+        explorer_root_.clear();
+        explorer_folder_.clear();
+        explorer_root_name_.clear();
+    }
+}
+
+void App::set_explorer_view(bool on)
+{
+    if (settings_.explorer_view == on)
+        return;
+    settings_.explorer_view = on;
+    save_settings_now();
+    if (on) {
+        // Smart views belong to Library mode; entering Explorer falls back to
+        // All Tracks so leaving Explorer never lands on a stale smart view.
+        const bool left_smart = view_mode_is_smart(view_mode_);
+        if (left_smart) {
+            view_mode_ = ViewMode::AllTracks;
+            saved_playlist_index_ = -1;
+            playlist_library_.clear();
+            smart_library_.clear();
+            smart_name_.clear();
+            smart_artist_.clear();
+            source_root_id_ = -1;
+            source_folder_prefix_.clear();
+            view_title_ = L"All Tracks";
+        }
+        reset_explorer_location();
+        explorer_sort_column_ = 0;
+        explorer_sort_desc_ = false;
+        if (left_smart)
+            recompute_view();
+        else
+            recompute_explorer_entries();
+    } else {
+        explorer_entries_.clear();
+        update_current_row();
+    }
+    main_window_.on_view_changed(false, true);
+}
+
+void App::explorer_enter_folder(const std::wstring& full_path)
+{
+    if (full_path.empty())
+        return;
+    const std::wstring path = normalize_root(full_path);
+    if (path.empty())
+        return;
+    const std::vector<std::wstring>& roots = settings_.library_roots;
+    int root = -1;
+    size_t best_len = 0;
+    for (size_t i = 0; i < roots.size(); ++i) {
+        const std::wstring candidate = normalize_root(roots[i]);
+        if (candidate.empty() || !path_is_within_folder(path, candidate))
+            continue;
+        if (candidate.size() >= best_len) {
+            best_len = candidate.size();
+            root = static_cast<int>(i);
+        }
+    }
+    if (root < 0)
+        return;
+    explorer_root_ = normalize_root(roots[static_cast<size_t>(root)]);
+    explorer_root_name_ = display_name_of(explorer_root_);
+    explorer_folder_ = path;
+    recompute_explorer_entries();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::explorer_open_root(size_t root_index)
+{
+    if (root_index >= settings_.library_roots.size())
+        return;
+    const std::wstring root = normalize_root(settings_.library_roots[root_index]);
+    if (root.empty())
+        return;
+    explorer_root_ = root;
+    explorer_root_name_ = display_name_of(root);
+    explorer_folder_ = root;
+    recompute_explorer_entries();
+    main_window_.on_view_changed(false, true);
+}
+
+bool App::explorer_can_go_up() const
+{
+    if (explorer_root_.empty())
+        return false;
+    if (equals_ci(explorer_folder_, explorer_root_))
+        return settings_.library_roots.size() > 1;
+    return true;
+}
+
+void App::explorer_go_up()
+{
+    if (!explorer_can_go_up())
+        return;
+    if (equals_ci(explorer_folder_, explorer_root_)) {
+        explorer_root_.clear();
+        explorer_folder_.clear();
+        explorer_root_name_.clear();
+    } else {
+        const std::wstring parent = parent_folder_path(explorer_folder_);
+        if (!parent.empty() && path_is_within_folder(parent, explorer_root_))
+            explorer_folder_ = parent;
+        else
+            explorer_folder_ = explorer_root_;
+    }
+    recompute_explorer_entries();
+    main_window_.on_view_changed(false, true);
+}
+
+std::vector<std::wstring> App::explorer_breadcrumb_segments() const
+{
+    std::vector<std::wstring> segments;
+    if (explorer_root_.empty())
+        return segments;
+    segments.push_back(explorer_root_name_.empty() ? display_name_of(explorer_root_)
+                                                   : explorer_root_name_);
+    const std::vector<std::wstring> rel = relative_path_segments(explorer_root_, explorer_folder_);
+    segments.insert(segments.end(), rel.begin(), rel.end());
+    return segments;
+}
+
+std::wstring App::explorer_breadcrumb_target(size_t index) const
+{
+    if (explorer_root_.empty())
+        return std::wstring();
+    if (index == 0)
+        return explorer_root_;
+    const std::vector<std::wstring> rel = relative_path_segments(explorer_root_, explorer_folder_);
+    if (index > rel.size())
+        return explorer_root_;
+    std::wstring path = explorer_root_;
+    for (size_t i = 0; i < index; ++i) {
+        if (!path.empty() && path.back() != L'\\' && path.back() != L'/')
+            path.push_back(L'\\');
+        path += rel[i];
+    }
+    return path;
+}
+
+void App::explorer_open_breadcrumb_segment(size_t index)
+{
+    if (explorer_root_.empty())
+        return;
+    if (index == 0) {
+        explorer_folder_ = explorer_root_;
+    } else {
+        const std::wstring target = explorer_breadcrumb_target(index);
+        if (target.empty())
+            return;
+        explorer_folder_ = target;
+    }
+    recompute_explorer_entries();
+    main_window_.on_view_changed(false, true);
+}
+
+std::wstring App::explorer_root_display_name(size_t root_index) const
+{
+    if (root_index >= settings_.library_roots.size())
+        return std::wstring();
+    return display_name_of(normalize_root(settings_.library_roots[root_index]));
+}
+
+size_t App::explorer_folder_count() const
+{
+    size_t count = 0;
+    for (const ExplorerEntry& entry : explorer_entries_) {
+        if (entry.is_folder)
+            ++count;
+    }
+    return count;
+}
+
+size_t App::explorer_file_count() const
+{
+    size_t count = 0;
+    for (const ExplorerEntry& entry : explorer_entries_) {
+        if (!entry.is_folder)
+            ++count;
+    }
+    return count;
+}
+
+void App::explorer_toggle_sort(int column)
+{
+    if (column < 0 || column >= kExplorerColumnCount)
+        return;
+    if (explorer_sort_column_ == column) {
+        explorer_sort_desc_ = !explorer_sort_desc_;
+    } else {
+        explorer_sort_column_ = column;
+        explorer_sort_desc_ = false;
+    }
+    recompute_explorer_entries();
+    main_window_.on_view_changed(true, false);
+}
+
+void App::recompute_explorer_entries()
+{
+    explorer_entries_.clear();
+    if (!settings_.explorer_view)
+        return;
+
+    const std::vector<Track>& tracks = library_.tracks();
+
+    if (!filter_text_.empty()) {
+        // Recursive search under the current folder (or all roots at top level).
+        TrackQuery query;
+        query.filter = filter_text_;
+        query.sort_column = 0;
+        query.sort_descending = false;
+        if (!explorer_root_.empty()) {
+            const int root = find_root_for_path(explorer_root_);
+            query.root_id = root >= 0 ? static_cast<int64_t>(root) : -1;
+            query.folder_prefix = explorer_folder_;
+        }
+        std::vector<uint32_t> matches;
+        library_.query(query, matches);
+        explorer_entries_.reserve(matches.size());
+        for (uint32_t idx : matches) {
+            if (idx >= tracks.size())
+                continue;
+            const Track& track = tracks[idx];
+            ExplorerEntry entry;
+            entry.is_folder = false;
+            entry.name = file_name_of(track.path);
+            entry.full_path = track.path;
+            entry.track_index = idx;
+            explorer_entries_.push_back(std::move(entry));
+        }
+        sort_explorer_entries();
+        return;
+    }
+
+    if (!explorer_root_.empty()) {
+        // Keep the location valid after root removal or a rescan.
+        if (find_root_for_path(explorer_root_) < 0) {
+            reset_explorer_location();
+        } else if (explorer_folder_.empty() ||
+                   !path_is_within_folder(explorer_folder_, explorer_root_)) {
+            explorer_folder_ = explorer_root_;
+        }
+    }
+
+    if (explorer_root_.empty()) {
+        for (const std::wstring& raw : settings_.library_roots) {
+            const std::wstring path = normalize_root(raw);
+            if (path.empty())
+                continue;
+            ExplorerEntry entry;
+            entry.is_folder = true;
+            entry.name = display_name_of(path);
+            entry.full_path = path;
+            explorer_entries_.push_back(std::move(entry));
+        }
+    } else {
+        explorer_entries_ = list_folder_entries(tracks, explorer_folder_);
+    }
+    sort_explorer_entries();
+}
+
+void App::sort_explorer_entries()
+{
+    if (explorer_entries_.size() < 2)
+        return;
+    const std::vector<Track>& tracks = library_.tracks();
+
+    struct ExpKey {
+        bool is_folder = false;
+        std::wstring name; // folded
+        std::wstring title;
+        std::wstring artist;
+        std::wstring album;
+        std::wstring ext;
+        double duration = 0.0;
+        uint32_t bitrate = 0;
+        uint64_t size = 0;
+        std::wstring full_path;
+    };
+
+    std::vector<ExpKey> keys(explorer_entries_.size());
+    for (size_t i = 0; i < explorer_entries_.size(); ++i) {
+        const ExplorerEntry& entry = explorer_entries_[i];
+        ExpKey& key = keys[i];
+        key.is_folder = entry.is_folder;
+        key.name = fold_lower(entry.name);
+        key.full_path = entry.full_path;
+        if (entry.is_folder)
+            continue;
+        if (entry.track_index >= tracks.size())
+            continue;
+        const Track& track = tracks[entry.track_index];
+        key.title = fold_lower(track.title);
+        key.artist = fold_lower(track.artist);
+        key.album = fold_lower(track.album);
+        std::wstring ext = track.format_ext;
+        if (ext.empty()) {
+            const size_t dot = entry.name.find_last_of(L'.');
+            if (dot != std::wstring::npos && dot + 1 < entry.name.size())
+                ext = entry.name.substr(dot + 1);
+        }
+        key.ext = fold_lower(ext);
+        key.duration = track.duration_sec;
+        key.bitrate = track.bitrate_kbps;
+        key.size = track.file_size;
+    }
+
+    const int column = explorer_sort_column_;
+    const bool desc = explorer_sort_desc_;
+    std::vector<size_t> order(explorer_entries_.size());
+    for (size_t i = 0; i < order.size(); ++i)
+        order[i] = i;
+
+    std::stable_sort(order.begin(), order.end(), [&](size_t ia, size_t ib) {
+        const ExpKey& a = keys[ia];
+        const ExpKey& b = keys[ib];
+        // Folders always stay before files, regardless of column or direction.
+        if (a.is_folder != b.is_folder)
+            return a.is_folder;
+        if (a.is_folder) {
+            int c = compare_folded(a.name, b.name);
+            if (column == 0 && desc)
+                c = -c;
+            if (c != 0)
+                return c < 0;
+            return a.full_path < b.full_path;
+        }
+        int c = 0;
+        switch (column) {
+        case 1: c = compare_folded(a.title, b.title); break;
+        case 2: c = compare_folded(a.artist, b.artist); break;
+        case 3: c = compare_folded(a.album, b.album); break;
+        case 4: c = a.duration < b.duration ? -1 : (a.duration > b.duration ? 1 : 0); break;
+        case 5: c = compare_folded(a.ext, b.ext); break;
+        case 6: c = a.bitrate < b.bitrate ? -1 : (a.bitrate > b.bitrate ? 1 : 0); break;
+        case 7: c = a.size < b.size ? -1 : (a.size > b.size ? 1 : 0); break;
+        case 0:
+        default: c = compare_folded(a.name, b.name); break;
+        }
+        if (desc)
+            c = -c;
+        if (c != 0)
+            return c < 0;
+        c = compare_folded(a.name, b.name);
+        if (c != 0)
+            return c < 0;
+        return a.full_path < b.full_path;
+    });
+
+    std::vector<ExplorerEntry> sorted;
+    sorted.reserve(explorer_entries_.size());
+    for (size_t idx : order)
+        sorted.push_back(std::move(explorer_entries_[idx]));
+    explorer_entries_ = std::move(sorted);
+}
+
+// ---------------------------------------------------------------------------
+// Saved playlists
+// ---------------------------------------------------------------------------
+
+int App::find_saved_playlist(const std::wstring& name) const
+{
+    for (size_t i = 0; i < saved_playlists_.size(); ++i) {
+        if (equals_ci(saved_playlists_[i].name, name))
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+std::wstring App::active_saved_playlist_name() const
+{
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size())) {
+        return saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+    }
+    return std::wstring();
+}
+
+void App::sort_saved_playlists()
+{
+    std::stable_sort(saved_playlists_.begin(), saved_playlists_.end(),
+                     [](const SavedPlaylist& a, const SavedPlaylist& b) {
+                         const std::wstring fa = fold_lower(a.name);
+                         const std::wstring fb = fold_lower(b.name);
+                         if (fa != fb)
+                             return fa < fb;
+                         return a.name < b.name;
+                     });
+}
+
+int App::create_saved_playlist(const std::wstring& name)
+{
+    std::vector<std::wstring> existing;
+    existing.reserve(saved_playlists_.size());
+    for (const SavedPlaylist& playlist : saved_playlists_)
+        existing.push_back(playlist.name);
+
+    SavedPlaylist playlist;
+    playlist.name = make_unique_playlist_name(existing, name);
+    const std::wstring created_name = playlist.name;
+    if (!save_playlist(playlist.name, playlist.tracks))
+        return -1;
+
+    const std::wstring active_name = active_saved_playlist_name();
+    saved_playlists_.push_back(std::move(playlist));
+    sort_saved_playlists();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        saved_playlist_index_ =
+            active_name.empty() ? -1 : find_saved_playlist(active_name);
+        if (saved_playlist_index_ >= 0)
+            view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+    }
+    main_window_.on_saved_playlists_changed();
+    return find_saved_playlist(created_name);
+}
+
+bool App::rename_saved_playlist(int index, const std::wstring& new_name)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return false;
+    std::vector<std::wstring> others;
+    others.reserve(saved_playlists_.size());
+    for (size_t i = 0; i < saved_playlists_.size(); ++i) {
+        if (static_cast<int>(i) != index)
+            others.push_back(saved_playlists_[i].name);
+    }
+    const std::wstring unique = make_unique_playlist_name(others, new_name);
+    const std::wstring old_name = saved_playlists_[static_cast<size_t>(index)].name;
+    if (unique == old_name)
+        return true;
+    if (!rename_playlist(old_name, unique, saved_playlists_[static_cast<size_t>(index)].tracks))
+        return false;
+
+    const std::wstring active_name = active_saved_playlist_name();
+    saved_playlists_[static_cast<size_t>(index)].name = unique;
+    sort_saved_playlists();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        const std::wstring wanted = equals_ci(active_name, old_name) ? unique : active_name;
+        saved_playlist_index_ = wanted.empty() ? -1 : find_saved_playlist(wanted);
+        if (saved_playlist_index_ >= 0)
+            view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+        if (equals_ci(active_name, old_name)) {
+            recompute_view();
+            main_window_.on_view_changed(true, false);
+            return true;
+        }
+    }
+    main_window_.on_saved_playlists_changed();
+    return true;
+}
+
+bool App::delete_saved_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return false;
+    const std::wstring active_name = active_saved_playlist_name();
+    const std::wstring removed_name = saved_playlists_[static_cast<size_t>(index)].name;
+    delete_playlist(removed_name);
+    saved_playlists_.erase(saved_playlists_.begin() + index);
+
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        saved_playlist_index_ = active_name.empty() ? -1 : find_saved_playlist(active_name);
+        if (saved_playlist_index_ < 0) {
+            view_mode_ = ViewMode::AllTracks;
+            view_title_ = L"All Tracks";
+            source_root_id_ = -1;
+            source_folder_prefix_.clear();
+            playlist_library_.clear();
+            recompute_view();
+            main_window_.on_view_changed(false, true);
+            return true;
+        }
+        view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+    }
+    main_window_.on_saved_playlists_changed();
+    return true;
+}
+
+int App::add_tracks_to_saved_playlist(int index, const std::vector<Track>& tracks)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()) || tracks.empty())
+        return 0;
+    SavedPlaylist& playlist = saved_playlists_[static_cast<size_t>(index)];
+    const size_t old_size = playlist.tracks.size();
+    std::vector<std::wstring> keys;
+    keys.reserve(playlist.tracks.size() + tracks.size());
+    for (const Track& track : playlist.tracks)
+        keys.push_back(playlist_path_key(track.path));
+    for (const Track& track : tracks) {
+        if (track.path.empty())
+            continue;
+        const std::wstring key = playlist_path_key(track.path);
+        if (std::find(keys.begin(), keys.end(), key) != keys.end())
+            continue;
+        keys.push_back(key);
+        playlist.tracks.push_back(track);
+    }
+    const int added = static_cast<int>(playlist.tracks.size() - old_size);
+    if (added <= 0)
+        return 0;
+    if (!save_playlist(playlist.name, playlist.tracks)) {
+        playlist.tracks.resize(old_size);
+        return 0;
+    }
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ == index) {
+        playlist_library_.set_tracks(std::vector<Track>(playlist.tracks));
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+    } else {
+        main_window_.on_saved_playlists_changed();
+    }
+    return added;
+}
+
+int App::remove_tracks_from_current_playlist(const std::vector<std::wstring>& paths)
+{
+    if (view_mode_ != ViewMode::SavedPlaylist || saved_playlist_index_ < 0 ||
+        saved_playlist_index_ >= static_cast<int>(saved_playlists_.size()) || paths.empty()) {
+        return 0;
+    }
+    std::vector<std::wstring> keys;
+    keys.reserve(paths.size());
+    for (const std::wstring& path : paths) {
+        if (!path.empty())
+            keys.push_back(playlist_path_key(path));
+    }
+    if (keys.empty())
+        return 0;
+    SavedPlaylist& playlist = saved_playlists_[static_cast<size_t>(saved_playlist_index_)];
+    const std::vector<Track> backup = playlist.tracks;
+    playlist.tracks.erase(
+        std::remove_if(playlist.tracks.begin(), playlist.tracks.end(), [&keys](const Track& track) {
+            return std::find(keys.begin(), keys.end(), playlist_path_key(track.path)) != keys.end();
+        }),
+        playlist.tracks.end());
+    const int removed = static_cast<int>(backup.size() - playlist.tracks.size());
+    if (removed <= 0)
+        return 0;
+    if (!save_playlist(playlist.name, playlist.tracks)) {
+        playlist.tracks = backup;
+        return 0;
+    }
+    playlist_library_.set_tracks(std::vector<Track>(playlist.tracks));
+    recompute_view();
+    main_window_.on_view_changed(true, false);
+    return removed;
+}
+
+void App::play_saved_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return;
+    std::vector<Track> items = saved_playlists_[static_cast<size_t>(index)].tracks;
+    if (items.empty())
+        return;
+    play_tracks(std::move(items), 0);
+}
+
+void App::open_saved_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return;
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+        explorer_entries_.clear();
+    }
+    view_mode_ = ViewMode::SavedPlaylist;
+    saved_playlist_index_ = index;
+    source_root_id_ = -1;
+    source_folder_prefix_.clear();
+    smart_library_.clear();
+    smart_name_.clear();
+    smart_artist_.clear();
+    view_title_ = saved_playlists_[static_cast<size_t>(index)].name;
+    playlist_library_.set_tracks(
+        std::vector<Track>(saved_playlists_[static_cast<size_t>(index)].tracks));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::export_saved_playlist_dialog(int index)
+{
+    if (!initialized_ || quitting_)
+        return;
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return;
+    const SavedPlaylist& playlist = saved_playlists_[static_cast<size_t>(index)];
+    HWND owner = main_window_.hwnd();
+
+    std::wstring target;
+    IFileSaveDialog* dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_IFileSaveDialog, reinterpret_cast<void**>(&dialog));
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_OVERWRITEPROMPT | FOS_FORCEFILESYSTEM |
+                               FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(L"Export playlist");
+        dialog->SetDefaultExtension(L"m3u8");
+        const COMDLG_FILTERSPEC types[] = {
+            { L"M3U8 Playlist (*.m3u8)", L"*.m3u8" },
+            { L"M3U Playlist (*.m3u)", L"*.m3u" },
+        };
+        dialog->SetFileTypes(2, types);
+        dialog->SetFileTypeIndex(1);
+        const std::wstring default_name = sanitize_playlist_filename(playlist.name) + L".m3u8";
+        dialog->SetFileName(default_name.c_str());
+        if (SUCCEEDED(dialog->Show(owner))) {
+            IShellItem* item = nullptr;
+            if (SUCCEEDED(dialog->GetResult(&item)) && item) {
+                PWSTR path = nullptr;
+                if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                    target = path;
+                    CoTaskMemFree(path);
+                }
+                item->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (target.empty())
+        return;
+    if (!export_playlist_m3u8(target, playlist.tracks)) {
+        MessageBoxW(owner, L"The playlist could not be exported to the selected location.",
+                    L"Export M3U8", MB_OK | MB_ICONWARNING);
+    }
+}
+
+void App::export_current_playlist_dialog()
+{
+    const int index = active_saved_playlist();
+    if (index >= 0)
+        export_saved_playlist_dialog(index);
+}
+
+void App::import_saved_playlist_dialog()
+{
+    if (!initialized_ || quitting_)
+        return;
+    HWND owner = main_window_.hwnd();
+    std::vector<std::wstring> picked;
+
+    IFileOpenDialog* dialog = nullptr;
+    const HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
+                                        IID_IFileOpenDialog, reinterpret_cast<void**>(&dialog));
+    if (SUCCEEDED(hr) && dialog) {
+        DWORD options = 0;
+        if (SUCCEEDED(dialog->GetOptions(&options))) {
+            dialog->SetOptions(options | FOS_FORCEFILESYSTEM | FOS_ALLOWMULTISELECT |
+                               FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST);
+        }
+        dialog->SetTitle(L"Import playlist");
+        const COMDLG_FILTERSPEC types[] = {
+            { L"M3U8 Playlists (*.m3u8;*.m3u)", L"*.m3u8;*.m3u" },
+            { L"All files (*.*)", L"*.*" },
+        };
+        dialog->SetFileTypes(2, types);
+        dialog->SetFileTypeIndex(1);
+        if (SUCCEEDED(dialog->Show(owner))) {
+            IShellItemArray* results = nullptr;
+            if (SUCCEEDED(dialog->GetResults(&results)) && results) {
+                DWORD count = 0;
+                results->GetCount(&count);
+                for (DWORD i = 0; i < count; ++i) {
+                    IShellItem* item = nullptr;
+                    if (FAILED(results->GetItemAt(i, &item)) || !item)
+                        continue;
+                    PWSTR path = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &path)) && path) {
+                        picked.emplace_back(path);
+                        CoTaskMemFree(path);
+                    }
+                    item->Release();
+                }
+                results->Release();
+            }
+        }
+        dialog->Release();
+    }
+    if (picked.empty())
+        return;
+
+    const std::wstring active_name = active_saved_playlist_name();
+    std::vector<std::wstring> imported_names;
+    for (const std::wstring& source : picked) {
+        SavedPlaylist playlist;
+        if (!import_playlist_m3u8(source, library_.tracks(), L"", playlist))
+            continue;
+        if (!save_playlist(playlist.name, playlist.tracks))
+            continue;
+        imported_names.push_back(playlist.name);
+        saved_playlists_.push_back(std::move(playlist));
+    }
+    if (imported_names.empty()) {
+        if (!active_name.empty())
+            main_window_.on_saved_playlists_changed();
+        MessageBoxW(owner, L"None of the selected playlists could be imported.", L"Import M3U8",
+                    MB_OK | MB_ICONWARNING);
+        return;
+    }
+    sort_saved_playlists();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        saved_playlist_index_ = active_name.empty() ? -1 : find_saved_playlist(active_name);
+        if (saved_playlist_index_ >= 0)
+            view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+    }
+    const int first_index = find_saved_playlist(imported_names.front());
+    if (first_index >= 0)
+        open_saved_playlist(first_index);
+    else
+        main_window_.on_saved_playlists_changed();
+}
+
+// ---------------------------------------------------------------------------
+// Playback
+// ---------------------------------------------------------------------------
+
+const Track* App::next_queue_track() const
+{
+    const int current = queue_.current_index();
+    const auto& order = queue_.order();
+    const auto& items = queue_.items();
+    if (current < 0 || order.empty() || items.empty())
+        return nullptr;
+    int pos = -1;
+    for (size_t i = 0; i < order.size(); ++i) {
+        if (order[i] == current) {
+            pos = static_cast<int>(i);
+            break;
+        }
+    }
+    if (pos < 0)
+        return nullptr;
+    if (pos + 1 < static_cast<int>(order.size())) {
+        const int next = order[static_cast<size_t>(pos) + 1];
+        return next >= 0 && next < static_cast<int>(items.size()) ? &items[static_cast<size_t>(next)]
+                                                                 : nullptr;
+    }
+    if (queue_.repeat() == RepeatMode::All) {
+        const int next = order[0];
+        return next >= 0 && next < static_cast<int>(items.size()) ? &items[static_cast<size_t>(next)]
+                                                                 : nullptr;
+    }
+    return nullptr;
+}
+
+void App::preload_next()
+{
+    const Track* next = next_queue_track();
+    player_.set_next_file(next ? next->path : std::wstring());
+}
+
+bool App::play_current()
+{
+    const Track* track = queue_.current();
+    if (!track) {
+        player_.stop();
+        status_error_.clear();
+        update_current_row();
+        return false;
+    }
+    status_error_.clear();
+    last_player_error_.clear();
+    std::wstring error;
+    if (!player_.play_file(track->path, error)) {
+        status_error_ = error.empty() ? L"Unable to play this track." : error;
+        player_.stop();
+        player_.set_next_file(std::wstring());
+        update_current_row();
+        main_window_.on_playback_changed();
+        return false;
+    }
+    player_.set_volume(static_cast<float>(settings_.volume) / 100.0f);
+    if (!restore_position_path_.empty()) {
+        if (restore_position_path_ == track->path && restore_position_sec_ > 0.0)
+            player_.seek(restore_position_sec_);
+        restore_position_path_.clear();
+        restore_position_sec_ = 0.0;
+    }
+    preload_next();
+    update_current_row();
+    was_active_ = true;
+    main_window_.on_playback_changed();
+    save_session_now();
+    return true;
+}
+
+void App::save_session_now()
+{
+    if (!initialized_ || !main_window_.hwnd())
+        return;
+    const std::vector<Track>& items = queue_.items();
+    const int current = queue_.current_index();
+    double position = 0.0;
+    if (current >= 0 && current < static_cast<int>(items.size())) {
+        const PlayerInfo info = player_.info();
+        if (info.state != PlayerState::Stopped && !info.path.empty() &&
+            info.path == items[static_cast<size_t>(current)].path) {
+            position = info.position_sec;
+        }
+    }
+    save_queue_session(items, current, position);
+}
+
+void App::after_queue_changed()
+{
+    update_current_row();
+    main_window_.on_queue_changed();
+    save_session_now();
+}
+
+void App::play_visible_row(int row)
+{
+    if (settings_.explorer_view) {
+        explorer_play_row(row);
+        return;
+    }
+    if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+        return;
+    const std::vector<Track>& tracks = active_tracks();
+    std::vector<Track> items;
+    items.reserve(visible_.size());
+    for (uint32_t idx : visible_) {
+        if (idx < tracks.size())
+            items.push_back(tracks[idx]);
+    }
+    if (items.empty())
+        return;
+    const int current = std::clamp(row, 0, static_cast<int>(items.size()) - 1);
+    play_tracks(std::move(items), current);
+}
+
+void App::play_tracks(std::vector<Track> items, int current)
+{
+    if (items.empty())
+        return;
+    current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    queue_.set_items(std::move(items), current);
+    update_current_row();
+    play_current();
+    main_window_.on_queue_changed();
+    save_session_now();
+}
+
+void App::explorer_play_row(int row)
+{
+    if (row < 0 || static_cast<size_t>(row) >= explorer_entries_.size())
+        return;
+    if (explorer_entries_[static_cast<size_t>(row)].is_folder) {
+        explorer_enter_folder(explorer_entries_[static_cast<size_t>(row)].full_path);
+        return;
+    }
+    const std::vector<Track>& tracks = library_.tracks();
+    std::vector<Track> items;
+    items.reserve(explorer_entries_.size());
+    int current = -1;
+    for (size_t i = 0; i < explorer_entries_.size(); ++i) {
+        const ExplorerEntry& entry = explorer_entries_[i];
+        if (entry.is_folder || entry.track_index >= tracks.size())
+            continue;
+        if (static_cast<int>(i) == row)
+            current = static_cast<int>(items.size());
+        items.push_back(tracks[entry.track_index]);
+    }
+    if (items.empty() || current < 0)
+        return;
+    play_tracks(std::move(items), current);
+}
+
+void App::explorer_play_all(const std::wstring& folder_path)
+{
+    if (folder_path.empty())
+        return;
+    std::vector<std::pair<std::wstring, Track>> keyed;
+    const std::vector<Track>& tracks = library_.tracks();
+    for (const Track& track : tracks) {
+        if (path_is_within_folder(track.path, folder_path))
+            keyed.emplace_back(fold_lower(track.path), track);
+    }
+    if (keyed.empty())
+        return;
+    std::stable_sort(keyed.begin(), keyed.end(),
+                     [](const std::pair<std::wstring, Track>& a,
+                        const std::pair<std::wstring, Track>& b) { return a.first < b.first; });
+    std::vector<Track> items;
+    items.reserve(keyed.size());
+    for (auto& item : keyed)
+        items.push_back(std::move(item.second));
+    play_tracks(std::move(items), 0);
+}
+
+void App::play_queue_row(int row)
+{
+    const std::vector<Track>& items_ref = queue_.items();
+    if (row < 0 || row >= static_cast<int>(items_ref.size()))
+        return;
+    if (row == queue_.current_index() && player_.info().state != PlayerState::Stopped) {
+        if (player_.info().state == PlayerState::Paused) {
+            player_.resume();
+            main_window_.on_playback_changed();
+        }
+        return;
+    }
+    // Jump within the existing playlist: keep every queue item, rebuild the
+    // playback order around the chosen row and play it.
+    std::vector<Track> items = items_ref;
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    queue_.set_items(std::move(items), row);
+    update_current_row();
+    play_current();
+    main_window_.on_queue_changed();
+    save_session_now();
+}
+
+void App::play_next_track(const Track& track)
+{
+    if (queue_.empty()) {
+        queue_.set_shuffle(settings_.shuffle);
+        queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+        queue_.set_items(std::vector<Track>{ track }, 0);
+        play_current();
+        main_window_.on_queue_changed();
+        return;
+    }
+    queue_.insert_next(track);
+    after_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::play_next_tracks(const std::vector<Track>& tracks)
+{
+    if (tracks.empty())
+        return;
+    if (queue_.empty()) {
+        queue_.set_shuffle(settings_.shuffle);
+        queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+        queue_.set_items(tracks, 0);
+        play_current();
+        main_window_.on_queue_changed();
+        return;
+    }
+    // insert_next places each track right after the current one, so insert in
+    // reverse to keep the caller's selection order.
+    if (queue_.has_current()) {
+        for (auto it = tracks.rbegin(); it != tracks.rend(); ++it)
+            queue_.insert_next(*it);
+    } else {
+        for (const Track& track : tracks)
+            queue_.append(track);
+    }
+    after_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::add_to_queue(const Track& track)
+{
+    queue_.append(track);
+    after_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::add_to_queue_tracks(const std::vector<Track>& tracks)
+{
+    if (tracks.empty())
+        return;
+    for (const Track& track : tracks)
+        queue_.append(track);
+    after_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::remove_queue_row(int row)
+{
+    if (row < 0 || row >= static_cast<int>(queue_.size()))
+        return;
+    const bool was_current = row == queue_.current_index();
+    const bool was_active = player_.info().state != PlayerState::Stopped;
+    queue_.remove_at(static_cast<size_t>(row));
+    update_current_row();
+    if (was_current && was_active) {
+        if (queue_.has_current())
+            play_current();
+        else
+            stop_playback();
+    }
+    main_window_.on_queue_changed();
+    main_window_.invalidate_transport();
+    save_session_now();
+}
+
+void App::clear_queue()
+{
+    queue_.clear();
+    restore_position_path_.clear();
+    restore_position_sec_ = 0.0;
+    status_error_.clear();
+    if (player_.info().state != PlayerState::Stopped)
+        stop_playback();
+    update_current_row();
+    main_window_.on_queue_changed();
+    save_session_now();
+}
+
+void App::toggle_play_pause()
+{
+    const PlayerInfo info = player_.info();
+    if (info.state == PlayerState::Playing) {
+        player_.pause();
+        main_window_.on_playback_changed();
+        save_session_now();
+        return;
+    }
+    if (info.state == PlayerState::Paused) {
+        player_.resume();
+        main_window_.on_playback_changed();
+        save_session_now();
+        return;
+    }
+    if (queue_.has_current()) {
+        play_current();
+        return;
+    }
+    if (!queue_.empty()) {
+        std::vector<Track> items = queue_.items();
+        queue_.set_shuffle(settings_.shuffle);
+        queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+        queue_.set_items(std::move(items), 0);
+        play_current();
+        main_window_.on_queue_changed();
+    }
+}
+
+// Advances the queue (natural track end or manual Next) and plays the new
+// current track, or stops cleanly at the end of the queue.
+void App::advance_and_play(bool natural_end)
+{
+    if (queue_.advance(natural_end)) {
+        play_current();
+        return;
+    }
+    player_.stop();
+    player_.set_next_file(std::wstring());
+    status_error_.clear();
+    was_active_ = false;
+    main_window_.on_playback_changed();
+    save_session_now();
+}
+
+void App::next_track()
+{
+    advance_and_play(false);
+}
+
+void App::prev_track()
+{
+    const PlayerInfo info = player_.info();
+    if (info.state != PlayerState::Stopped && info.position_sec > 3.0 && queue_.has_current()) {
+        player_.seek(0.0);
+        main_window_.invalidate_transport();
+        save_session_now();
+        return;
+    }
+    if (queue_.previous())
+        play_current();
+}
+
+void App::stop_playback()
+{
+    player_.stop();
+    player_.set_next_file(std::wstring());
+    status_error_.clear();
+    last_player_error_.clear();
+    was_active_ = false;
+    main_window_.on_playback_changed();
+    save_session_now();
+}
+
+void App::seek_to(double seconds)
+{
+    if (player_.info().state == PlayerState::Stopped)
+        return;
+    player_.seek(seconds > 0.0 ? seconds : 0.0);
+    main_window_.invalidate_transport();
+    save_session_now();
+}
+
+void App::set_volume(int volume, bool save)
+{
+    volume = std::clamp(volume, 0, 100);
+    settings_.volume = volume;
+    if (volume > 0)
+        volume_before_mute_ = volume;
+    player_.set_volume(static_cast<float>(volume) / 100.0f);
+    if (save)
+        save_settings_now();
+    main_window_.invalidate_transport();
+}
+
+void App::toggle_mute()
+{
+    if (settings_.volume > 0) {
+        volume_before_mute_ = settings_.volume;
+        set_volume(0, true);
+    } else {
+        set_volume(volume_before_mute_ > 0 ? volume_before_mute_ : 80, true);
+    }
+}
+
+void App::toggle_shuffle()
+{
+    settings_.shuffle = !settings_.shuffle;
+    queue_.set_shuffle(settings_.shuffle);
+    preload_next();
+    save_settings_now();
+    main_window_.invalidate_transport();
+}
+
+void App::cycle_repeat()
+{
+    settings_.repeat_mode = (settings_.repeat_mode + 1) % 3;
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    preload_next();
+    save_settings_now();
+    main_window_.invalidate_transport();
+}
+
+// ---------------------------------------------------------------------------
+// LightAPO, shell helpers, drag and drop
+// ---------------------------------------------------------------------------
+
+std::wstring App::lightapo_chip_text() const
+{
+    if (!lightapo_.installed)
+        return std::wstring();
+    std::wstring text = L"LightAPO \u00B7 ";
+    if (!lightapo_.eq_enabled) {
+        text += L"EQ Off";
+        return text;
+    }
+    text += L"EQ On";
+    if (!lightapo_.preset.empty())
+        text += L" \u00B7 " + lightapo_.preset;
+    return text;
+}
+
+void App::open_lightapo()
+{
+    if (!lightapo_.installed)
+        return;
+    lightapo_open();
+}
+
+void App::reveal_in_explorer(const std::wstring& path)
+{
+    reveal_path(path);
+}
+
+void App::copy_to_clipboard(const std::wstring& text)
+{
+    if (!main_window_.hwnd())
+        return;
+    if (!OpenClipboard(main_window_.hwnd()))
+        return;
+    EmptyClipboard();
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (mem) {
+        void* ptr = GlobalLock(mem);
+        if (ptr) {
+            std::memcpy(ptr, text.c_str(), bytes);
+            GlobalUnlock(mem);
+        }
+        if (!SetClipboardData(CF_UNICODETEXT, mem))
+            GlobalFree(mem);
+    }
+    CloseClipboard();
+}
+
+std::vector<Track> App::resolve_dropped_tracks(const std::vector<std::wstring>& folders,
+                                               const std::vector<std::wstring>& files) const
+{
+    std::vector<Track> out;
+    auto add_file = [this, &out](const std::wstring& path) {
+        if (path.empty() || !is_supported_audio_ext(extension_of(path)))
+            return;
+        Track track;
+        if (inspect_audio_file(path, find_root_for_path(path), track))
+            out.push_back(std::move(track));
+    };
+    for (const std::wstring& file : files)
+        add_file(file);
+    for (const std::wstring& folder : folders) {
+        if (folder.empty())
+            continue;
+        const std::vector<std::wstring> found = list_audio_files(folder);
+        for (const std::wstring& path : found)
+            add_file(path);
+    }
+    return out;
+}
+
+void App::append_tracks_to_queue(std::vector<Track> tracks)
+{
+    if (tracks.empty())
+        return;
+    if (queue_.empty() && player_.info().state == PlayerState::Stopped) {
+        play_tracks(std::move(tracks), 0);
+        return;
+    }
+    for (const Track& track : tracks)
+        queue_.append(track);
+    after_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::show_drop_status(const std::wstring& message)
+{
+    status_error_ = message;
+    main_window_.invalidate_transport();
+}
+
+void App::on_files_dropped(const DropTarget& target,
+                           const std::vector<std::wstring>& folders,
+                           const std::vector<std::wstring>& files)
+{
+    // Saved playlist row: append resolved tracks to that saved playlist.
+    if (target.kind == DropTargetKind::SavedPlaylist) {
+        const int index = target.saved_playlist;
+        if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+            return;
+        const std::vector<Track> tracks = resolve_dropped_tracks(folders, files);
+        if (tracks.empty()) {
+            show_drop_status(L"No supported audio files found.");
+            return;
+        }
+        const int added = add_tracks_to_saved_playlist(index, tracks);
+        if (added <= 0) {
+            show_drop_status(L"No new tracks were added to the playlist.");
+            return;
+        }
+        status_error_.clear();
+        main_window_.invalidate_transport();
+        return;
+    }
+
+    // Library pane / left sidebar (Full mode only): folders become watched
+    // roots, loose audio files become persisted imported library entries.
+    if (target.kind == DropTargetKind::Library && !settings_.minimal_mode) {
+        bool roots_changed = false;
+        for (const std::wstring& folder : folders) {
+            if (add_root_internal(folder))
+                roots_changed = true;
+        }
+        bool imported_changed = false;
+        if (!files.empty()) {
+            std::unordered_set<std::wstring> known;
+            known.reserve(settings_.imported_files.size() * 2 + 8);
+            for (const std::wstring& existing : settings_.imported_files)
+                known.insert(playlist_path_key(existing));
+            for (const std::wstring& file : files) {
+                if (file.empty() || !is_supported_audio_ext(extension_of(file)))
+                    continue;
+                const DWORD attrs = GetFileAttributesW(file.c_str());
+                if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+                    continue;
+                // Files already covered by a watched root come in via the scan.
+                if (find_root_for_path(file) >= 0)
+                    continue;
+                if (!known.insert(playlist_path_key(file)).second)
+                    continue;
+                settings_.imported_files.push_back(file);
+                imported_changed = true;
+            }
+        }
+        if (roots_changed || imported_changed) {
+            save_settings_now();
+            if (settings_.explorer_view && explorer_root_.empty())
+                recompute_explorer_entries();
+            main_window_.on_roots_changed();
+            rescan();
+        }
+        return;
+    }
+
+    // Queue target (Minimal mode, right playlist sidebar, or the rest of the
+    // window in Full mode): append dropped tracks without interrupting playback.
+    append_tracks_to_queue(resolve_dropped_tracks(folders, files));
+}
+
+// ---------------------------------------------------------------------------
+// Timer, tray, transport state
+// ---------------------------------------------------------------------------
+
+TransportState App::transport_state() const
+{
+    TransportState state;
+    const PlayerInfo info = player_.info();
+    state.player_state = info.state;
+    state.position_sec = info.position_sec;
+    const Track* current = queue_.current();
+    state.duration_sec = info.duration_sec > 0.0 ? info.duration_sec
+                                                 : (current ? current->duration_sec : 0.0);
+    state.has_track = current != nullptr;
+    state.has_queue = !queue_.empty();
+    state.shuffle = settings_.shuffle;
+    state.repeat = static_cast<RepeatMode>(settings_.repeat_mode);
+    state.queue_view = settings_.playlist_sidebar || settings_.minimal_mode;
+    state.volume = settings_.volume;
+    state.error = status_error_;
+    if (current) {
+        state.now_title = track_display_title(*current);
+        state.now_artist = track_display_artist(*current);
+        state.now_path = current->path;
+        const bool same_track = !info.path.empty() && info.path == current->path;
+        const uint32_t sample_rate = (same_track && info.sample_rate > 0) ? info.sample_rate
+                                                                         : current->sample_rate;
+        const uint32_t channels = (same_track && info.channels > 0) ? info.channels : current->channels;
+        std::wstring ext = (same_track && !info.format_ext.empty()) ? info.format_ext
+                                                                    : current->format_ext;
+        if (ext.empty()) {
+            const size_t slash = current->path.find_last_of(L"\\/");
+            const size_t dot = current->path.find_last_of(L'.');
+            if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
+                ext = current->path.substr(dot + 1);
+        }
+        ext = upper_ascii(ext);
+        const std::wstring audio = format_audio_info(sample_rate, channels, current->bits_per_sample);
+        if (!ext.empty() && !audio.empty())
+            state.info_line = ext + L" \u00B7 " + audio;
+        else if (!ext.empty())
+            state.info_line = ext;
+        else
+            state.info_line = audio;
+    }
+    return state;
+}
+
+void App::refresh_lightapo(bool force)
+{
+    const LightApoStatus status = lightapo_query();
+    const bool changed = status.installed != lightapo_.installed ||
+                         status.running != lightapo_.running ||
+                         status.eq_enabled != lightapo_.eq_enabled ||
+                         status.preset != lightapo_.preset || status.exe_path != lightapo_.exe_path;
+    if (!changed && !force)
+        return;
+    lightapo_ = status;
+    main_window_.invalidate_toolbar();
+}
+
+void App::on_timer()
+{
+    if (!initialized_ || quitting_)
+        return;
+    ++tick_counter_;
+
+    if (player_.take_track_finished())
+        advance_and_play(true);
+
+    const PlayerInfo info = player_.info();
+    if (!info.error.empty() && info.error != last_player_error_) {
+        last_player_error_ = info.error;
+        status_error_ = info.error;
+        main_window_.invalidate_transport();
+    }
+    if (info.state == PlayerState::Stopped && was_active_) {
+        was_active_ = false;
+        player_.set_next_file(std::wstring());
+        main_window_.on_playback_changed();
+    } else if (info.state != PlayerState::Stopped) {
+        was_active_ = true;
+    }
+
+    // LightAPO status: every 2 s when installed, every 5 s when absent.
+    const int interval = lightapo_.installed ? 20 : 50;
+    if (tick_counter_ % interval == 0)
+        refresh_lightapo(false);
+
+    if (main_window_.is_visible() && info.state == PlayerState::Playing)
+        main_window_.invalidate_transport();
+
+    update_taskbar_buttons(false);
+
+    // Keep the session (current track + position) fresh even if the process is
+    // terminated abruptly by a rebuild/update.
+    if (info.state == PlayerState::Playing) {
+        if (++session_save_ticks_ >= 20) {
+            session_save_ticks_ = 0;
+            save_session_now();
+        }
+    } else {
+        session_save_ticks_ = 0;
+    }
+}
+
+void App::show_tray_menu()
+{
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
+        return;
+    enum { CMD_OPEN = 1, CMD_PLAY_PAUSE, CMD_NEXT, CMD_PREVIOUS, CMD_MINIMAL, CMD_QUIT };
+    ThemedMenuSpec open_spec{ L"Open LightMusic", CMD_OPEN };
+    open_spec.is_default = true;
+    const std::vector<ThemedMenuSpec> specs = {
+        open_spec,
+        { player_.info().state == PlayerState::Playing ? L"Pause" : L"Play", CMD_PLAY_PAUSE },
+        { L"Next", CMD_NEXT },
+        { L"Previous", CMD_PREVIOUS },
+        { L"", 0, true },
+        { L"Minimal mode", CMD_MINIMAL, false, settings_.minimal_mode },
+        { L"", 0, true },
+        { L"Quit", CMD_QUIT },
+    };
+
+    POINT pt{};
+    GetCursorPos(&pt);
+    const int cmd = show_themed_menu(hwnd, theme_, main_window_.fonts(), main_window_.dpi(), pt, specs);
+
+    switch (cmd) {
+    case CMD_OPEN: show_main(); break;
+    case CMD_PLAY_PAUSE: toggle_play_pause(); break;
+    case CMD_NEXT: next_track(); break;
+    case CMD_PREVIOUS: prev_track(); break;
+    case CMD_MINIMAL: set_minimal_mode(!settings_.minimal_mode); break;
+    case CMD_QUIT: request_quit(); break;
+    default: break;
+    }
+}
+
+void App::on_tray_message(WPARAM wparam, LPARAM lparam)
+{
+    (void)wparam;
+    if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {
+        show_main();
+    } else if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+        show_tray_menu();
+    }
+}

@@ -1,0 +1,973 @@
+#include "source_sidebar.h"
+
+#include <algorithm>
+#include <cwctype>
+
+#include "format.h"
+
+namespace {
+
+bool point_in(const RECT& r, POINT pt)
+{
+    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
+}
+
+bool path_equal(const std::wstring& a, const std::wstring& b)
+{
+    if (a.size() != b.size())
+        return false;
+    for (size_t i = 0; i < a.size(); ++i) {
+        if (std::towlower(a[i]) != std::towlower(b[i]))
+            return false;
+    }
+    return true;
+}
+
+std::wstring display_name_of(const std::wstring& path)
+{
+    std::wstring p = path;
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/'))
+        p.pop_back();
+    const size_t slash = p.find_last_of(L"\\/");
+    if (slash != std::wstring::npos && slash + 1 < p.size())
+        return p.substr(slash + 1);
+    return p;
+}
+
+std::wstring join_child(const std::wstring& dir, const std::wstring& name)
+{
+    if (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
+        return dir + name;
+    return dir + L"\\" + name;
+}
+
+const wchar_t* smart_section_label(SmartGroupKind kind)
+{
+    switch (kind) {
+    case SmartGroupKind::Artist: return L"ARTISTS";
+    case SmartGroupKind::Album: return L"ALBUMS";
+    case SmartGroupKind::Genre: return L"GENRES";
+    }
+    return L"";
+}
+
+const wchar_t* smart_empty_label(SmartGroupKind kind)
+{
+    switch (kind) {
+    case SmartGroupKind::Artist: return L"No artists";
+    case SmartGroupKind::Album: return L"No albums";
+    case SmartGroupKind::Genre: return L"No genres";
+    }
+    return L"";
+}
+
+const wchar_t* smart_group_icon(SmartGroupKind kind)
+{
+    switch (kind) {
+    case SmartGroupKind::Artist: return glyph::kArtist;
+    case SmartGroupKind::Album: return glyph::kAlbum;
+    case SmartGroupKind::Genre: return glyph::kGenre;
+    }
+    return glyph::kMusicNote;
+}
+
+} // namespace
+
+int SourceSidebar::smart_slot(SmartGroupKind kind)
+{
+    switch (kind) {
+    case SmartGroupKind::Artist: return 0;
+    case SmartGroupKind::Album: return 1;
+    case SmartGroupKind::Genre: return 2;
+    }
+    return 0;
+}
+
+SmartGroupKind SourceSidebar::smart_slot_kind(int slot)
+{
+    if (slot == 1)
+        return SmartGroupKind::Album;
+    if (slot == 2)
+        return SmartGroupKind::Genre;
+    return SmartGroupKind::Artist;
+}
+
+void SourceSidebar::set_dpi(int dpi)
+{
+    dpi_ = dpi > 0 ? dpi : 96;
+    rebuild();
+}
+
+void SourceSidebar::set_bounds(const RECT& bounds)
+{
+    bounds_ = bounds;
+    rebuild();
+}
+
+void SourceSidebar::set_counts(size_t all_tracks)
+{
+    all_count_ = all_tracks;
+}
+
+void SourceSidebar::set_selection(const SidebarSelection& selection)
+{
+    selection_ = selection;
+    if (selection_.kind == SidebarSelection::Child)
+        selection_.root = std::min(selection_.root, roots_.empty() ? 0 : roots_.size() - 1);
+}
+
+void SourceSidebar::set_roots(const std::vector<std::wstring>& roots)
+{
+    // Called often (queue/playback notifications); keep the tree and its
+    // lazy-expanded children untouched when the root list is unchanged.
+    bool same = roots.size() == roots_.size();
+    if (same) {
+        for (size_t i = 0; i < roots.size(); ++i) {
+            if (!path_equal(roots_[i].path, roots[i])) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same)
+        return;
+
+    std::vector<Root> next;
+    next.reserve(roots.size());
+    for (const std::wstring& path : roots) {
+        Root fresh;
+        fresh.path = path;
+        fresh.name = display_name_of(path);
+        for (const Root& old : roots_) {
+            if (path_equal(old.path, path)) {
+                fresh.expanded = old.expanded;
+                fresh.loaded = old.loaded;
+                fresh.children = old.children;
+                break;
+            }
+        }
+        next.push_back(std::move(fresh));
+    }
+    roots_ = std::move(next);
+    rebuild();
+}
+
+void SourceSidebar::set_playlists(const std::vector<std::wstring>& names,
+                                  const std::vector<size_t>& counts)
+{
+    // Called from every sidebar sync; skip the rebuild when nothing changed.
+    if (names.size() == playlists_.size()) {
+        bool same = true;
+        for (size_t i = 0; i < names.size(); ++i) {
+            const size_t count = i < counts.size() ? counts[i] : 0;
+            if (playlists_[i].name != names[i] || playlists_[i].count != count) {
+                same = false;
+                break;
+            }
+        }
+        if (same)
+            return;
+    }
+    playlists_.clear();
+    playlists_.reserve(names.size());
+    for (size_t i = 0; i < names.size(); ++i) {
+        PlaylistItem item;
+        item.name = names[i];
+        item.count = i < counts.size() ? counts[i] : 0;
+        playlists_.push_back(std::move(item));
+    }
+    rebuild();
+}
+
+void SourceSidebar::set_smart_groups(const std::vector<SmartGroup>& artists,
+                                     const std::vector<SmartGroup>& albums,
+                                     const std::vector<SmartGroup>& genres)
+{
+    // Called from every sidebar sync; skip the rebuild when nothing changed.
+    const std::vector<SmartGroup>* lists[3] = { &artists, &albums, &genres };
+    bool same = true;
+    for (int slot = 0; slot < 3 && same; ++slot) {
+        const std::vector<SmartGroup>& src = *lists[slot];
+        if (src.size() != smart_items_[slot].size()) {
+            same = false;
+            break;
+        }
+        for (size_t i = 0; i < src.size(); ++i) {
+            const SmartItem& item = smart_items_[slot][i];
+            if (item.name != src[i].name || item.artist != src[i].artist ||
+                item.count != src[i].track_count) {
+                same = false;
+                break;
+            }
+        }
+    }
+    if (same)
+        return;
+    for (int slot = 0; slot < 3; ++slot) {
+        smart_items_[slot].clear();
+        smart_items_[slot].reserve(lists[slot]->size());
+        for (const SmartGroup& group : *lists[slot]) {
+            SmartItem item;
+            item.name = group.name;
+            item.artist = group.artist;
+            item.count = group.track_count;
+            smart_items_[slot].push_back(std::move(item));
+        }
+    }
+    rebuild();
+}
+
+bool SourceSidebar::is_smart_expanded(SmartGroupKind kind) const
+{
+    return smart_expanded_[smart_slot(kind)];
+}
+
+SourceSidebar::RowAnchor SourceSidebar::capture_anchor() const
+{
+    RowAnchor anchor;
+    if (visible_rows_.empty())
+        return anchor;
+    const Row& row = visible_rows_.front();
+    anchor.valid = true;
+    anchor.type = static_cast<int>(row.type);
+    anchor.root = row.root;
+    anchor.child = row.child;
+    anchor.playlist = row.playlist;
+    anchor.smart_kind = static_cast<int>(row.smart_kind);
+    anchor.smart_index = row.smart_index;
+    return anchor;
+}
+
+void SourceSidebar::restore_anchor(const RowAnchor& anchor)
+{
+    if (!anchor.valid)
+        return;
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+        const Row& row = rows_[static_cast<size_t>(i)];
+        if (static_cast<int>(row.type) != anchor.type)
+            continue;
+        bool match = false;
+        switch (row.type) {
+        case Row::RootRow:
+            match = row.root == anchor.root;
+            break;
+        case Row::ChildRow:
+            match = row.root == anchor.root && row.child == anchor.child;
+            break;
+        case Row::PlaylistRow:
+            match = row.playlist == anchor.playlist;
+            break;
+        case Row::SmartGroupRow:
+            match = static_cast<int>(row.smart_kind) == anchor.smart_kind &&
+                    row.smart_index == anchor.smart_index;
+            break;
+        default:
+            match = true; // singleton rows (sections, All Tracks)
+            break;
+        }
+        if (match) {
+            first_row_ = i;
+            rebuild();
+            return;
+        }
+    }
+}
+
+void SourceSidebar::toggle_smart_expanded(SmartGroupKind kind)
+{
+    const RowAnchor anchor = capture_anchor();
+    const int slot = smart_slot(kind);
+    smart_expanded_[slot] = !smart_expanded_[slot];
+    rebuild();
+    restore_anchor(anchor);
+}
+
+void SourceSidebar::set_smart_expanded(SmartGroupKind kind, bool expanded)
+{
+    const int slot = smart_slot(kind);
+    if (smart_expanded_[slot] == expanded)
+        return;
+    const RowAnchor anchor = capture_anchor();
+    smart_expanded_[slot] = expanded;
+    rebuild();
+    restore_anchor(anchor);
+}
+
+size_t SourceSidebar::smart_group_count(SmartGroupKind kind) const
+{
+    return smart_items_[smart_slot(kind)].size();
+}
+
+const std::wstring& SourceSidebar::smart_group_name(SmartGroupKind kind, size_t index) const
+{
+    static const std::wstring empty;
+    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
+    return index < items.size() ? items[index].name : empty;
+}
+
+const std::wstring& SourceSidebar::smart_group_artist(SmartGroupKind kind, size_t index) const
+{
+    static const std::wstring empty;
+    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
+    return index < items.size() ? items[index].artist : empty;
+}
+
+size_t SourceSidebar::smart_group_track_count(SmartGroupKind kind, size_t index) const
+{
+    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
+    return index < items.size() ? items[index].count : 0;
+}
+
+bool SourceSidebar::is_expanded(size_t root) const
+{
+    return root < roots_.size() && roots_[root].expanded;
+}
+
+void SourceSidebar::set_expanded(size_t root, bool expanded)
+{
+    if (root >= roots_.size())
+        return;
+    if (roots_[root].expanded == expanded)
+        return;
+    const RowAnchor anchor = capture_anchor();
+    if (expanded && !roots_[root].loaded)
+        load_children(root);
+    roots_[root].expanded = expanded;
+    rebuild();
+    restore_anchor(anchor);
+}
+
+void SourceSidebar::toggle_expanded(size_t root)
+{
+    if (root >= roots_.size())
+        return;
+    const RowAnchor anchor = capture_anchor();
+    if (roots_[root].expanded) {
+        roots_[root].expanded = false;
+    } else {
+        if (!roots_[root].loaded)
+            load_children(root);
+        roots_[root].expanded = true;
+    }
+    rebuild();
+    restore_anchor(anchor);
+}
+
+void SourceSidebar::load_children(size_t root)
+{
+    if (root >= roots_.size())
+        return;
+    Root& node = roots_[root];
+    node.loaded = true;
+    node.children.clear();
+    const std::wstring pattern = join_child(node.path, L"*");
+    WIN32_FIND_DATAW data{};
+    HANDLE handle = FindFirstFileW(pattern.c_str(), &data);
+    if (handle == INVALID_HANDLE_VALUE)
+        return;
+    do {
+        const DWORD attrs = data.dwFileAttributes;
+        if (!(attrs & FILE_ATTRIBUTE_DIRECTORY))
+            continue;
+        if (attrs & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM | FILE_ATTRIBUTE_REPARSE_POINT))
+            continue;
+        if (wcscmp(data.cFileName, L".") == 0 || wcscmp(data.cFileName, L"..") == 0)
+            continue;
+        Child child;
+        child.name = data.cFileName;
+        child.path = join_child(node.path, child.name);
+        node.children.push_back(std::move(child));
+    } while (FindNextFileW(handle, &data));
+    FindClose(handle);
+
+    std::sort(node.children.begin(), node.children.end(),
+              [](const Child& a, const Child& b) {
+                  const size_t n = std::min(a.name.size(), b.name.size());
+                  for (size_t i = 0; i < n; ++i) {
+                      const wchar_t ca = std::towlower(a.name[i]);
+                      const wchar_t cb = std::towlower(b.name[i]);
+                      if (ca != cb)
+                          return ca < cb;
+                  }
+                  return a.name.size() < b.name.size();
+              });
+}
+
+void SourceSidebar::rebuild()
+{
+    const int keep_first_row = first_row_;
+    rows_.clear();
+    visible_rows_.clear();
+    scroll_offset_ = 0;
+    first_row_ = keep_first_row;
+    max_first_row_ = 0;
+    need_scrollbar_ = false;
+    rc_thumb_ = RECT{};
+    if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
+        return;
+
+    auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+    const int row_left = bounds_.left + S(6);
+    const int row_right = bounds_.right - S(6);
+    int y = bounds_.top + S(8);
+
+    auto push_section = [&](Row::Type type, int height) {
+        Row row;
+        row.type = type;
+        row.rect = { row_left, y, row_right, y + height };
+        rows_.push_back(row);
+        y += height;
+    };
+    push_section(Row::SectionLibrary, S(28));
+
+    {
+        Row row;
+        row.type = Row::AllTracks;
+        row.rect = { row_left, y, row_right, y + S(30) };
+        rows_.push_back(row);
+        y += S(30);
+    }
+
+    for (int slot = 0; slot < 3; ++slot) {
+        const SmartGroupKind kind = smart_slot_kind(slot);
+        Row section;
+        section.type = Row::SectionSmart;
+        section.smart_kind = kind;
+        section.rect = { row_left, y, row_right, y + S(32) };
+        rows_.push_back(section);
+        y += S(32);
+        if (!smart_expanded_[slot])
+            continue;
+        if (smart_items_[slot].empty()) {
+            Row empty;
+            empty.type = Row::SmartEmpty;
+            empty.smart_kind = kind;
+            empty.rect = { row_left, y, row_right, y + S(28) };
+            rows_.push_back(empty);
+            y += S(28);
+            continue;
+        }
+        for (size_t i = 0; i < smart_items_[slot].size(); ++i) {
+            Row row;
+            row.type = Row::SmartGroupRow;
+            row.smart_kind = kind;
+            row.smart_index = i;
+            row.rect = { row_left, y, row_right, y + S(30) };
+            rows_.push_back(row);
+            y += S(30);
+        }
+    }
+
+    y += S(10);
+    push_section(Row::SectionPlaylists, S(32));
+
+    if (playlists_.empty()) {
+        Row row;
+        row.type = Row::PlaylistsEmpty;
+        row.rect = { row_left, y, row_right, y + S(28) };
+        rows_.push_back(row);
+        y += S(28);
+    } else {
+        for (size_t p = 0; p < playlists_.size(); ++p) {
+            Row row;
+            row.type = Row::PlaylistRow;
+            row.playlist = p;
+            row.rect = { row_left, y, row_right, y + S(30) };
+            rows_.push_back(row);
+            y += S(30);
+        }
+    }
+
+    y += S(10);
+    push_section(Row::SectionFolders, S(32));
+
+    for (size_t r = 0; r < roots_.size(); ++r) {
+        Row row;
+        row.type = Row::RootRow;
+        row.root = r;
+        row.rect = { row_left, y, row_right, y + S(30) };
+        rows_.push_back(row);
+        y += S(30);
+        if (!roots_[r].expanded)
+            continue;
+        for (size_t c = 0; c < roots_[r].children.size(); ++c) {
+            Row child;
+            child.type = Row::ChildRow;
+            child.root = r;
+            child.child = c;
+            child.rect = { row_left, y, row_right, y + S(28) };
+            rows_.push_back(child);
+            y += S(28);
+        }
+    }
+
+    const int total_h = (y - bounds_.top) + S(8);
+    const int view_h = bounds_.bottom - bounds_.top;
+    need_scrollbar_ = total_h > view_h;
+    if (need_scrollbar_) {
+        int suffix = S(8);
+        int best = static_cast<int>(rows_.size()) - 1;
+        for (int i = static_cast<int>(rows_.size()) - 1; i >= 0; --i) {
+            const int h = rows_[i].rect.bottom - rows_[i].rect.top;
+            if (suffix + h <= view_h) {
+                best = i;
+                suffix += h;
+            } else {
+                break;
+            }
+        }
+        max_first_row_ = std::max(0, best);
+    }
+    first_row_ = std::clamp(first_row_, 0, max_first_row_);
+
+    for (int i = 0; i < first_row_ && i < static_cast<int>(rows_.size()); ++i)
+        scroll_offset_ += rows_[i].rect.bottom - rows_[i].rect.top;
+
+    const int content_top = bounds_.top;
+    const int content_bottom = bounds_.bottom;
+    int cursor_y = content_top;
+    for (int i = first_row_; i < static_cast<int>(rows_.size()); ++i) {
+        Row row = rows_[i];
+        const int h = row.rect.bottom - row.rect.top;
+        if (cursor_y + h > content_bottom)
+            break;
+        row.rect.top = cursor_y;
+        row.rect.bottom = cursor_y + h;
+        visible_rows_.push_back(row);
+        cursor_y += h;
+    }
+
+    if (need_scrollbar_ && max_first_row_ > 0) {
+        const int thumb_h = std::max(S(24), static_cast<int>(static_cast<long long>(view_h) * view_h / total_h));
+        const int travel = view_h - thumb_h;
+        const int top = bounds_.top + static_cast<int>(static_cast<long long>(travel) * first_row_ / max_first_row_);
+        const int right = bounds_.right - S(2);
+        rc_thumb_ = { right - S(4), top, right, top + thumb_h };
+    }
+}
+
+void SourceSidebar::scroll_rows(int delta)
+{
+    if (rows_.empty())
+        return;
+    const int next = std::clamp(first_row_ + delta, 0, max_first_row_);
+    if (next == first_row_)
+        return;
+    first_row_ = next;
+    rebuild();
+}
+
+bool SourceSidebar::thumb_hit(POINT pt) const
+{
+    return need_scrollbar_ && point_in(rc_thumb_, pt);
+}
+
+bool SourceSidebar::scrollbar_track_hit(POINT pt) const
+{
+    if (!need_scrollbar_)
+        return false;
+    const RECT track{ rc_thumb_.left, bounds_.top, rc_thumb_.right, bounds_.bottom };
+    return point_in(track, pt) && !point_in(rc_thumb_, pt);
+}
+
+void SourceSidebar::scroll_from_thumb_top(int thumb_top)
+{
+    if (!need_scrollbar_ || max_first_row_ <= 0)
+        return;
+    const int thumb_h = rc_thumb_.bottom - rc_thumb_.top;
+    const int travel = (bounds_.bottom - bounds_.top) - thumb_h;
+    if (travel <= 0)
+        return;
+    const int offset = std::clamp(static_cast<int>(thumb_top - bounds_.top), 0, travel);
+    first_row_ = (offset * max_first_row_ + travel / 2) / travel;
+    rebuild();
+}
+
+int SourceSidebar::selected_row_index() const
+{
+    const std::wstring wanted_name =
+        selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_name)
+                                                         : std::wstring();
+    const std::wstring wanted_artist =
+        selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_artist)
+                                                         : std::wstring();
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+        const Row& row = rows_[i];
+        switch (selection_.kind) {
+        case SidebarSelection::None:
+            return -1;
+        case SidebarSelection::AllTracks:
+            if (row.type == Row::AllTracks)
+                return i;
+            break;
+        case SidebarSelection::Root:
+            if (row.type == Row::RootRow && row.root == selection_.root)
+                return i;
+            break;
+        case SidebarSelection::Child:
+            if (row.type == Row::ChildRow && row.root == selection_.root &&
+                row.child == selection_.child)
+                return i;
+            if (row.type == Row::RootRow && row.root == selection_.root)
+                return i; // collapsed root stands in for its children
+            break;
+        case SidebarSelection::Playlist:
+            if (row.type == Row::PlaylistRow && row.playlist == selection_.playlist)
+                return i;
+            break;
+        case SidebarSelection::SmartGroup:
+            if (row.type != Row::SmartGroupRow || row.smart_kind != selection_.smart_kind)
+                break;
+            {
+                const std::vector<SmartItem>& items = smart_items_[smart_slot(row.smart_kind)];
+                if (row.smart_index >= items.size())
+                    break;
+                const SmartItem& item = items[row.smart_index];
+                if (smart_view_fold_key(item.name) != wanted_name)
+                    break;
+                if (selection_.smart_kind == SmartGroupKind::Album &&
+                    smart_view_fold_key(item.artist) != wanted_artist)
+                    break;
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+void SourceSidebar::ensure_visible()
+{
+    const int idx = selected_row_index();
+    if (idx < 0)
+        return;
+    if (idx < first_row_) {
+        first_row_ = idx;
+        rebuild();
+        return;
+    }
+    for (int guard = 0; guard <= static_cast<int>(rows_.size()); ++guard) {
+        rebuild();
+        if (idx >= static_cast<int>(rows_.size()))
+            return;
+        const int actual_top = rows_[idx].rect.top - scroll_offset_;
+        const int actual_bottom = rows_[idx].rect.bottom - scroll_offset_;
+        if (actual_bottom <= bounds_.bottom && actual_top >= bounds_.top)
+            return;
+        if (first_row_ >= idx || first_row_ >= max_first_row_)
+            return;
+        ++first_row_;
+    }
+}
+
+SidebarHit SourceSidebar::hit_test(POINT pt) const
+{
+    SidebarHit hit;
+    if (!point_in(bounds_, pt))
+        return hit;
+    auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+    for (const Row& row : visible_rows_) {
+        switch (row.type) {
+        case Row::SectionFolders: {
+            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
+                      row.rect.top + S(28) };
+            if (point_in(add, pt)) {
+                hit.kind = SidebarHit::AddFolder;
+                hit.rect = add;
+                return hit;
+            }
+            break;
+        }
+        case Row::SectionPlaylists: {
+            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
+                      row.rect.top + S(28) };
+            if (point_in(add, pt)) {
+                hit.kind = SidebarHit::PlaylistsAdd;
+                hit.rect = add;
+                return hit;
+            }
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::PlaylistsHeader;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        }
+        case Row::PlaylistsEmpty:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::PlaylistsHeader;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::PlaylistRow:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::Playlist;
+                hit.playlist = row.playlist;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::AllTracks:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::AllTracks;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::SectionSmart:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::SmartHeader;
+                hit.smart_kind = row.smart_kind;
+                hit.chevron = pt.x < row.rect.left + S(26);
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::SmartGroupRow:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::SmartGroup;
+                hit.smart_kind = row.smart_kind;
+                hit.smart_index = row.smart_index;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::SmartEmpty:
+            break;
+        case Row::RootRow:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::Root;
+                hit.root = row.root;
+                hit.chevron = pt.x < row.rect.left + S(28);
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::ChildRow:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::Child;
+                hit.root = row.root;
+                hit.child = row.child;
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return hit;
+}
+
+void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
+                          const SidebarHit& hover) const
+{
+    if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
+        return;
+
+    auto S = [&canvas](int v) { return canvas.s(v); };
+    canvas.fill_rect(bounds_.left, bounds_.top, bounds_.right - 1, bounds_.bottom, theme.bg);
+    canvas.fill_rect(bounds_.right - 1, bounds_.top, bounds_.right, bounds_.bottom, theme.border);
+
+    const std::wstring all_text = format_number(all_count_);
+
+    for (const Row& row : visible_rows_) {
+        const RECT r = row.rect;
+        switch (row.type) {
+        case Row::SectionLibrary: {
+            RECT tr{ r.left + S(10), r.top, r.right, r.bottom };
+            canvas.text(fonts.section, L"LIBRARY", tr, DT_LEFT, theme.text2);
+            break;
+        }
+        case Row::SectionSmart: {
+            const bool hot =
+                hover.kind == SidebarHit::SmartHeader && hover.smart_kind == row.smart_kind;
+            const bool expanded = smart_expanded_[smart_slot(row.smart_kind)];
+            RECT chev{ r.left + S(2), r.top + S(4), r.left + S(26), r.bottom - S(4) };
+            if (hot)
+                canvas.round_fill(chev.left, chev.top, chev.right, chev.bottom, S(6),
+                                  style_hover_fill(theme));
+            RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
+            canvas.text(fonts.icons_small, expanded ? glyph::kChevronDown : glyph::kChevronRight,
+                        ch, DT_CENTER, hot ? theme.text : theme.text2);
+            RECT tr{ r.left + S(28), r.top, r.right - S(8), r.bottom };
+            canvas.text(fonts.section, smart_section_label(row.smart_kind), tr, DT_LEFT,
+                        hot ? theme.text : theme.text2);
+            break;
+        }
+        case Row::SmartEmpty: {
+            RECT tr{ r.left + S(30), r.top, r.right - S(10), r.bottom };
+            canvas.text(fonts.small, smart_empty_label(row.smart_kind), tr,
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+            break;
+        }
+        case Row::SmartGroupRow: {
+            const std::vector<SmartItem>& items = smart_items_[smart_slot(row.smart_kind)];
+            if (row.smart_index >= items.size())
+                break;
+            const SmartItem& item = items[row.smart_index];
+            bool selected = false;
+            if (selection_.kind == SidebarSelection::SmartGroup &&
+                selection_.smart_kind == row.smart_kind &&
+                smart_view_fold_key(selection_.smart_name) == smart_view_fold_key(item.name)) {
+                selected = selection_.smart_kind != SmartGroupKind::Album ||
+                           smart_view_fold_key(selection_.smart_artist) ==
+                               smart_view_fold_key(item.artist);
+            }
+            const bool hot = hover.kind == SidebarHit::SmartGroup &&
+                             hover.smart_kind == row.smart_kind &&
+                             hover.smart_index == row.smart_index;
+            if (selected) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_selected_side(theme));
+                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
+                                  S(1), theme.accent);
+            } else if (hot) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
+            }
+            RECT gr{ r.left + S(10), r.top, r.left + S(34), r.bottom };
+            canvas.text(fonts.icons, smart_group_icon(row.smart_kind), gr, DT_CENTER,
+                        selected ? theme.text : theme.text2);
+            RECT lr{ r.left + S(40), r.top, r.right - S(56), r.bottom };
+            canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
+            break;
+        }
+        case Row::SectionPlaylists: {
+            RECT tr{ r.left + S(10), r.top + S(4), r.right - S(32), r.top + S(28) };
+            canvas.text(fonts.section, L"PLAYLISTS", tr, DT_LEFT, theme.text2);
+            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
+            const bool hot = hover.kind == SidebarHit::PlaylistsAdd;
+            if (hot)
+                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
+                                  style_hover_fill(theme));
+            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
+                        hot ? theme.text : theme.text2);
+            break;
+        }
+        case Row::PlaylistsEmpty: {
+            RECT tr{ r.left + S(10), r.top, r.right - S(10), r.bottom };
+            canvas.text(fonts.small, L"No playlists yet", tr, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text2);
+            break;
+        }
+        case Row::PlaylistRow: {
+            if (row.playlist >= playlists_.size())
+                break;
+            const PlaylistItem& item = playlists_[row.playlist];
+            const bool selected = selection_.kind == SidebarSelection::Playlist &&
+                                  selection_.playlist == row.playlist;
+            const bool hot =
+                hover.kind == SidebarHit::Playlist && hover.playlist == row.playlist;
+            if (selected) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_selected_side(theme));
+                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
+                                  S(1), theme.accent);
+            } else if (hot) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
+            }
+            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
+                        selected ? theme.text : theme.text2);
+            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
+            break;
+        }
+        case Row::SectionFolders: {
+            RECT tr{ r.left + S(10), r.top + S(4), r.right - S(32), r.top + S(28) };
+            canvas.text(fonts.section, L"MUSIC FOLDERS", tr, DT_LEFT, theme.text2);
+            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
+            const bool hot = hover.kind == SidebarHit::AddFolder;
+            if (hot)
+                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
+                                  style_hover_fill(theme));
+            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
+                        hot ? theme.text : theme.text2);
+            break;
+        }
+        case Row::AllTracks: {
+            const bool selected = selection_.kind == SidebarSelection::AllTracks;
+            const bool hot = hover.kind == SidebarHit::AllTracks;
+            if (selected) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_selected_side(theme));
+                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
+                                  S(1), theme.accent);
+            } else if (hot) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
+            }
+            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
+                        selected ? theme.text : theme.text2);
+            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            canvas.text(selected ? fonts.body_strong : fonts.body, L"All Tracks", lr,
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            canvas.text(fonts.small, all_text, cr, DT_RIGHT, theme.text2);
+            break;
+        }
+        case Row::RootRow:
+        case Row::ChildRow: {
+            const bool is_root = row.type == Row::RootRow;
+            const bool root_expanded = is_root && row.root < roots_.size() && roots_[row.root].expanded;
+            const bool selected =
+                is_root ? ((selection_.kind == SidebarSelection::Root && selection_.root == row.root) ||
+                           (selection_.kind == SidebarSelection::Child && selection_.root == row.root &&
+                            !root_expanded))
+                        : (selection_.kind == SidebarSelection::Child &&
+                           selection_.root == row.root && selection_.child == row.child);
+            const bool hot =
+                is_root ? (hover.kind == SidebarHit::Root && hover.root == row.root)
+                        : (hover.kind == SidebarHit::Child && hover.root == row.root &&
+                           hover.child == row.child);
+            if (selected) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_selected_side(theme));
+                canvas.round_fill(r.left + S(3), r.top + S(6), r.left + S(6), r.bottom - S(6),
+                                  S(1), theme.accent);
+            } else if (hot) {
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
+            }
+
+            if (is_root) {
+                const bool expanded = row.root < roots_.size() && roots_[row.root].expanded;
+                RECT chev{ r.left + S(4), r.top, r.left + S(24), r.bottom };
+                canvas.text(fonts.icons_small, expanded ? glyph::kChevronDown : glyph::kChevronRight,
+                            chev, DT_CENTER, theme.text2);
+                RECT fg{ r.left + S(26), r.top, r.left + S(48), r.bottom };
+                canvas.text(fonts.icons, expanded ? glyph::kFolderOpen : glyph::kFolder, fg,
+                            DT_CENTER, selected ? theme.text : theme.text2);
+                RECT lr{ r.left + S(54), r.top, r.right - S(10), r.bottom };
+                canvas.text(selected ? fonts.body_strong : fonts.body, roots_[row.root].name, lr,
+                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            } else {
+                RECT fg{ r.left + S(36), r.top, r.left + S(58), r.bottom };
+                canvas.text(fonts.icons, glyph::kFolder, fg, DT_CENTER,
+                            selected ? theme.text : theme.text2);
+                const std::wstring& name = roots_[row.root].children[row.child].name;
+                RECT lr{ r.left + S(64), r.top, r.right - S(10), r.bottom };
+                canvas.text(selected ? fonts.body_strong : fonts.body, name, lr,
+                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            }
+            break;
+        }
+        default:
+            break;
+        }
+    }
+
+    if (need_scrollbar_ && rc_thumb_.bottom > rc_thumb_.top) {
+        canvas.round_fill(rc_thumb_.left, rc_thumb_.top, rc_thumb_.right, rc_thumb_.bottom, S(2),
+                          theme.track);
+    }
+}

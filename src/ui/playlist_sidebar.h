@@ -1,0 +1,101 @@
+#pragma once
+
+#include <cstddef>
+
+#include "gfx.h"
+#include "theme.h"
+#include "track.h"
+#include "ui_style.h"
+
+// Queue data provider implemented by the application controller. The sidebar
+// reads tracks by reference so painting never copies queue entries.
+class QueueRowModel {
+public:
+    virtual ~QueueRowModel() = default;
+    virtual size_t queue_size() const = 0;
+    virtual const Track* queue_track(size_t index) const = 0;
+    virtual int queue_current_index() const = 0;
+};
+
+struct PlaylistHit {
+    enum Kind { None, Clear, Row, Scrollbar, ScrollTrack };
+    Kind kind = None;
+    int row = -1;
+};
+
+// Right playlist sidebar: header ("PLAYLIST", track count, Clear button) plus
+// a dense virtual list of play queue entries (position, title, artist, time).
+// In full-width mode (Minimal player mode) it becomes the primary table with
+// columns #, Title, Artist, Album, Duration and Format.
+class PlaylistSidebar {
+public:
+    static constexpr int kRowLogical = 26;
+    static constexpr int kFullRowLogical = 28;
+    static constexpr int kHeaderLogical = 40;
+    static constexpr int kColumnsLogical = 28;
+    static constexpr int kGutterLogical = 12;
+    static constexpr int kMinThumbLogical = 28;
+
+    enum FullColumn {
+        FCOL_NUMBER = 0,
+        FCOL_TITLE,
+        FCOL_ARTIST,
+        FCOL_ALBUM,
+        FCOL_DURATION,
+        FCOL_FORMAT,
+        FCOL_COUNT
+    };
+
+    void set_dpi(int dpi);
+    void set_bounds(const RECT& bounds);
+    void set_full_mode(bool on);
+    bool full_mode() const { return full_mode_; }
+
+    RECT bounds() const { return bounds_; }
+    RECT header_rect() const;
+    RECT columns_rect() const { return columns_rect_; }
+    RECT rows_rect() const;
+    RECT full_column_rect(int column) const;
+    RECT clear_rect() const { return clear_rect_; }
+    int visible_rows() const;
+
+    // View state.
+    int selected() const { return selected_; }
+    void set_selected(int row, size_t count, bool ensure_visible = true);
+    int hover() const { return hover_; }
+    void set_hover(int row);
+    void set_scroll_row(int row, size_t count);
+    int scroll_row() const { return first_row_; }
+    void scroll_rows(int delta, size_t count);
+    void scroll_to_show(int row, size_t count);
+    void clamp(size_t count, bool reset_scroll);
+    void reset();
+
+    PlaylistHit hit_test(POINT pt, size_t count) const;
+    bool need_scrollbar(size_t count) const;
+    RECT scrollbar_thumb_rect(size_t count) const;
+    int scroll_from_thumb_top(int thumb_top, size_t count) const;
+    void set_scrollbar_active(bool hot, bool dragging);
+
+    void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
+               const QueueRowModel& model, bool clear_hover, bool clear_pressed) const;
+
+private:
+    void relayout();
+
+    int dpi_ = 96;
+    RECT bounds_{};
+    RECT clear_rect_{};
+    RECT columns_rect_{};
+    RECT full_cols_[FCOL_COUNT]{};
+    bool full_mode_ = false;
+    int row_h_ = 26;
+    int header_h_ = 40;
+    int columns_h_ = 0;
+    int gutter_ = 12;
+    int selected_ = -1;
+    int hover_ = -1;
+    int first_row_ = 0;
+    bool scrollbar_hot_ = false;
+    bool scrollbar_drag_ = false;
+};

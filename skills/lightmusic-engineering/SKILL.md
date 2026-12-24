@@ -1,0 +1,145 @@
+---
+name: lightmusic-engineering
+description: Hard implementation invariants for LightMusic's Win32 UI, layout, painting, input, selection, playback and build. Load and follow before any edit in this repo.
+---
+
+# LightMusic Engineering - Hard Rules
+
+These are non-negotiable. If a change breaks one of them, fix the design before
+delivering. "It settles after a moment" or "it only happens on resize" is a bug,
+not acceptable behavior.
+
+## Start Here
+
+1. Read `AGENTS.md`, `plan.md`, and (for any UI change) `skills/lightmusic-ui/SKILL.md`.
+2. Identify every module the change touches; keep edits inside the relevant module.
+3. Check the invariants below before writing code, not after.
+4. After editing: build, run tests, run the app, verify visually (see UI skill),
+   leave the latest build running.
+
+## Layout and Resize Invariants (hard)
+
+1. **One source of truth for geometry.** Every rect used by paint, hit-test,
+   hover, drag, menu anchor and cursor must come from the same `layout()` /
+   `relayout()` pass. Never compute a rect inline during paint or input.
+2. **No stale layout on paint.** `MainWindow::paint` must verify `width/height`
+   against `client_w_/client_h_` and relayout before drawing if they differ.
+3. **Synchronous repaint on size changes.** `WM_SIZE` and `WM_DPICHANGED`
+   must relayout, invalidate the whole client and paint synchronously
+   (`UpdateWindow` when visible). The window class keeps
+   `CS_HREDRAW | CS_VREDRAW`. Keep DWM's native window transitions enabled;
+   do not disable OS animations to work around transient compositing artifacts
+   (Windows 11's own maximize/restore cross-fade does that for all apps).
+4. **Full-client invalidation after layout changes.** Any change that moves or
+   resizes regions (sidebar/playlist toggles, splitters, DPI, mode switches,
+   column visibility, window resize) invalidates the whole client, never only
+   the old rect.
+5. **Responsive minimums.** `kMainMinLogical` (600) guarantees the table stays
+   readable; sidebars yield (playlist first, then sidebar) before the main pane
+   shrinks below its minimum. Window minimum is 960x520 logical. Never squeeze
+   column headers into `...`/1-2 characters; verify at 960 px width with both
+   sidebars visible.
+6. **Spacing and hierarchy.** 4/8/12/16 logical px scale, >= 8 px gutters, text
+   hierarchy (title/section/body/hint/status) must stay distinct, theme via
+   `Theme` only (no hardcoded button/state colors).
+
+## Selection and Marquee Invariants (hard)
+
+1. **One tint pass per row.** A row paints exactly one background state:
+   selected (focused vs non-focused shade) OR current OR hover OR alternate.
+   Never layer two selection fills on the same row.
+2. **Marquee is border-only over live selection.** While dragging, rows
+   intersecting the marquee show their normal single selection tint; the
+   rubber-band rectangle draws an accent border only. Never add a translucent
+   fill over rows that already draw selection (causes double coloring).
+3. **Marquee lifetime.** Clear `marquee_active_`, the stored marquee rect and
+   list press state on mouse up, `WM_CAPTURECHANGED`, focus loss/leave, view
+   change, layout change and destroy. Marquee must never survive into idle paint.
+4. **Hit-test and selection agree.** Ctrl+click toggles, Shift+click ranges,
+   marquee replaces (or adds with Ctrl), double-click plays; marquee must start
+   even when the press begins on a row, and must not trigger on header,
+   scrollbar, splitters, sidebar or transport.
+5. **Multi-select actions.** Context menus and commands act on the selection;
+   right-click outside the selection selects only that row first. Preserve
+   selection by path across sort/rescan where possible.
+
+## Interaction State Invariants (hard)
+
+1. Reset hover, pressed, drag and capture state on `WM_CAPTURECHANGED`,
+   `WM_MOUSELEAVE`, `WM_KILLFOCUS`, `WM_NCDESTROY` and app deactivation.
+2. Hover/pressed visuals must only reflect the current pointer hit-test; no
+   stuck glow or pressed button after leaving/re-entering or resize.
+3. Volume snaps to 5-point steps (wheel and drag), persists `settings.volume`
+   on wheel/release, and shows the indicator while dragging and ~1.2s after a
+   change; the indicator hides via the timer without continuous full repaints.
+4. Wheel over sliders adjusts the hovered control (volume/seek) and lists scroll
+   with the standard direction; dragging up/right increases values.
+
+## Data, Settings and Persistence (hard)
+
+- `AppSettings` in `src/core/settings.*` is the only persisted state:
+  `playlist_sidebar`, `explorer_view` (default OFF), `visible_columns`
+  (never zero), `library_roots`, sort, volume, shuffle/repeat, window rect.
+- `%APPDATA%\LightMusic\config.ini` and `library.cache` writes are atomic
+  (temp + replace in `src/platform/storage.*`). Never hardcode paths.
+- Explorer mode is optional: standard Library view must stay fully functional
+  with `explorer_view=0`; never make path-based browsing mandatory.
+- Column visibility: toggling from the header menu persists immediately and
+  keeps at least one column visible; layout, paint, hit-test, marquee and
+  column menu must all agree on the visible column set.
+- Playlist is the right sidebar; `Queue` is not a left source or a main view.
+- LightAPO integration is read-only (never write LightAPO files); opening
+  LightAPO sends `WM_APP + 12` (`WM_SHOW_EXISTING`) so its own thread shows and
+  repaints it (no black frame). Keep it optional and silent when absent.
+
+## App Icon Invariants (taskbar/tray)
+
+1. **Win11 taskbar reads the button icon once, at button creation**, from the
+   window/class icon, and caches it per AppUserModelID/exe path in Explorer.
+   `WM_SETICON` changes afterwards do NOT update an existing taskbar button
+   (verified experimentally). Never debug this by probing `WM_GETICON` alone:
+   a correct `WM_GETICON`/`WM_SETICON` icon alongside a stale taskbar button
+   is the expected cache behavior, not a painting bug.
+2. **Set the identity explicitly.** Call
+   `SetCurrentProcessExplicitAppUserModelID(L"LightSuite.LightMusic")` at
+   startup so the taskbar takes the icon from the window instead of the exe
+   file icon.
+3. **Register the class with the themed icons.** In `MainWindow::create`,
+   generate the themed small/big icons before `RegisterClassExW` and use them
+   as `wc.hIcon`/`wc.hIconSm`; Explorer snapshots the class icon when it
+   creates the button. Keep owning those handles in
+   `themed_icon_small_`/`themed_icon_big_` until after window destruction.
+4. **On theme/accent or DPI change, update every surface together**:
+   `WM_SETICON` (small+big), `SetClassLongPtrW(GCLP_HICON/GCLP_HICONSM)`,
+   the toolbar icon, and the tray via `App::update_tray_icon()`.
+   `Shell_NotifyIcon(NIM_MODIFY)` updates the tray live; the taskbar button
+   only picks the new icon on a fresh launch (cache), which is acceptable.
+5. **Stale-color diagnosis:** if a fresh launch shows an old icon color in
+   the taskbar while titlebar/toolbar/tray are correct, suspect the Explorer
+   per-path icon cache first. Decisive test: launch a copy of the exe under a
+   different path/name - if the button is correct there, it is cache, not
+   code. Full cure for the user: rebuild the icon cache and restart Explorer
+   with the app closed, then relaunch.
+6. The exe file icon in Explorer stays the fixed shipped artwork (resource
+   101); only the runtime surfaces (toolbar, taskbar, tray, titlebar) are
+   recoloured from the artwork by `app_icon.*`.
+
+## Audio and Decoder Invariants
+
+- 10 required formats: MP3, WAV, FLAC, AAC, M4A, ALAC, WMA, MP2, OGG (stb_vorbis),
+  AIFF (own reader). Keep `open_audio_decoder` fallback order and Unicode paths.
+- Playback runs off the UI thread; UI never blocks on decode/scan/I/O.
+- Tests: `scripts\build.bat` must end with `TEST_OK <n> checks` and `BUILD_OK`.
+  Add or update tests for any core logic change (explorer, settings, library,
+  queue, formatting, cache, tags).
+
+## Definition of Done (all required)
+
+- [ ] `scripts\build.bat` passes (`TEST_OK`, `BUILD_OK`) with zero warnings in
+      touched files.
+- [ ] App rebuilt, relaunched, left running on the latest build.
+- [ ] `skills/lightmusic-ui/SKILL.md` verification checklist completed for any
+      UI change.
+- [ ] No double-tinted selection, no stale hit rect, no leftover temp/test
+      data or helper processes; DWM window animations remain enabled.
+- [ ] Docs (`AGENTS.md`, `plan.md`, skills) updated when behavior changes.

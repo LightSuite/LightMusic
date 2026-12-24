@@ -1,0 +1,271 @@
+#pragma once
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#define WIN32_LEAN_AND_MEAN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <shellapi.h>
+
+#include "gfx.h"
+#include "playlist_sidebar.h"
+#include "source_sidebar.h"
+#include "text.h"
+#include "theme.h"
+#include "track_list.h"
+#include "transport.h"
+#include "ui_style.h"
+
+class App;
+
+// Songbird / classic iTunes style window shell: custom-drawn toolbar, source
+// sidebar, library track table, right playlist sidebar, pane header and bottom
+// transport bar. Owns the input interaction state; App owns the data and
+// performs commands.
+class MainWindow {
+public:
+    static constexpr const wchar_t* kClassName = L"LightMusic.MainWindow";
+    static constexpr int kLogicalDefaultWidth = 1120;
+    static constexpr int kLogicalDefaultHeight = 720;
+    static constexpr int kLogicalMinWidth = 960;
+    static constexpr int kLogicalMinHeight = 520;
+    // Minimal ("Playlist only") mode window minimum.
+    static constexpr int kLogicalMinimalMinWidth = 440;
+    static constexpr int kLogicalMinimalMinHeight = 340;
+
+    static constexpr int kSidebarDefaultLogical = 230;
+    static constexpr int kSidebarMinLogical = 160;
+    static constexpr int kSidebarMaxLogical = 400;
+    static constexpr int kPlaylistDefaultLogical = 280;
+    static constexpr int kPlaylistMinLogical = 200;
+    static constexpr int kPlaylistMaxLogical = 420;
+    // Keep the library/explorer table readable: sidebars yield before the
+    // main pane drops below this width (160 + 200 + 600 = 960 min window).
+    static constexpr int kMainMinLogical = 600;
+
+    void create(App* app, HINSTANCE instance);
+    void destroy();
+    HWND hwnd() const { return hwnd_; }
+    bool is_visible() const;
+    void show();
+    void hide();
+    RECT window_rect() const;
+
+    // Notifications from App.
+    void on_view_changed(bool keep_selection_by_path, bool reset_scroll);
+    void on_queue_changed();
+    void on_playback_changed();
+    void on_roots_changed();
+    void on_saved_playlists_changed();
+    void on_columns_changed();
+    void on_playlist_sidebar_changed();
+    void on_minimal_mode_changed();
+    void invalidate_all();
+    void invalidate_transport();
+    void invalidate_toolbar();
+    void invalidate_header();
+    void apply_themed_icons(const Theme& theme);
+    // Theme-recoloured icon for the tray (biggest themed size; the shell
+    // scales it down). Null until apply_themed_icons has run.
+    HICON tray_icon() const { return themed_icon_big_ ? themed_icon_big_ : themed_icon_small_; }
+    const UiFonts& fonts() const { return fonts_; }
+    int dpi() const { return dpi_; }
+
+private:
+    enum ControlId {
+        ID_NONE = 0,
+        ID_ADD_FOLDER,
+        ID_RESCAN,
+        ID_SEARCH_CLEAR,
+        ID_CHIP,
+        ID_CLEAR_PLAYLIST,
+        ID_EMPTY_ACTION,
+        ID_SPLITTER,
+        ID_SPLITTER_RIGHT,
+        ID_TOGGLE_LIBRARY,
+        ID_TOGGLE_EXPLORER,
+        ID_TOGGLE_FULL,
+        ID_TOGGLE_MINIMAL,
+        ID_UP
+    };
+
+    struct CrumbRect {
+        size_t index = 0;
+        std::wstring text;
+        RECT rect{};
+        bool current = false;
+    };
+
+    enum DragMode {
+        DRAG_NONE,
+        DRAG_SPLITTER,
+        DRAG_SPLITTER_RIGHT,
+        DRAG_SEEK,
+        DRAG_VOLUME,
+        DRAG_LIST_THUMB,
+        DRAG_PLAYLIST_THUMB,
+        DRAG_SIDEBAR_THUMB
+    };
+
+    static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+    LRESULT handle(UINT msg, WPARAM wparam, LPARAM lparam);
+
+    int s(int logical) const { return MulDiv(logical, dpi_, 96); }
+    void recreate_fonts();
+    void destroy_fonts();
+    void layout();
+    void paint(HDC target, int width, int height);
+    void paint_toolbar(Canvas& canvas, const Theme& theme);
+    void paint_pane_header(Canvas& canvas, const Theme& theme);
+    void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
+    void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
+    void ensure_mode_min_size();
+    void layout_pane_header();
+    void paint_empty_action(Canvas& canvas, const Theme& theme) const;
+    TrackListEmptyState compute_empty_state() const;
+    std::wstring explorer_count_text() const;
+    bool show_empty_action() const;
+    bool playlist_visible() const;
+    void sync_sidebar();
+    SidebarSelection current_sidebar_selection() const;
+    int crumb_at_point(POINT pt) const;
+
+    int control_at(POINT pt) const;
+    void invalidate_for_control(int id);
+    void invalidate_list();
+    void invalidate_playlist();
+    void activate_control(int id);
+    void activate_transport(TransportControl control, POINT pt);
+    void on_mouse_down(POINT pt);
+    void on_mouse_dblclk(POINT pt);
+    void on_mouse_move(POINT pt);
+    void on_mouse_up(POINT pt);
+    void on_mouse_leave();
+    void on_rbutton_up(POINT pt);
+    void on_wheel(POINT screen_pt, int delta);
+    void on_key_down(WPARAM vk);
+    void on_char(WPARAM ch);
+    void on_filter_edited();
+    void on_drop(HDROP drop);
+    void on_dpi_changed(int dpi, const RECT* suggested);
+    void update_hover(POINT pt);
+    void ensure_mouse_tracking();
+    const wchar_t* cursor_for_point(POINT pt) const;
+
+    // Track list selection and marquee.
+    void select_row(int row, bool ensure_visible);
+    void move_selection(int delta, bool extend);
+    void select_to(int row, bool extend);
+    void play_selected();
+    void seek_by(double delta_seconds);
+    void capture_selection_paths();
+    std::vector<Track> selected_visible_tracks() const;
+    void begin_list_press(POINT pt, int row);
+    void update_marquee(POINT pt);
+    void finish_list_press();
+    void cancel_list_press();
+    RECT marquee_rect_for(POINT pt, const RECT& rows) const;
+
+    // Playlist sidebar.
+    void playlist_move_selection(int delta);
+    void playlist_remove_selected();
+
+    // Context menus.
+    void show_track_menu(POINT screen_pt, int row);
+    void show_explorer_folder_menu(POINT screen_pt, int row);
+    void show_playlist_menu(POINT screen_pt, int row);
+    void show_column_menu(POINT screen_pt);
+    void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
+    void show_smart_group_menu(POINT screen_pt, const SidebarHit& hit);
+    void show_playlists_header_menu(POINT screen_pt);
+    void show_saved_playlist_row_menu(POINT screen_pt, int index);
+    void prompt_new_saved_playlist();
+
+    App* app_ = nullptr;
+    HINSTANCE instance_ = nullptr;
+    HWND hwnd_ = nullptr;
+    int dpi_ = 96;
+    int client_w_ = 0;
+    int client_h_ = 0;
+    int sidebar_w_logical_ = kSidebarDefaultLogical;
+    int playlist_w_logical_ = kPlaylistDefaultLogical;
+    UiFonts fonts_;
+    HICON app_icon_ = nullptr;
+    HICON themed_icon_small_ = nullptr;
+    HICON themed_icon_big_ = nullptr;
+
+    TrackList track_list_;
+    SourceSidebar sidebar_;
+    PlaylistSidebar playlist_;
+    Transport transport_;
+
+    RECT rc_toolbar_{};
+    RECT rc_icon_{};
+    RECT rc_wordmark_{};
+    RECT rc_btn_add_{};
+    RECT rc_btn_rescan_{};
+    RECT rc_search_{};
+    RECT rc_search_clear_{};
+    RECT rc_chip_{};
+    RECT rc_sidebar_{};
+    RECT rc_splitter_{};
+    RECT rc_pane_{};
+    RECT rc_pane_header_{};
+    RECT rc_playlist_{};
+    RECT rc_playlist_splitter_{};
+    RECT rc_transport_{};
+    RECT rc_empty_action_{};
+    RECT rc_toggle_{};
+    RECT rc_toggle_library_{};
+    RECT rc_toggle_explorer_{};
+    RECT rc_mode_toggle_{};
+    RECT rc_toggle_full_{};
+    RECT rc_toggle_minimal_{};
+    RECT rc_up_{};
+    RECT rc_header_crumbs_{};
+    RECT rc_header_count_{};
+    RECT rc_header_scan_{};
+    RECT rc_crumb_ellipsis_{};
+    std::vector<CrumbRect> crumbs_;
+
+    int hover_id_ = ID_NONE;
+    int pressed_id_ = ID_NONE;
+    int hover_crumb_ = -1;
+    TransportControl hover_transport_ = TransportControl::None;
+    TransportControl pressed_transport_ = TransportControl::None;
+    SidebarHit hover_sidebar_;
+    int hover_row_ = -1;
+    int hover_header_col_ = -1;
+    int hover_playlist_row_ = -1;
+    bool scrollbar_hot_ = false;
+    bool playlist_scrollbar_hot_ = false;
+    bool search_focused_ = false;
+    bool playlist_active_ = false;
+    bool mouse_tracking_ = false;
+    DragMode drag_ = DRAG_NONE;
+    int drag_start_x_ = 0;
+    int sidebar_start_logical_ = kSidebarDefaultLogical;
+    int playlist_start_logical_ = kPlaylistDefaultLogical;
+    int drag_grab_offset_ = 0;
+
+    // Left-button press/marquee state over the track list rows.
+    bool list_pressed_ = false;
+    bool marquee_active_ = false;
+    int list_press_row_ = -1;
+    POINT list_press_pt_{};
+    bool press_ctrl_ = false;
+    bool press_shift_ = false;
+    std::vector<int> pre_drag_rows_;
+
+    // Selection preserved by path across view refresh/sort/rescan.
+    std::vector<std::wstring> selected_paths_;
+    std::wstring focus_path_;
+
+    // Volume percentage indicator timeout (GetTickCount64 deadline).
+    uint64_t volume_indicator_until_ms_ = 0;
+    int scan_tick_ = 0; // advances the indeterminate scanning bar (100 ms timer)
+};

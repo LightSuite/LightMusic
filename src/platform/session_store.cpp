@@ -1,0 +1,137 @@
+#include "session_store.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
+#include "core/cache.h"
+#include "platform/platform_internal.h"
+#include "platform/util.h"
+
+namespace {
+
+constexpr const char* kSessionMagic = "LMSESSION 1";
+
+std::wstring session_path()
+{
+    const std::wstring dir = app_data_dir();
+    if (dir.empty())
+        return std::wstring();
+    return join_path(dir, L"session.dat");
+}
+
+bool parse_int_line(const std::string& value, int& out)
+{
+    if (value.empty())
+        return false;
+    char* end = nullptr;
+    const long parsed = std::strtol(value.c_str(), &end, 10);
+    if (end == value.c_str() || *end != '\0')
+        return false;
+    out = static_cast<int>(parsed);
+    return true;
+}
+
+bool parse_double_line(const std::string& value, double& out)
+{
+    if (value.empty())
+        return false;
+    char* end = nullptr;
+    const double parsed = std::strtod(value.c_str(), &end);
+    if (end == value.c_str() || *end != '\0')
+        return false;
+    if (parsed != parsed) // NaN
+        return false;
+    out = parsed;
+    return true;
+}
+
+} // namespace
+
+bool load_queue_session(QueueSession& out)
+{
+    out = QueueSession{};
+    const std::wstring path = session_path();
+    if (path.empty())
+        return false;
+    std::string data;
+    if (!lm_read_file_bytes(path, data) || data.empty())
+        return false;
+
+    size_t pos = 0;
+    auto next_line = [&](std::string& line) -> bool {
+        if (pos >= data.size())
+            return false;
+        const size_t eol = data.find('\n', pos);
+        if (eol == std::string::npos) {
+            line = data.substr(pos);
+            pos = data.size();
+        } else {
+            line = data.substr(pos, eol - pos);
+            pos = eol + 1;
+        }
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        return true;
+    };
+
+    std::string line;
+    if (!next_line(line) || line != kSessionMagic)
+        return false;
+
+    int current = -1;
+    double position = 0.0;
+    while (next_line(line)) {
+        if (line == "QUEUE")
+            break;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos)
+            continue;
+        const std::string key = line.substr(0, eq);
+        const std::string value = line.substr(eq + 1);
+        if (key == "current")
+            parse_int_line(value, current);
+        else if (key == "position")
+            parse_double_line(value, position);
+    }
+
+    if (line != "QUEUE" || pos >= data.size())
+        return false;
+    std::vector<Track> tracks;
+    if (!deserialize_library_cache(data.substr(pos), tracks))
+        return false;
+    if (tracks.empty())
+        return false;
+
+    if (current < 0 || current >= static_cast<int>(tracks.size()))
+        current = tracks.empty() ? -1 : 0;
+    out.tracks = std::move(tracks);
+    out.current_index = current;
+    out.position_sec = position > 0.0 ? position : 0.0;
+    out.valid = true;
+    return true;
+}
+
+bool save_queue_session(const std::vector<Track>& tracks, int current_index, double position_sec)
+{
+    const std::wstring path = session_path();
+    if (path.empty())
+        return false;
+    if (current_index < 0 || current_index >= static_cast<int>(tracks.size()))
+        current_index = tracks.empty() ? -1 : 0;
+    if (position_sec < 0.0 || position_sec != position_sec)
+        position_sec = 0.0;
+
+    std::string data;
+    data += kSessionMagic;
+    data += "\ncurrent=";
+    data += std::to_string(current_index);
+    data += "\nposition=";
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.3f", position_sec);
+    data += buf;
+    data += "\nQUEUE\n";
+    data += serialize_library_cache(tracks);
+    return lm_write_file_atomic(path, data);
+}

@@ -1,0 +1,93 @@
+#pragma once
+
+#include <string>
+
+#include "cover_art.h"
+#include "gfx.h"
+#include "player.h"
+#include "playlist.h"
+#include "theme.h"
+#include "ui_style.h"
+
+struct TransportState {
+    PlayerState player_state = PlayerState::Stopped;
+    double position_sec = 0.0;
+    double duration_sec = 0.0;
+    bool has_track = false;
+    bool has_queue = false;
+    bool shuffle = false;
+    RepeatMode repeat = RepeatMode::Off;
+    bool queue_view = false;
+    int volume = 80;
+    std::wstring now_title;
+    std::wstring now_artist;
+    // Current queue track path (embedded cover art source). Empty when stopped
+    // or no track is selected; App::transport_state fills it from queue_.current().
+    std::wstring now_path;
+    std::wstring info_line;
+    std::wstring error;
+};
+
+enum class TransportControl {
+    None,
+    Prev,
+    PlayPause,
+    Next,
+    Stop,
+    Shuffle,
+    Repeat,
+    Queue,
+    SeekTrack,
+    VolumeIcon,
+    VolumeTrack
+};
+
+// Bottom transport bar: transport buttons, now-playing + output info, seek
+// slider, shuffle/repeat/queue toggles and volume slider. Geometry is logical
+// (96 DPI) scaled by the current DPI.
+class Transport {
+public:
+    void set_dpi(int dpi);
+    void set_bounds(const RECT& bounds); // full bar rect including the 1px top border
+    RECT bounds() const { return bounds_; }
+
+    TransportControl hit_test(POINT pt, const TransportState& state) const;
+    double seek_fraction_at(int x) const;
+    // Returns a 0..100 volume snapped to 5-point steps.
+    int volume_at_x(int x) const;
+    // Snaps a 0..100 volume value to 5-point steps.
+    static int snap_volume(int volume);
+    bool in_seek_hit(POINT pt) const;
+    bool in_volume_hit(POINT pt) const;
+
+    void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TransportState& state,
+               TransportControl hover, TransportControl pressed, bool dragging_seek,
+               bool dragging_volume, bool show_volume_indicator) const;
+
+private:
+    void relayout();
+
+    int dpi_ = 96;
+    RECT bounds_{};
+    RECT rc_prev_{};
+    RECT rc_play_{};
+    RECT rc_next_{};
+    RECT rc_stop_{};
+    RECT rc_shuffle_{};
+    RECT rc_repeat_{};
+    RECT rc_queue_{};
+    RECT rc_volume_icon_{};
+    RECT rc_volume_hit_{};
+    RECT rc_volume_line_{};
+    RECT rc_title_{};
+    RECT rc_elapsed_{};
+    RECT rc_seek_hit_{};
+    RECT rc_seek_line_{};
+    RECT rc_total_{};
+    RECT rc_info_{};
+
+    // Cache-backed cover thumbnails for the now-playing block. Mutable because
+    // paint() is const while the lookup updates LRU state, and artwork
+    // availability is a per-track runtime property applied inside paint().
+    mutable CoverArt cover_art_;
+};
