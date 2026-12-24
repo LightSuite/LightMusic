@@ -32,6 +32,7 @@ enum RowId {
     R_THEME_LIGHT,
     R_THEME_DARK,
     R_ZOOM,
+    R_NUMBERED_FIRST,
     R_RG_EN,
     R_RG_DEFAULT,
     R_RG_ANALYSE,
@@ -76,8 +77,8 @@ struct Card {
 
 // Logical dialog geometry (see layout_dialog for the two-column grid).
 constexpr int kWinW = 760;
-constexpr int kWinH = 520;
-constexpr int kCaptionH = 32;
+constexpr int kWinH = 600;
+constexpr int kCaptionH = 36;
 constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
 constexpr int kColGap = 12;
@@ -182,6 +183,7 @@ bool row_checked(const OptionsState* state, int id)
     case R_THEME_SYS: return s.theme_mode == 0;
     case R_THEME_LIGHT: return s.theme_mode == 1;
     case R_THEME_DARK: return s.theme_mode == 2;
+    case R_NUMBERED_FIRST: return s.sort_numbered_first;
     case R_RG_EN: return s.replaygain_enabled;
     case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
     case R_RG_USE_TAGS: return s.replaygain_use_tags;
@@ -205,6 +207,7 @@ void toggle_row(OptionsState* state, int id)
     case R_THEME_SYS: s.theme_mode = 0; break;
     case R_THEME_LIGHT: s.theme_mode = 1; break;
     case R_THEME_DARK: s.theme_mode = 2; break;
+    case R_NUMBERED_FIRST: s.sort_numbered_first = !s.sort_numbered_first; break;
     case R_RG_EN: s.replaygain_enabled = !s.replaygain_enabled; break;
     case R_RG_ANALYSE: s.replaygain_analyse_on_fly = !s.replaygain_analyse_on_fly; break;
     case R_RG_USE_TAGS: s.replaygain_use_tags = !s.replaygain_use_tags; break;
@@ -272,10 +275,10 @@ void layout_dialog(OptionsState* state)
     chrome_spec.button_w = D_of(state, kCaptionButtonW);
     chrome_spec.show_minimize = true;
     chrome_spec.show_close = true;
-    chrome_spec.icon_size = D_of(state, 16);
-    chrome_spec.icon_left = D_of(state, 12);
-    chrome_spec.icon_title_gap = S(8);
-    chrome_spec.title_right_gap = S(8);
+    chrome_spec.icon_size = D_of(state, 20);
+    chrome_spec.icon_left = D_of(state, 16);
+    chrome_spec.icon_title_gap = D_of(state, 10);
+    chrome_spec.title_right_gap = D_of(state, 8);
     chrome_spec.divider = true;
     state->chrome = layout_dialog_chrome(chrome_spec, w);
 
@@ -418,6 +421,8 @@ void layout_dialog(OptionsState* state)
         const int card = begin_card(left_x, y_left, L"APPEARANCE");
         add_segmented(card, left_x, y_left, L"Theme", R_THEME_SYS, R_THEME_LIGHT, R_THEME_DARK);
         add_slider(card, left_x, y_left, R_ZOOM, L"Zoom level");
+        add_toggle(card, left_x, y_left, R_NUMBERED_FIRST, L"Numbered items first",
+                   L"Vol 1, Vol 2... before unnumbered specials.");
         end_card(card, y_left);
     }
     {
@@ -643,7 +648,7 @@ void refresh_caption_icon(OptionsState* state)
         DestroyIcon(state->caption_icon);
         state->caption_icon = nullptr;
     }
-    const int px = std::max(16, D_of(state, 16));
+    const int px = std::max(16, D_of(state, 20));
     state->caption_icon = create_themed_app_icon(state->theme, px);
 }
 
@@ -873,6 +878,17 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             return 0;
         }
         break;
+    case WM_SETTINGCHANGE:
+        if (lparam && lstrcmpiW(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") == 0) {
+            if (state->working.theme_mode == 0)
+                apply_visual_state(state, false);
+            return 0;
+        }
+        break;
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        if (state->working.theme_mode == 0)
+            apply_visual_state(state, false);
+        return 0;
     case WM_SIZE:
         layout_dialog(state);
         InvalidateRect(hwnd, nullptr, FALSE);

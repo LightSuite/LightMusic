@@ -96,6 +96,8 @@ inline constexpr wchar_t kPrev[] = L"\uE892";
 inline constexpr wchar_t kNext[] = L"\uE893";
 inline constexpr wchar_t kSettings[] = L"\uE713";
 inline constexpr wchar_t kMinimize[] = L"\uE921";
+inline constexpr wchar_t kMaximize[] = L"\uE922";
+inline constexpr wchar_t kRestore[] = L"\uE923";
 inline constexpr wchar_t kChromeClose[] = L"\uE8BB";
 inline constexpr wchar_t kCheck[] = L"\uE73E";
 } // namespace glyph

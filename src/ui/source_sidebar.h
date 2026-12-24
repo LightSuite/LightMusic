@@ -102,6 +102,7 @@ public:
     bool is_expanded(size_t root) const;
     void toggle_expanded(size_t root);
     void set_expanded(size_t root, bool expanded);
+    void resort_children();
 
     SidebarHit hit_test(POINT pt) const;
     void scroll_rows(int delta);

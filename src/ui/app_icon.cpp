@@ -2,8 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdint>
 #include <memory>
+#include <string>
+#include <cstdint>
 #include <vector>
 
 #include <objidl.h>
@@ -107,13 +108,13 @@ void draw_note(Gdiplus::Graphics& g, float s, COLORREF color)
     g.FillPolygon(&brush, beam, 4);
 }
 
-HICON create_drawn_app_icon(const Theme& theme, int size_px)
+std::unique_ptr<Gdiplus::Bitmap> create_drawn_bitmap(const Theme& theme, int size_px)
 {
     ensure_gdiplus();
     using namespace Gdiplus;
     const int size = std::clamp(size_px, 8, 256);
-    Bitmap bitmap(size, size, PixelFormat32bppARGB);
-    Graphics g(&bitmap);
+    auto bitmap = std::make_unique<Bitmap>(size, size, PixelFormat32bppARGB);
+    Graphics g(bitmap.get());
     g.SetSmoothingMode(SmoothingModeAntiAlias);
     g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     g.Clear(Color(0, 0, 0, 0));
@@ -137,10 +138,7 @@ HICON create_drawn_app_icon(const Theme& theme, int size_px)
 
     draw_note(g, s, glyph);
 
-    HICON icon = nullptr;
-    if (bitmap.GetHICON(&icon) != Ok)
-        return nullptr;
-    return icon;
+    return bitmap;
 }
 
 // --- Recolouring of the shipped artwork -------------------------------------
@@ -272,7 +270,7 @@ const SourceArt& load_source_art()
     return art;
 }
 
-HICON create_recoloured_app_icon(const Theme& theme, int size_px)
+std::unique_ptr<Gdiplus::Bitmap> create_recoloured_bitmap(const Theme& theme, int size_px)
 {
     const SourceArt& art = load_source_art();
     if (!art.valid)
@@ -319,41 +317,165 @@ HICON create_recoloured_app_icon(const Theme& theme, int size_px)
         }
     }
 
-    Bitmap recoloured(src, src, PixelFormat32bppARGB);
+    auto recoloured =
+        std::make_unique<Bitmap>(src, src, PixelFormat32bppARGB);
     BitmapData data{};
     Rect lock_rect(0, 0, src, src);
-    if (recoloured.LockBits(&lock_rect, ImageLockModeWrite, PixelFormat32bppARGB, &data) != Ok)
+    if (recoloured->LockBits(&lock_rect, ImageLockModeWrite, PixelFormat32bppARGB, &data) != Ok)
         return nullptr;
     for (int y = 0; y < src; ++y) {
         uint8_t* dst = static_cast<uint8_t*>(data.Scan0) + static_cast<size_t>(y) * data.Stride;
         const uint8_t* src_row = out.data() + static_cast<size_t>(y) * src * 4;
         std::copy_n(src_row, static_cast<size_t>(src) * 4, dst);
     }
-    recoloured.UnlockBits(&data);
+    recoloured->UnlockBits(&data);
 
-    HICON icon = nullptr;
-    if (size == src) {
-        if (recoloured.GetHICON(&icon) != Ok)
-            return nullptr;
-        return icon;
-    }
-    Bitmap scaled(size, size, PixelFormat32bppARGB);
-    Graphics g(&scaled);
+    if (size == src)
+        return recoloured;
+    auto scaled = std::make_unique<Bitmap>(size, size, PixelFormat32bppARGB);
+    Graphics g(scaled.get());
     g.SetInterpolationMode(InterpolationModeHighQualityBicubic);
     g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
     g.Clear(Color(0, 0, 0, 0));
-    if (g.DrawImage(&recoloured, 0, 0, size, size) != Ok)
+    if (g.DrawImage(recoloured.get(), 0, 0, size, size) != Ok)
         return nullptr;
-    if (scaled.GetHICON(&icon) != Ok)
-        return nullptr;
-    return icon;
+    return scaled;
+}
+
+// Builds the themed artwork as a GDI+ bitmap so callers that need raw pixels
+// (PNG encoding for the .ico file) keep the alpha channel. Going through an
+// HICON/HBITMAP instead would lose alpha (GdipCreateBitmapFromHBITMAP writes
+// alpha=255), which shows up as a black outline in the saved .ico.
+std::unique_ptr<Gdiplus::Bitmap> create_themed_bitmap(const Theme& theme, int size_px)
+{
+    if (auto bitmap = create_recoloured_bitmap(theme, size_px))
+        return bitmap;
+    return create_drawn_bitmap(theme, size_px);
 }
 
 } // namespace
 
 HICON create_themed_app_icon(const Theme& theme, int size_px)
 {
-    if (HICON icon = create_recoloured_app_icon(theme, size_px))
-        return icon;
-    return create_drawn_app_icon(theme, size_px);
+    auto bitmap = create_themed_bitmap(theme, size_px);
+    if (!bitmap)
+        return nullptr;
+    HICON icon = nullptr;
+    if (bitmap->GetHICON(&icon) != Gdiplus::Ok)
+        return nullptr;
+    return icon;
+}
+
+Theme fixed_violet_icon_theme()
+{
+    Theme theme;
+    theme.dark = false;
+    theme.accent = RGB(128, 0, 255); // Fixed violet for shell icon surfaces.
+    theme.on_accent = RGB(255, 255, 255);
+    return theme;
+}
+
+namespace {
+
+std::vector<uint8_t> bitmap_to_png(Gdiplus::Bitmap& bitmap)
+{
+    using namespace Gdiplus;
+    std::vector<uint8_t> png;
+    UINT num = 0, size = 0;
+    if (GetImageEncodersSize(&num, &size) != Ok || size == 0)
+        return png;
+    std::vector<uint8_t> buffer(size);
+    auto* encoders = reinterpret_cast<ImageCodecInfo*>(buffer.data());
+    if (GetImageEncoders(num, size, encoders) != Ok)
+        return png;
+    const CLSID* png_clsid = nullptr;
+    for (UINT i = 0; i < num; ++i) {
+        if (encoders[i].MimeType && wcscmp(encoders[i].MimeType, L"image/png") == 0) {
+            png_clsid = &encoders[i].Clsid;
+            break;
+        }
+    }
+    IStream* stream = nullptr;
+    if (!png_clsid || CreateStreamOnHGlobal(nullptr, TRUE, &stream) != S_OK || !stream)
+        return png;
+    if (bitmap.Save(stream, png_clsid, nullptr) == Ok) {
+        STATSTG stat{};
+        LARGE_INTEGER zero{};
+        stream->Seek(zero, STREAM_SEEK_SET, nullptr);
+        if (stream->Stat(&stat, STATFLAG_NONAME) == S_OK && stat.cbSize.QuadPart > 0) {
+            png.resize(static_cast<size_t>(stat.cbSize.QuadPart));
+            ULONG read = 0;
+            if (stream->Read(png.data(), static_cast<ULONG>(png.size()), &read) != S_OK)
+                png.clear();
+            else
+                png.resize(read);
+        }
+    }
+    stream->Release();
+    return png;
+}
+
+} // namespace
+
+bool write_themed_icon_file(const wchar_t* path, const Theme& theme)
+{
+    if (!path || !*path)
+        return false;
+    ensure_gdiplus();
+    constexpr int sizes[] = {256, 48, 32};
+    constexpr int count = static_cast<int>(std::size(sizes));
+
+    std::vector<std::vector<uint8_t>> entries;
+    entries.reserve(count);
+    for (int size : sizes) {
+        auto bitmap = create_themed_bitmap(theme, size);
+        std::vector<uint8_t> png =
+            bitmap ? bitmap_to_png(*bitmap) : std::vector<uint8_t>{};
+        if (png.empty())
+            return false;
+        entries.push_back(std::move(png));
+    }
+
+    std::vector<uint8_t> ico;
+    auto put16 = [&ico](uint16_t v) {
+        ico.push_back(static_cast<uint8_t>(v & 0xFF));
+        ico.push_back(static_cast<uint8_t>((v >> 8) & 0xFF));
+    };
+    auto put32 = [&](uint32_t v) {
+        put16(static_cast<uint16_t>(v & 0xFFFF));
+        put16(static_cast<uint16_t>((v >> 16) & 0xFFFF));
+    };
+    put16(0); // reserved
+    put16(1); // type: icon
+    put16(static_cast<uint16_t>(count));
+    uint32_t offset = static_cast<uint32_t>(6 + 16 * count);
+    for (int i = 0; i < count; ++i) {
+        const uint8_t dim = sizes[i] >= 256 ? 0 : static_cast<uint8_t>(sizes[i]);
+        ico.push_back(dim);
+        ico.push_back(dim);
+        ico.push_back(0); // colour count (unused for 32bpp)
+        ico.push_back(0); // reserved
+        put16(1);         // planes
+        put16(32);        // bits per pixel
+        put32(static_cast<uint32_t>(entries[i].size()));
+        put32(offset);
+        offset += static_cast<uint32_t>(entries[i].size());
+    }
+    for (const auto& entry : entries)
+        ico.insert(ico.end(), entry.begin(), entry.end());
+
+    const std::wstring tmp_path = std::wstring(path) + L".tmp";
+    HANDLE file = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD written = 0;
+    const bool ok = WriteFile(file, ico.data(), static_cast<DWORD>(ico.size()), &written, nullptr) &&
+                    written == ico.size();
+    CloseHandle(file);
+    if (!ok || !MoveFileExW(tmp_path.c_str(), path, MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(tmp_path.c_str());
+        return false;
+    }
+    return true;
 }

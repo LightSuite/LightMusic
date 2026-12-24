@@ -454,6 +454,7 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     settings_.visible_columns &= kVisibleColumnsDefault;
     if (settings_.visible_columns == 0)
         settings_.visible_columns = kVisibleColumnsDefault;
+    text_set_numbered_first(settings_.sort_numbered_first);
 
     // Show cached tracks immediately, keeping entries that still live under a
     // configured root (re-mapping their root id) or that are persisted imported
@@ -621,9 +622,11 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     if (!main_window_.hwnd())
         return false;
     apply_window_theme(main_window_.hwnd(), theme_);
+    apply_rounded_corners(main_window_.hwnd());
     main_window_.on_view_changed(false, true);
 
     apply_tray_visibility();
+    update_shortcut_icon_file();
     if (settings_.shortcut_start_menu)
         shell_integration::apply_shortcut(true, true);
     if (settings_.shortcut_desktop)
@@ -759,6 +762,19 @@ void App::update_tray_icon()
         tray_.update_icon(icon);
 }
 
+void App::update_shortcut_icon_file()
+{
+    const std::wstring icon_path = shell_integration::themed_icon_file_path();
+    if (icon_path.empty())
+        return;
+    // The shell icon is fixed. Avoid PNG/ICO encoding on every launch once
+    // the file exists; a distinct filename above invalidates prior blue files.
+    if (GetFileAttributesW(icon_path.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        !write_themed_icon_file(icon_path.c_str(), fixed_violet_icon_theme()))
+        return;
+    shell_integration::refresh_shortcut_icons();
+}
+
 float App::replaygain_linear_gain(const Track& track)
 {
     if (!settings_.replaygain_enabled)
@@ -827,6 +843,14 @@ void App::show_options_dialog()
         }
         if (old.zoom_percent != next.zoom_percent)
             main_window_.on_font_scale_changed();
+        if (old.sort_numbered_first != next.sort_numbered_first) {
+            text_set_numbered_first(settings_.sort_numbered_first);
+            sort_saved_playlists();
+            recompute_view();
+            if (settings_.explorer_view)
+                recompute_explorer_entries();
+            main_window_.on_sort_mode_changed();
+        }
         if (old.tray_enabled != next.tray_enabled)
             apply_tray_visibility();
         const bool audio_changed =
@@ -865,7 +889,10 @@ void App::apply_tray_visibility()
 
 void App::on_system_theme_changed()
 {
-    theme_ = load_theme(settings_.theme_mode);
+    const Theme next = load_theme(settings_.theme_mode);
+    if (theme_.dark == next.dark && theme_.accent == next.accent)
+        return;
+    theme_ = next;
     apply_window_theme(main_window_.hwnd(), theme_);
     main_window_.apply_themed_icons(theme_);
     update_tray_icon();
@@ -1381,24 +1408,27 @@ void App::recompute_view()
         }
         library_.query(query, visible_);
         if (view_mode_ == ViewMode::Folder && visible_.size() > 1) {
-            // Keep subfolders together (ordered by folder path) while preserving
-            // the chosen sort order inside each folder/album section.
+            // Folder view is filesystem-ordered: folders group in natural
+            // order (Vol 2 before Vol 10, Vol.(121) after Vol (120), special
+            // mixes before numbered volumes) and tracks inside each folder
+            // follow natural file-name order so album/mix sequences stay in
+            // their original track order.
             const std::vector<Track>& lib = library_.tracks();
-            std::vector<std::pair<std::wstring, uint32_t>> keyed;
-            keyed.reserve(visible_.size());
-            for (uint32_t index : visible_) {
-                std::wstring folder;
-                if (index < lib.size())
-                    folder = path_fold_key(parent_folder_path(lib[index].path));
-                keyed.emplace_back(std::move(folder), index);
-            }
-            std::stable_sort(keyed.begin(), keyed.end(),
-                             [](const std::pair<std::wstring, uint32_t>& a,
-                                const std::pair<std::wstring, uint32_t>& b) {
-                                 return a.first < b.first;
-                             });
-            for (size_t i = 0; i < keyed.size(); ++i)
-                visible_[i] = keyed[i].second;
+            std::stable_sort(visible_.begin(), visible_.end(), [&](uint32_t ia, uint32_t ib) {
+                if (ia >= lib.size() || ib >= lib.size())
+                    return ia < ib;
+                const Track& ta = lib[ia];
+                const Track& tb = lib[ib];
+                const int folder_cmp =
+                    text_path_compare(parent_folder_path(ta.path), parent_folder_path(tb.path));
+                if (folder_cmp != 0)
+                    return folder_cmp < 0;
+                const int name_cmp =
+                    text_name_compare(path_display_name(ta.path), path_display_name(tb.path));
+                if (name_cmp != 0)
+                    return name_cmp < 0;
+                return text_path_compare(ta.path, tb.path) < 0;
+            });
         }
     }
     displayed_count_ = visible_.size();
@@ -1649,6 +1679,24 @@ void App::set_playlist_column_widths(std::vector<int> widths)
     main_window_.on_columns_changed();
 }
 
+void App::set_sidebar_width(int width)
+{
+    width = std::clamp(width, kSidebarWidthMin, kSidebarWidthMax);
+    if (width == settings_.sidebar_width)
+        return;
+    settings_.sidebar_width = width;
+    save_settings_now();
+}
+
+void App::set_playlist_sidebar_width(int width)
+{
+    width = std::clamp(width, kPlaylistWidthMin, kPlaylistWidthMax);
+    if (width == settings_.playlist_sidebar_width)
+        return;
+    settings_.playlist_sidebar_width = width;
+    save_settings_now();
+}
+
 void App::set_view_folder(int64_t root_id, const std::wstring& prefix, const std::wstring& title)
 {
     ViewStateSpec spec;
@@ -1797,6 +1845,60 @@ void App::open_smart_group(SmartGroupKind kind, const std::wstring& name,
     switch_view(std::move(spec));
     recompute_view();
     main_window_.on_view_changed(false, true);
+}
+
+void App::open_track_album(const Track& track)
+{
+    if (track.path.empty())
+        return;
+    const SmartViewOptions options{ &settings_.library_roots, true };
+    const SmartEffectiveFields eff = smart_effective_fields(track, options);
+    const std::wstring album_key = smart_view_album_key(eff.album);
+    const std::wstring artist_key = smart_view_artist_key(eff.album_artist);
+    const std::vector<SmartGroup>& albums = smart_groups(SmartGroupKind::Album);
+    for (const SmartGroup& group : albums) {
+        if (smart_view_album_key(group.name) == album_key &&
+            smart_view_artist_key(group.artist) == artist_key) {
+            const std::wstring name = group.name;
+            const std::wstring artist = group.artist;
+            open_smart_group(SmartGroupKind::Album, name, artist);
+            return;
+        }
+    }
+    open_smart_group(SmartGroupKind::Album,
+                     eff.album.empty() ? std::wstring(kUnknownAlbum) : eff.album,
+                     eff.album_artist.empty() ? std::wstring(kUnknownArtist) : eff.album_artist);
+}
+
+bool App::can_open_track_folder(const std::wstring& file_path) const
+{
+    if (file_path.empty())
+        return false;
+    const std::wstring lower = to_lower_ascii(file_path);
+    if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0)
+        return false;
+    const std::wstring folder = normalize_root(parent_folder_path(file_path));
+    if (folder.empty())
+        return false;
+    return find_root_for_path(folder) >= 0;
+}
+
+void App::open_track_folder(const std::wstring& file_path)
+{
+    if (!can_open_track_folder(file_path))
+        return;
+    const std::wstring folder = normalize_root(parent_folder_path(file_path));
+    if (settings_.explorer_view) {
+        explorer_enter_folder(folder);
+        return;
+    }
+    const int root = find_root_for_path(folder);
+    if (root < 0)
+        return;
+    std::wstring prefix = folder;
+    if (!prefix.empty() && prefix.back() != L'\\' && prefix.back() != L'/')
+        prefix.push_back(L'\\');
+    set_view_folder(static_cast<int64_t>(root), prefix, path_display_name(folder));
 }
 
 void App::play_smart_group(SmartGroupKind kind, const std::wstring& name,
@@ -2130,7 +2232,7 @@ void App::sort_explorer_entries()
                      [&](uint32_t a, uint32_t b) {
                          const ExplorerEntry& ea = explorer_entries_[a];
                          const ExplorerEntry& eb = explorer_entries_[b];
-                         int c = text_fold_compare(ea.name, eb.name);
+                         int c = text_name_compare(ea.name, eb.name);
                          if (column == 0 && desc)
                              c = -c;
                          if (c != 0)
@@ -2175,7 +2277,8 @@ void App::sort_saved_playlists()
 {
     std::stable_sort(saved_playlists_.begin(), saved_playlists_.end(),
                      [](const SavedPlaylist& a, const SavedPlaylist& b) {
-                         return text_fold_compare(a.name, b.name) < 0;
+                         const int cmp = text_name_compare(a.name, b.name);
+                         return cmp != 0 ? cmp < 0 : a.name < b.name;
                      });
 }
 

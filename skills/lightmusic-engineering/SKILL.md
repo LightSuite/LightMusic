@@ -97,8 +97,10 @@ not acceptable behavior.
 ## Data, Settings and Persistence (hard)
 
 - `AppSettings` in `src/core/settings.*` is the only persisted state:
-  `playlist_sidebar`, `explorer_view` (default OFF), `visible_columns`
-  (never zero), `library_roots`, sort, volume, shuffle/repeat, window rect.
+  `playlist_sidebar`, `sidebar_width`, `playlist_sidebar_width` (both sidebar
+  splitter widths, logical px, clamped), `explorer_view` (default OFF),
+  `visible_columns` (never zero), `library_roots`, sort, volume, shuffle/repeat,
+  window rect.
 - `%APPDATA%\LightMusic\config.ini` and `library.cache` writes are atomic
   (temp + replace in `src/platform/storage.*`). Never hardcode paths.
 - Explorer mode is optional: standard Library view must stay fully functional

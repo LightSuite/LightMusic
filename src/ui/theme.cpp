@@ -28,6 +28,29 @@ bool system_uses_light_theme()
     return light != 0;
 }
 
+// DWM colorization is a fallback when Explorer's accent palette is absent.
+// The palette is the source that also tracks Windows' automatic wallpaper
+// accent; DWM colorization can lag or differ from that user-selected accent.
+bool read_accent_from_dwm(COLORREF& accent)
+{
+    using GetColorizationFn = HRESULT(WINAPI*)(COLORREF*, BOOL*);
+    static GetColorizationFn fn = []() -> GetColorizationFn {
+        HMODULE module = LoadLibraryW(L"dwmapi.dll");
+        if (!module)
+            return nullptr;
+        return reinterpret_cast<GetColorizationFn>(
+            reinterpret_cast<void*>(GetProcAddress(module, "DwmGetColorizationColor")));
+    }();
+    if (!fn)
+        return false;
+    COLORREF color = 0;
+    BOOL has_colorization = FALSE;
+    if (FAILED(fn(&color, &has_colorization)) || !has_colorization)
+        return false;
+    accent = color; // already a COLORREF (0x00BBGGRR)
+    return true;
+}
+
 bool read_accent_palette(BYTE palette[32])
 {
     DWORD bytes = 32;
@@ -80,8 +103,14 @@ Theme load_theme(int theme_mode)
 
     BYTE palette[32];
     if (read_accent_palette(palette)) {
+        // Palette entries are stored as B,G,R,0. Entry 4 is the selected
+        // accent for light mode; entry 1 is the brighter variant for dark.
         const BYTE* color = palette + (theme.dark ? 1 : 4) * 4;
-        theme.accent = RGB(color[0], color[1], color[2]);
+        theme.accent = RGB(color[2], color[1], color[0]);
+    } else {
+        COLORREF accent = 0;
+        if (read_accent_from_dwm(accent))
+            theme.accent = accent;
     }
     return theme;
 }

@@ -935,6 +935,9 @@ void test_settings()
     s.library_column_widths = {40, 260, 180, 170, 60, 58, 74, 72, 250};
     s.explorer_column_widths = {220, 200, 180, 170, 60, 58, 74, 72};
     s.playlist_column_widths = {40, 260, 180, 170, 60, 60};
+    s.sidebar_width = 300;
+    s.playlist_sidebar_width = 350;
+    s.sort_numbered_first = false;
     const std::wstring ini = settings_to_ini(s);
     CHECK(ini.find(L"root=C:\\M\u00FAsica") != std::wstring::npos);
     const AppSettings back = settings_from_ini(ini);
@@ -954,7 +957,24 @@ void test_settings()
     CHECK(back.library_column_widths == s.library_column_widths);
     CHECK(back.explorer_column_widths == s.explorer_column_widths);
     CHECK(back.playlist_column_widths == s.playlist_column_widths);
+    CHECK_EQ(back.sidebar_width, 300);
+    CHECK_EQ(back.playlist_sidebar_width, 350);
+    CHECK(!back.sort_numbered_first);
+    CHECK(AppSettings{}.sort_numbered_first);
+    CHECK(!settings_from_ini(L"sort_numbered_first=0\n").sort_numbered_first);
+    CHECK(settings_from_ini(L"sort_numbered_first=junk\n").sort_numbered_first);
     CHECK(back.library_roots == s.library_roots);
+    CHECK_EQ(AppSettings{}.sidebar_width, kSidebarWidthDefault);
+    CHECK_EQ(AppSettings{}.playlist_sidebar_width, kPlaylistWidthDefault);
+    CHECK_EQ(settings_from_ini(L"sidebar_width=50\n").sidebar_width, kSidebarWidthMin);
+    CHECK_EQ(settings_from_ini(L"sidebar_width=900\n").sidebar_width, kSidebarWidthMax);
+    CHECK_EQ(settings_from_ini(L"sidebar_width=abc\n").sidebar_width, kSidebarWidthDefault);
+    CHECK_EQ(settings_from_ini(L"playlist_sidebar_width=50\n").playlist_sidebar_width,
+             kPlaylistWidthMin);
+    CHECK_EQ(settings_from_ini(L"playlist_sidebar_width=900\n").playlist_sidebar_width,
+             kPlaylistWidthMax);
+    CHECK_EQ(settings_from_ini(L"playlist_sidebar_width=abc\n").playlist_sidebar_width,
+             kPlaylistWidthDefault);
     CHECK(settings_from_ini(L"library_column_widths=40, 260, 180\n").library_column_widths.size() ==
           static_cast<size_t>(3));
     CHECK(settings_from_ini(L"library_column_widths=40,abc\n").library_column_widths.empty());
@@ -1152,7 +1172,9 @@ void test_library()
     q = TrackQuery();
     q.sort_column = 5;
     lib.query(q, out);
-    CHECK(out == std::vector<uint32_t>({3, 2, 0, 1, 4}));
+    // Segment-wise natural path order with numbered-first segments:
+    // numbered Rock2 first, then Jazz, then Rock (a, b, E).
+    CHECK(out == std::vector<uint32_t>({2, 3, 0, 1, 4}));
 
     q = TrackQuery();
     q.sort_column = 2;
@@ -2394,6 +2416,57 @@ void test_text_fold_and_paths()
     // Folded ties fall back to an exact lexicographic compare.
     CHECK_EQ(text_fold_compare(L"Alpha", L"alpha"), -1);
     CHECK_EQ(text_fold_compare(L"alpha", L"Alpha"), 1);
+    // Natural ordering: numeric runs by value, separators ignored.
+    CHECK(text_fold_compare(L"Track 2", L"Track 10") < 0);
+    CHECK(text_fold_compare(L"vol  (1)", L"vol  (2)") < 0);
+    CHECK(text_fold_compare(L"vol  (2)", L"vol  (10)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion vol  (113)",
+                            L"Trance In Motion vol (114)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion vol (120)",
+                            L"Trance In Motion vol.(121)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion vol.(280)",
+                            L"Trance In Motion Vol.281 (2019)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion Vol.299 (2020)",
+                            L"Trance In Motion Vol.300 (2020)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion (Loved Ones We've Lost) Mix",
+                            L"Trance In Motion vol  (1)") < 0);
+    CHECK(text_fold_compare(L"Trance In Motion (Still The Only Thing On My Mind) Mix",
+                            L"Trance In Motion vol  (1)") < 0);
+
+    // Name ordering: numbered names first by default, toggleable globally.
+    CHECK(text_numbered_first());
+    CHECK(text_name_compare(L"Trance In Motion vol  (1)",
+                            L"Trance In Motion (Loved Ones We've Lost) Mix") < 0);
+    CHECK(text_name_compare(L"Trance In Motion vol  (1)",
+                            L"Trance In Motion (Still The Only Thing On My Mind) Mix") < 0);
+    CHECK(text_name_compare(L"Trance In Motion vol  (10)",
+                            L"Trance In Motion vol  (2)") > 0);
+    CHECK(text_name_compare(L"CD1", L"Bonus") < 0);
+    CHECK(text_name_compare(L"(01) Intro", L"Outro") < 0);
+    // Digits inside media extensions are not numbering tokens.
+    CHECK(text_name_compare(L"a.flac", L"z.mp3") < 0);
+    CHECK(text_name_compare(L"a.wav", L"z.m4a") < 0);
+    CHECK(text_name_compare(L"Vol.2", L"Bonus") < 0);
+    // Shared parent path digits must not mask numbered-first on the leaf.
+    CHECK(text_path_compare(
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion vol  (1)",
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion (Loved Ones We've Lost) Mix") <
+          0);
+    CHECK(text_path_compare(
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion vol  (2)",
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion vol  (10)") < 0);
+    text_set_numbered_first(false);
+    CHECK(!text_numbered_first());
+    CHECK(text_name_compare(L"Trance In Motion (Loved Ones We've Lost) Mix",
+                            L"Trance In Motion vol  (1)") < 0);
+    CHECK(text_name_compare(L"Bonus", L"CD1") < 0);
+    CHECK(text_name_compare(L"Trance In Motion vol  (2)",
+                            L"Trance In Motion vol  (10)") < 0);
+    CHECK(text_path_compare(
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion (Loved Ones We've Lost) Mix",
+              L"F:\\Music\\Trance In Motion 1-300\\Trance In Motion vol  (1)") < 0);
+    text_set_numbered_first(true);
+    CHECK(text_numbered_first());
 
     CHECK_EQ(path_trimmed_dir(L"C:\\Music\\Rock\\\\"), std::wstring(L"C:\\Music\\Rock"));
     CHECK_EQ(path_trimmed_dir(L"C:/Music/Rock/"), std::wstring(L"C:/Music/Rock"));
@@ -2587,6 +2660,15 @@ void test_library_sort()
     const std::vector<TrackSortFields> ties = {eq2, eq1};
     CHECK_EQ(compare_track_sort_fields(ties[0], ties[1], TrackSortKey::Title, false), 0);
     CHECK(sort_track_indices(ties, TrackSortKey::Title, false) == std::vector<uint32_t>({0, 1}));
+
+    TrackSortFields n2;
+    n2.title = L"track 2";
+    n2.path = L"c:\\music\\track 2.mp3";
+    TrackSortFields n10;
+    n10.title = L"track 10";
+    n10.path = L"c:\\music\\track 10.mp3";
+    CHECK(compare_track_sort_fields(n2, n10, TrackSortKey::Title, false) < 0);
+    CHECK(compare_track_sort_fields(n2, n10, TrackSortKey::Title, true) > 0);
 
     const std::vector<Track> tracks = {a, b, c};
     CHECK(sort_track_indices(tracks, TrackSortKey::Duration, false) ==

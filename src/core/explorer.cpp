@@ -159,7 +159,7 @@ std::vector<ExplorerEntry> list_folder_entries(const std::vector<Track>& tracks,
     std::sort(entries.begin(), entries.end(), [](const ExplorerEntry& a, const ExplorerEntry& b) {
         if (a.is_folder != b.is_folder)
             return a.is_folder; // folders first
-        const int cmp = text_fold_compare(a.name, b.name);
+        const int cmp = text_name_compare(a.name, b.name);
         if (cmp != 0)
             return cmp < 0;
         return a.full_path < b.full_path;

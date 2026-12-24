@@ -81,6 +81,9 @@ web runtime, no installer required and no cloud or telemetry.
   - `MUSIC FOLDERS` section: watched library roots with lazy folder
     expansion (folder names), right-click to add/remove root, rescan folder,
     reveal in Explorer. Dense source-list rows with native Fluent glyphs.
+    Folders and files follow global natural ordering (numeric runs by value,
+    separators ignored), and Library Folder view groups sections by natural
+    folder path with natural file-name order inside each folder.
   - Optional smart views (`Artists`, `Albums`, `Genres`) as a stretch goal,
     not required for the first working build.
 - **Right playlist sidebar** (`PLAYLIST`, toggleable from the transport and
@@ -88,7 +91,11 @@ web runtime, no installer required and no cloud or telemetry.
   current-track highlight, position/title/artist/duration, double-click to
   jump/play, right-click remove/copy/reveal, Delete removes selection, Clear
   in the header. Counts shown in the header. Width ~280 logical px with a
-  draggable splitter; collapsing it gives the library the full width.
+  draggable splitter (width persisted as `playlist_sidebar_width`); collapsing
+  it gives the library the full width. The left source sidebar splitter width
+  persists as `sidebar_width`. Row context menu offers `Open Folder` (library
+  folder view or Explorer folder) and `Open Album` (smart album view) for that
+  track.
 - **Main library pane** (Songbird/iTunes song table, FileZilla-like density):
   - Header with current view name and track count.
   - Native virtual `SysListView32` with `LVS_OWNERDATA` and custom draw; dense

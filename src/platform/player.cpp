@@ -43,8 +43,8 @@ const GUID kIID_IAudioRenderClient = {
 const uint32_t kDecodeFrames = 2048;
 // Short fades around transport actions (pause/resume, seek, start, next/prev):
 // long enough to be heard as a soft transition, short enough to stay snappy.
-const int kSoftFadeOutMs = 160;
-const int kSoftFadeInMs = 240;
+const int kSoftFadeOutMs = 120;
+const int kSoftFadeInMs = 180;
 
 std::wstring extension_lower(const std::wstring& path)
 {

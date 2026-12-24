@@ -1,6 +1,9 @@
 #include "main_window.h"
 #include "app_icon.h"
+#include "shell_integration.h"
 #include "themed_menu.h"
+#include <knownfolders.h>
+#include <shlobj.h>
 #include <shobjidl.h>
 
 #include <algorithm>
@@ -18,6 +21,7 @@
 #include "sections.h"
 #include "playlist_store.h"
 #include "scan.h"
+#include "text_fold.h"
 
 namespace {
 
@@ -126,6 +130,13 @@ UINT taskbar_created_message()
     return message;
 }
 
+// Message posted by SHChangeNotifyRegister for watched shell folders.
+UINT shell_change_message()
+{
+    static const UINT message = RegisterWindowMessageW(L"LightMusic.ShellChange");
+    return message;
+}
+
 } // namespace
 
 void MainWindow::create(App* app, HINSTANCE instance)
@@ -146,8 +157,10 @@ void MainWindow::create(App* app, HINSTANCE instance)
         std::max(16, static_cast<int>(GetSystemMetricsForDpi(SM_CXSMICON, static_cast<UINT>(dpi_))));
     const int class_big_px =
         std::max(32, static_cast<int>(GetSystemMetricsForDpi(SM_CXICON, static_cast<UINT>(dpi_))));
-    themed_icon_small_ = create_themed_app_icon(app_->theme(), class_small_px);
-    themed_icon_big_ = create_themed_app_icon(app_->theme(), class_big_px);
+    themed_icon_small_ = create_themed_app_icon(fixed_violet_icon_theme(), class_small_px);
+    themed_icon_big_ = create_themed_app_icon(fixed_violet_icon_theme(), class_big_px);
+    themed_small_px_ = themed_icon_small_ ? class_small_px : 0;
+    themed_big_px_ = themed_icon_big_ ? class_big_px : 0;
 
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
@@ -168,27 +181,30 @@ void MainWindow::create(App* app, HINSTANCE instance)
 
     const DWORD style = WS_OVERLAPPEDWINDOW;
     const AppSettings& st = app_->settings();
+    sidebar_w_logical_ =
+        std::clamp(st.sidebar_width, kSidebarMinLogical, kSidebarMaxLogical);
+    playlist_w_logical_ =
+        std::clamp(st.playlist_sidebar_width, kPlaylistMinLogical, kPlaylistMaxLogical);
     const bool saved_pos = st.window_x != -32000 && st.window_y != -32000;
+    const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
 
-    RECT def_client{ 0, 0, MulDiv(kLogicalDefaultWidth, dpi_, 96),
-                     MulDiv(kLogicalDefaultHeight, dpi_, 96) };
-    AdjustWindowRectExForDpi(&def_client, style, FALSE, 0, static_cast<UINT>(dpi_));
+    // Custom caption: client area covers the whole window, so the outer size
+    // is the desired client size plus the in-client caption strip.
     const int min_w_logical =
         st.minimal_mode ? kLogicalMinimalMinWidth : kLogicalMinWidth;
     const int min_h_logical =
         st.minimal_mode ? kLogicalMinimalMinHeight : kLogicalMinHeight;
-    RECT min_client{ 0, 0, MulDiv(min_w_logical, dpi_, 96),
-                     MulDiv(min_h_logical, dpi_, 96) };
-    AdjustWindowRectExForDpi(&min_client, style, FALSE, 0, static_cast<UINT>(dpi_));
+    const int min_client_w = MulDiv(min_w_logical, dpi_, 96);
+    const int min_client_h = MulDiv(min_h_logical, dpi_, 96) + caption_h;
 
-    int outer_w = def_client.right - def_client.left;
-    int outer_h = def_client.bottom - def_client.top;
+    int outer_w = MulDiv(kLogicalDefaultWidth, dpi_, 96);
+    int outer_h = MulDiv(kLogicalDefaultHeight, dpi_, 96) + caption_h;
     if (st.window_w > 0 && st.window_h > 0) {
         outer_w = st.window_w;
         outer_h = st.window_h;
     }
-    outer_w = std::max<int>(outer_w, min_client.right - min_client.left);
-    outer_h = std::max<int>(outer_h, min_client.bottom - min_client.top);
+    outer_w = std::max<int>(outer_w, min_client_w);
+    outer_h = std::max<int>(outer_h, min_client_h);
 
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -207,8 +223,8 @@ void MainWindow::create(App* app, HINSTANCE instance)
     }
     const int work_w = work.right - work.left;
     const int work_h = work.bottom - work.top;
-    outer_w = std::min(outer_w, std::max<int>(work_w, min_client.right - min_client.left));
-    outer_h = std::min(outer_h, std::max<int>(work_h, min_client.bottom - min_client.top));
+    outer_w = std::min(outer_w, std::max<int>(work_w, min_client_w));
+    outer_h = std::min(outer_h, std::max<int>(work_h, min_client_h));
 
     int x = work.left + (work_w - outer_w) / 2;
     int y = work.top + (work_h - outer_h) / 2;
@@ -229,6 +245,12 @@ void MainWindow::create(App* app, HINSTANCE instance)
         dpi_ = 96;
     recreate_fonts();
     DragAcceptFiles(hwnd_, TRUE);
+    apply_rounded_corners(hwnd_);
+    // Force a non-client recalculation now that the window exists so the
+    // custom caption covers the whole outer window from the first frame.
+    SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
+                     SWP_FRAMECHANGED);
 
     RECT cr{};
     GetClientRect(hwnd_, &cr);
@@ -241,6 +263,31 @@ void MainWindow::create(App* app, HINSTANCE instance)
     layout();
     apply_themed_icons(app_->theme());
     init_artwork_ready_callback();
+
+    // Watch the pinned-taskbar folder: Explorer creates the pin shortcut
+    // (with an empty icon location, so the exe's violet artwork) when the
+    // user pins the running app. Repoint it at the fixed blue .ico as soon
+    // as the shell reports the creation; event-driven, no polling.
+    {
+        PWSTR appdata = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr,
+                                           &appdata)) &&
+            appdata) {
+            const std::wstring pinned =
+                std::wstring(appdata) +
+                L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\Taskbar";
+            CoTaskMemFree(appdata);
+            PIDLIST_ABSOLUTE pidl = nullptr;
+            if (SUCCEEDED(SHParseDisplayName(pinned.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
+                const SHChangeNotifyEntry entry{pidl, TRUE};
+                shell_change_id_ = SHChangeNotifyRegister(
+                    hwnd_, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
+                    SHCNE_CREATE | SHCNE_RENAMEITEM | SHCNE_UPDATEITEM, shell_change_message(),
+                    1, &entry);
+                CoTaskMemFree(pidl);
+            }
+        }
+    }
 }
 
 void MainWindow::apply_themed_icons(const Theme& theme)
@@ -248,9 +295,25 @@ void MainWindow::apply_themed_icons(const Theme& theme)
     const int toolbar_px = std::max(8, MulDiv(20, dpi_, 96));
     const int small_px = std::max(16, static_cast<int>(GetSystemMetricsForDpi(SM_CXSMICON, static_cast<UINT>(dpi_))));
     const int big_px = std::max(32, static_cast<int>(GetSystemMetricsForDpi(SM_CXICON, static_cast<UINT>(dpi_))));
-    HICON new_toolbar = create_themed_app_icon(theme, toolbar_px);
-    HICON new_small = create_themed_app_icon(theme, small_px);
-    HICON new_big = create_themed_app_icon(theme, big_px);
+    // Windows can broadcast both ImmersiveColorSet and DWM colorization for
+    // one change. Reuse the toolbar HICON when neither its palette nor its
+    // pixel size changed, avoiding duplicate GDI+ rasterization.
+    HICON new_toolbar = nullptr;
+    if (!app_icon_ || toolbar_icon_px_ != toolbar_px ||
+        toolbar_icon_accent_ != theme.accent || toolbar_icon_dark_ != theme.dark) {
+        new_toolbar = create_themed_app_icon(theme, toolbar_px);
+    }
+    // Taskbar/tray use the fixed violet artwork; only the in-app surfaces above
+    // the toolbar icon follow the live system accent.
+    const Theme external = fixed_violet_icon_theme();
+    // The external icons are fixed artwork: regenerating them only matters
+    // when the requested size changed (DPI), not on every theme change.
+    HICON new_small = nullptr;
+    HICON new_big = nullptr;
+    if (small_px != themed_small_px_)
+        new_small = create_themed_app_icon(external, small_px);
+    if (big_px != themed_big_px_)
+        new_big = create_themed_app_icon(external, big_px);
 
     if (hwnd_) {
         if (new_small) {
@@ -267,6 +330,9 @@ void MainWindow::apply_themed_icons(const Theme& theme)
         if (app_icon_)
             DestroyIcon(app_icon_);
         app_icon_ = new_toolbar;
+        toolbar_icon_px_ = toolbar_px;
+        toolbar_icon_accent_ = theme.accent;
+        toolbar_icon_dark_ = theme.dark;
     } else if (!app_icon_ && instance_) {
         app_icon_ = static_cast<HICON>(LoadImageW(instance_, MAKEINTRESOURCEW(101), IMAGE_ICON,
                                                   toolbar_px, toolbar_px, LR_DEFAULTCOLOR));
@@ -275,16 +341,22 @@ void MainWindow::apply_themed_icons(const Theme& theme)
         if (themed_icon_small_)
             DestroyIcon(themed_icon_small_);
         themed_icon_small_ = new_small;
+        themed_small_px_ = small_px;
     }
     if (new_big) {
         if (themed_icon_big_)
             DestroyIcon(themed_icon_big_);
         themed_icon_big_ = new_big;
+        themed_big_px_ = big_px;
     }
 }
 
 void MainWindow::destroy()
 {
+    if (shell_change_id_) {
+        SHChangeNotifyDeregister(shell_change_id_);
+        shell_change_id_ = 0;
+    }
     if (hwnd_ && IsWindow(hwnd_))
         DestroyWindow(hwnd_);
     hwnd_ = nullptr;
@@ -294,6 +366,7 @@ void MainWindow::destroy()
 void MainWindow::recreate_fonts()
 {
     fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : kZoomDefaultPercent);
+    caption_font_ = make_ui_font(12, 400, L"Segoe UI Variable Text", dpi_);
 }
 
 void MainWindow::on_font_scale_changed()
@@ -308,10 +381,12 @@ void MainWindow::on_font_scale_changed()
 void MainWindow::destroy_fonts()
 {
     fonts_ = UiFonts{};
+    caption_font_ = UiFont{};
     if (app_icon_) {
         DestroyIcon(app_icon_);
         app_icon_ = nullptr;
     }
+    toolbar_icon_px_ = 0;
     if (themed_icon_small_) {
         DestroyIcon(themed_icon_small_);
         themed_icon_small_ = nullptr;
@@ -320,6 +395,8 @@ void MainWindow::destroy_fonts()
         DestroyIcon(themed_icon_big_);
         themed_icon_big_ = nullptr;
     }
+    themed_small_px_ = 0;
+    themed_big_px_ = 0;
 }
 
 void MainWindow::show()
@@ -408,7 +485,25 @@ void MainWindow::layout()
     const bool minimal = app_->minimal_mode();
     const int W = client_w_;
     const int H = client_h_;
-    rc_toolbar_ = { 0, 0, W, s(56) };
+    const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
+    const int cap_btn_w = MulDiv(kCaptionButtonLogicalWidth, dpi_, 96);
+    const int icon_sz = MulDiv(kCaptionIconLogical, dpi_, 96);
+    const int icon_left = MulDiv(kCaptionIconLeftLogical, dpi_, 96);
+    rc_caption_ = { 0, 0, W, caption_h };
+    rc_caption_icon_ = { icon_left, (caption_h - icon_sz) / 2, icon_left + icon_sz,
+                         (caption_h + icon_sz) / 2 };
+    rc_caption_close_ = { std::max(0, W - cap_btn_w), 0, W, caption_h };
+    rc_caption_max_ = { std::max(0, W - 2 * cap_btn_w), 0, std::max(0, W - cap_btn_w),
+                        caption_h };
+    rc_caption_min_ = { std::max(0, W - 3 * cap_btn_w), 0, std::max(0, W - 2 * cap_btn_w),
+                        caption_h };
+    const int cap_title_left =
+        rc_caption_icon_.right + MulDiv(kCaptionIconTitleGapLogical, dpi_, 96);
+    const int cap_title_right = static_cast<int>(rc_caption_min_.left) -
+                                MulDiv(kCaptionTitleRightGapLogical, dpi_, 96);
+    rc_caption_title_ = { cap_title_left, 0, std::max(cap_title_left, cap_title_right),
+                          caption_h };
+    rc_toolbar_ = { 0, caption_h, W, caption_h + s(56) };
     rc_transport_ = { 0, H - s(92), W, H };
     const int body_top = rc_toolbar_.bottom;
     const int body_bottom = std::max<int>(body_top, rc_transport_.top);
@@ -484,30 +579,10 @@ void MainWindow::layout()
         rc_pane_header_ = { rc_pane_.left, rc_pane_.top, rc_pane_.right, rc_pane_.top + s(40) };
     }
 
-    // Toolbar: icon, wordmark, Full|Minimal toggle, buttons, search field,
-    // optional LightAPO chip.
-    const int cy = s(28);
-    rc_icon_ = { s(20), cy - s(10), s(20) + s(20), cy + s(10) };
-    const SIZE mark = text_measure(fonts_.wordmark, L"LightMusic");
-    const int mark_left = rc_icon_.right + s(8);
-    rc_wordmark_ = { mark_left, cy - s(14), mark_left + mark.cx + s(4), cy + s(14) };
-
-    // Segmented Full | Minimal toggle (same pill pattern as Library | Explorer).
-    {
-        const auto scale = [this](int logical) { return s(logical); };
-        const SIZE full_sz = text_measure(fonts_.body_strong, L"Full");
-        const SIZE min_sz = text_measure(fonts_.body_strong, L"Minimal");
-        const int tog_h =
-            segmented_control_height(scale, std::max<int>(full_sz.cy, min_sz.cy));
-        const int full_w = segmented_control_width(scale, full_sz.cx, 50);
-        const int min_w = segmented_control_width(scale, min_sz.cx, 76);
-        const int left = rc_wordmark_.right + s(12);
-        const int top = cy - tog_h / 2;
-        rc_mode_toggle_ = { left, top, left + full_w + min_w, top + tog_h };
-        rc_toggle_full_ = { left, top, left + full_w, top + tog_h };
-        rc_toggle_minimal_ = { left + full_w, top, left + full_w + min_w, top + tog_h };
-    }
-
+    // Toolbar: Add Folder + Rescan above the Library sidebar (left), search
+    // across the main pane, and Full|Minimal + LightAPO + Settings above the
+    // Playlist sidebar (right). The caption already carries the app icon/title.
+    const int cy = rc_toolbar_.top + s(28);
     const int btn_h = s(32);
     const int btn_top = cy - btn_h / 2;
     rc_btn_add_ = RECT{};
@@ -515,41 +590,60 @@ void MainWindow::layout()
     rc_btn_minimal_folders_ = RECT{};
     rc_search_ = RECT{};
     rc_search_clear_ = RECT{};
+    int left_group_right = s(16);
     if (!minimal) {
         const SIZE add_sz = text_measure(fonts_.button, L"Add Folder");
-        rc_btn_add_ = { rc_mode_toggle_.right + s(12), btn_top,
-                        rc_mode_toggle_.right + s(12) + add_sz.cx + s(28), btn_top + btn_h };
+        rc_btn_add_ = { s(16), btn_top, s(16) + add_sz.cx + s(28), btn_top + btn_h };
         const SIZE rescan_sz = text_measure(fonts_.button, L"Rescan");
         rc_btn_rescan_ = { rc_btn_add_.right + s(8), btn_top,
                            rc_btn_add_.right + s(8) + rescan_sz.cx + s(28), btn_top + btn_h };
+        left_group_right = rc_btn_rescan_.right;
     } else {
         const SIZE folders_sz = text_measure(fonts_.button, L"Music Folders");
         const int bw = folders_sz.cx + s(16) + s(24) + s(6);
-        const int left = rc_mode_toggle_.right + s(12);
-        rc_btn_minimal_folders_ = { left, btn_top, left + bw, btn_top + btn_h };
+        rc_btn_minimal_folders_ = { s(16), btn_top, s(16) + bw, btn_top + btn_h };
+        left_group_right = rc_btn_minimal_folders_.right;
     }
 
-    rc_options_ = { W - s(16) - s(32), cy - s(16), W - s(16), cy + s(16) };
+    // Right group order: Full|Minimal, LightAPO chip, Settings gear.
+    rc_options_ = { W - s(16) - s(32), cy - s(15), W - s(16), cy + s(15) };
+    const int gap = s(12);
+    const int group_right = rc_options_.left - gap;
+    const auto scale = [this](int logical) { return s(logical); };
+    const SIZE full_sz = text_measure(fonts_.body_strong, L"Full");
+    const SIZE min_sz = text_measure(fonts_.body_strong, L"Minimal");
+    const int tog_h = segmented_control_height(scale, std::max<int>(full_sz.cy, min_sz.cy));
+    const int full_w = segmented_control_width(scale, full_sz.cx, 50);
+    const int min_w = segmented_control_width(scale, min_sz.cx, 76);
+    const int toggle_w = full_w + min_w;
+
     rc_chip_ = RECT{};
-    const int chip_right = rc_options_.left - s(12);
-    const int chip_min_left =
-        (minimal ? rc_btn_minimal_folders_.right : rc_btn_rescan_.right) + s(8);
+    int chip_w = 0;
     if (app_->lightapo().installed) {
         const std::wstring chip_text = app_->lightapo_chip_text();
         const SIZE chip_sz = text_measure(fonts_.small_strong, chip_text);
         const int desired_w =
             std::clamp<int>(static_cast<int>(chip_sz.cx) + s(24), s(90), s(320));
-        const int avail = chip_right - chip_min_left;
-        if (avail >= s(48)) {
-            const int chip_w = std::min(desired_w, avail);
-            rc_chip_ = { chip_right - chip_w, cy - s(14), chip_right, cy + s(14) };
-        }
+        const int min_left =
+            minimal ? left_group_right + s(12)
+                    : left_group_right + s(16) + s(120) + s(16);
+        const int max_chip = group_right - gap - toggle_w - min_left;
+        if (max_chip >= s(48))
+            chip_w = std::min(desired_w, max_chip);
     }
+    const int toggle_right = group_right - (chip_w > 0 ? chip_w + gap : 0);
+    const int toggle_left = toggle_right - toggle_w;
+    const int toggle_top = cy - tog_h / 2;
+    rc_mode_toggle_ = { toggle_left, toggle_top, toggle_left + toggle_w, toggle_top + tog_h };
+    rc_toggle_full_ = { toggle_left, toggle_top, toggle_left + full_w, toggle_top + tog_h };
+    rc_toggle_minimal_ = { toggle_left + full_w, toggle_top, toggle_left + toggle_w,
+                           toggle_top + tog_h };
+    if (chip_w > 0)
+        rc_chip_ = { group_right - chip_w, cy - s(14), group_right, cy + s(14) };
+
     if (!minimal) {
-        int search_right = chip_right;
-        if (app_->lightapo().installed && rc_chip_.right > rc_chip_.left)
-            search_right = rc_chip_.left - s(16);
-        const int search_left = rc_btn_rescan_.right + s(16);
+        int search_right = toggle_left - s(16);
+        const int search_left = left_group_right + s(16);
         if (search_right - search_left < s(120))
             search_right = std::min(W - s(16), search_left + s(120));
         rc_search_ = { search_left, btn_top, std::max(search_left + s(80), search_right),
@@ -683,7 +777,15 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
         const Track* track = app_->visible_track(static_cast<int>(row));
         if (!track)
             continue;
-        const TrackSection section = track_section_for_track(*track, options);
+        TrackSection section = track_section_for_track(*track, options);
+        // Folder view sections are folders: show the folder leaf so section
+        // headers match the filesystem grouping even when tags differ.
+        const std::wstring folder = parent_folder_path(track->path);
+        if (!folder.empty()) {
+            const std::wstring leaf = path_display_name(folder);
+            if (!leaf.empty())
+                section.label = leaf;
+        }
         if (has_last && section.key == last_key)
             continue;
         last_key = section.key;
@@ -1250,6 +1352,17 @@ void MainWindow::on_columns_changed()
     invalidate_playlist();
 }
 
+void MainWindow::on_sort_mode_changed()
+{
+    if (!app_ || !hwnd_)
+        return;
+    sidebar_.resort_children();
+    sidebar_.ensure_visible();
+    on_view_changed(true, false);
+    if (IsWindowVisible(hwnd_))
+        UpdateWindow(hwnd_);
+}
+
 void MainWindow::on_playlist_sidebar_changed()
 {
     if (!app_ || !hwnd_)
@@ -1372,6 +1485,61 @@ void MainWindow::invalidate_for_control(int id)
 // Painting
 // ---------------------------------------------------------------------------
 
+int MainWindow::caption_button_at(POINT pt) const
+{
+    if (point_in(rc_caption_min_, pt))
+        return 1;
+    if (point_in(rc_caption_max_, pt))
+        return 2;
+    if (point_in(rc_caption_close_, pt))
+        return 3;
+    return 0;
+}
+
+void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
+{
+    if (rc_caption_.right <= rc_caption_.left || rc_caption_.bottom <= rc_caption_.top)
+        return;
+    canvas.fill_rect(rc_caption_.left, rc_caption_.top, rc_caption_.right,
+                     rc_caption_.bottom - 1, theme.bg);
+    canvas.fill_rect(rc_caption_.left, rc_caption_.bottom - 1, rc_caption_.right,
+                     rc_caption_.bottom, theme.border);
+    HICON icon = app_icon_ ? app_icon_ : themed_icon_small_;
+    if (icon) {
+        canvas.sync_gdi();
+        DrawIconEx(canvas.dc(), rc_caption_icon_.left - canvas.origin_x(),
+                   rc_caption_icon_.top - canvas.origin_y(), icon,
+                   rc_caption_icon_.right - rc_caption_icon_.left,
+                   rc_caption_icon_.bottom - rc_caption_icon_.top, 0, nullptr, DI_NORMAL);
+        GdiFlush();
+    }
+    const bool active = hwnd_ && GetActiveWindow() == hwnd_;
+    if (rc_caption_title_.right > rc_caption_title_.left) {
+        canvas.text(caption_font_, L"LightMusic v" LIGHTMUSIC_VERSION_WIDE, rc_caption_title_,
+                    DT_LEFT | DT_END_ELLIPSIS, active ? theme.text : theme.text2);
+    }
+    auto paint_button = [&](const RECT& r, int id, const wchar_t* glyph, bool close) {
+        if (r.right <= r.left)
+            return;
+        const bool hot = caption_hover_ == id;
+        const bool down = hot && caption_pressed_ == id;
+        if (hot) {
+            if (close)
+                canvas.fill_rect(r.left, r.top, r.right, r.bottom,
+                                 down ? style_accent_pressed(theme) : theme.bad);
+            else
+                canvas.fill_rect(r.left, r.top, r.right, r.bottom,
+                                 down ? style_press_fill(theme) : style_hover_fill(theme));
+        }
+        canvas.text(fonts_.icons_small, glyph, r, DT_CENTER,
+                    close && hot ? theme.on_accent : (hot ? theme.text : theme.text2));
+    };
+    paint_button(rc_caption_min_, 1, glyph::kMinimize, false);
+    paint_button(rc_caption_max_, 2, hwnd_ && IsZoomed(hwnd_) ? glyph::kRestore : glyph::kMaximize,
+                 false);
+    paint_button(rc_caption_close_, 3, glyph::kChromeClose, true);
+}
+
 void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 {
     auto S = [&canvas](int v) { return canvas.s(v); };
@@ -1380,15 +1548,6 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
     canvas.fill_rect(rc_toolbar_.left, rc_toolbar_.bottom - 1, rc_toolbar_.right,
                      rc_toolbar_.bottom, theme.border);
 
-    if (app_icon_) {
-        canvas.sync_gdi();
-        DrawIconEx(canvas.dc(), rc_icon_.left - canvas.origin_x(),
-                   rc_icon_.top - canvas.origin_y(), app_icon_,
-                   rc_icon_.right - rc_icon_.left, rc_icon_.bottom - rc_icon_.top, 0, nullptr,
-                   DI_NORMAL);
-        GdiFlush();
-    }
-    canvas.text(fonts_.wordmark, L"LightMusic", rc_wordmark_, DT_LEFT, theme.text);
     paint_toolbar_toggle(canvas, theme);
 
     // Primary button: Add Folder (accent).
@@ -1784,6 +1943,9 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                          theme.card);
     }
 
+    if (hits(rc_caption_))
+        paint_caption(canvas, theme);
+
     if (hits(rc_toolbar_))
         paint_toolbar(canvas, theme);
 
@@ -2013,6 +2175,13 @@ void MainWindow::update_hover(POINT pt)
     if (drag_ != DRAG_NONE || list_pressed_)
         return;
 
+    const int new_caption = caption_button_at(pt);
+    if (new_caption != caption_hover_) {
+        caption_hover_ = new_caption;
+        if (hwnd_)
+            InvalidateRect(hwnd_, &rc_caption_, FALSE);
+    }
+
     const int new_id = control_at(pt);
     if (new_id != hover_id_) {
         invalidate_for_control(hover_id_);
@@ -2105,6 +2274,18 @@ void MainWindow::update_hover(POINT pt)
 
 void MainWindow::reset_interaction_state(unsigned flags)
 {
+    if (flags & kResetPressed) {
+        if (caption_pressed_ != 0 && hwnd_) {
+            caption_pressed_ = 0;
+            InvalidateRect(hwnd_, &rc_caption_, FALSE);
+        }
+    }
+    if (flags & kResetHoverAll) {
+        if (caption_hover_ != 0 && hwnd_) {
+            caption_hover_ = 0;
+            InvalidateRect(hwnd_, &rc_caption_, FALSE);
+        }
+    }
     if (flags & kResetListPress)
         cancel_list_press();
     if (flags & kResetReleaseCapture) {
@@ -2140,6 +2321,12 @@ void MainWindow::reset_interaction_state(unsigned flags)
     }
     if (flags & kResetPressedId)
         pressed_id_ = ID_NONE;
+    if (flags & (kResetDrag | kResetDragMode)) {
+        if (drag_ == DRAG_SPLITTER && app_)
+            app_->set_sidebar_width(sidebar_w_logical_);
+        else if (drag_ == DRAG_SPLITTER_RIGHT && app_)
+            app_->set_playlist_sidebar_width(playlist_w_logical_);
+    }
     if (flags & kResetDrag) {
         drag_ = DRAG_NONE;
         drag_column_ = -1;
@@ -2192,10 +2379,20 @@ void MainWindow::on_mouse_down(POINT pt)
     if (!app_)
         return;
 
+    const int caption = caption_button_at(pt);
+    if (caption != 0) {
+        SetFocus(hwnd_);
+        caption_pressed_ = caption;
+        caption_hover_ = caption;
+        SetCapture(hwnd_);
+        InvalidateRect(hwnd_, &rc_caption_, FALSE);
+        return;
+    }
+
     const int id = control_at(pt);
     if (id == ID_SPLITTER) {
         drag_ = DRAG_SPLITTER;
-        sidebar_start_logical_ = sidebar_w_logical_;
+        sidebar_start_logical_ = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, dpi_);
         drag_start_x_ = pt.x;
         SetCapture(hwnd_);
         hover_id_ = ID_SPLITTER;
@@ -2204,7 +2401,7 @@ void MainWindow::on_mouse_down(POINT pt)
     }
     if (id == ID_SPLITTER_RIGHT) {
         drag_ = DRAG_SPLITTER_RIGHT;
-        playlist_start_logical_ = playlist_w_logical_;
+        playlist_start_logical_ = MulDiv(rc_playlist_.right - rc_playlist_.left, 96, dpi_);
         drag_start_x_ = pt.x;
         SetCapture(hwnd_);
         hover_id_ = ID_SPLITTER_RIGHT;
@@ -2725,6 +2922,27 @@ void MainWindow::on_mouse_up(POINT pt)
     if (!app_)
         return;
 
+    if (caption_pressed_ != 0) {
+        const int pressed = caption_pressed_;
+        caption_pressed_ = 0;
+        if (GetCapture() == hwnd_)
+            ReleaseCapture();
+        if (caption_button_at(pt) == pressed) {
+            if (pressed == 1) {
+                ShowWindow(hwnd_, SW_MINIMIZE);
+            } else if (pressed == 2) {
+                ShowWindow(hwnd_, IsZoomed(hwnd_) ? SW_RESTORE : SW_MAXIMIZE);
+            } else {
+                PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            }
+        }
+        caption_hover_ = caption_button_at(pt);
+        InvalidateRect(hwnd_, &rc_caption_, FALSE);
+        mouse_tracking_ = false;
+        update_hover(pt);
+        return;
+    }
+
     if (list_pressed_) {
         finish_list_press();
         mouse_tracking_ = false;
@@ -2754,6 +2972,10 @@ void MainWindow::on_mouse_up(POINT pt)
         } else if (finished == DRAG_SIDEBAR_THUMB) {
             sidebar_.set_scrollbar_active(false, false);
             sidebar_scrollbar_hot_ = false;
+        } else if (finished == DRAG_SPLITTER) {
+            app_->set_sidebar_width(sidebar_w_logical_);
+        } else if (finished == DRAG_SPLITTER_RIGHT) {
+            app_->set_playlist_sidebar_width(playlist_w_logical_);
         } else if (finished == DRAG_LIST_COLUMN) {
             if (app_->view_mode() != ViewMode::Radio) {
                 if (app_->explorer_mode())
@@ -3441,9 +3663,15 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     const std::wstring path = copy.path;
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
 
-    enum { CMD_PLAY = 1, CMD_REMOVE, CMD_COPY_PATH, CMD_REVEAL };
+    enum { CMD_PLAY = 1, CMD_REMOVE, CMD_COPY_PATH, CMD_REVEAL, CMD_OPEN_FOLDER, CMD_OPEN_ALBUM };
+    const std::wstring lower_path = to_lower_ascii(path);
+    const bool local_track =
+        lower_path.rfind(L"http://", 0) != 0 && lower_path.rfind(L"https://", 0) != 0;
+    const bool can_open_folder = app_->can_open_track_folder(path);
     std::vector<ThemedMenuSpec> specs = {
         { L"Play", CMD_PLAY },
+        { L"Open Folder", CMD_OPEN_FOLDER, false, false, can_open_folder },
+        { L"Open Album", CMD_OPEN_ALBUM, false, false, local_track },
         { L"Remove from Playlist", CMD_REMOVE },
         { L"", 0, true },
         make_add_to_playlist_spec(playlists),
@@ -3456,6 +3684,28 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     switch (cmd) {
     case CMD_PLAY:
         app_->play_queue_row(row);
+        break;
+    case CMD_OPEN_FOLDER:
+        if (can_open_folder) {
+            if (app_->minimal_mode()) {
+                minimal_folders_ = true;
+                minimal_library_view_ = true;
+            }
+            app_->open_track_folder(path);
+            if (app_->minimal_mode())
+                refresh_after_minimal_view_switch();
+        }
+        break;
+    case CMD_OPEN_ALBUM:
+        if (local_track) {
+            if (app_->minimal_mode()) {
+                minimal_folders_ = true;
+                minimal_library_view_ = true;
+            }
+            app_->open_track_album(copy);
+            if (app_->minimal_mode())
+                refresh_after_minimal_view_switch();
+        }
         break;
     case CMD_REMOVE:
         app_->remove_queue_row(row);
@@ -3907,6 +4157,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
 {
     if (!app_)
         return IDC_ARROW;
+    if (point_in(rc_caption_, pt))
+        return IDC_ARROW;
     if (drag_ == DRAG_SPLITTER || drag_ == DRAG_SPLITTER_RIGHT ||
         drag_ == DRAG_LIST_COLUMN || drag_ == DRAG_PLAYLIST_COLUMN) {
         return IDC_SIZEWE;
@@ -4028,16 +4280,91 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             app_->on_taskbar_created();
         return 0;
     }
+    if (msg == shell_change_message()) {
+        ITEMIDLIST** pidls = nullptr;
+        LONG event_id = 0;
+        HANDLE lock = SHChangeNotification_Lock(reinterpret_cast<HANDLE>(wparam),
+                                                static_cast<DWORD>(lparam), &pidls, &event_id);
+        if (lock) {
+            SHChangeNotification_Unlock(lock);
+            if (event_id == SHCNE_CREATE || event_id == SHCNE_RENAMEITEM ||
+                event_id == SHCNE_UPDATEITEM)
+                shell_integration::refresh_shortcut_icons();
+        }
+        return 0;
+    }
 
     switch (msg) {
+    case WM_NCCALCSIZE: {
+        if (wparam) {
+            auto* params = reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam);
+            // Client area covers the whole window (custom caption); keep the
+            // maximized window inside the monitor work area instead of the
+            // invisible resize-border overflow.
+            if (params && IsZoomed(hwnd_)) {
+                const UINT dpi = static_cast<UINT>(dpi_ > 0 ? dpi_ : 96);
+                const int pad_x = GetSystemMetricsForDpi(SM_CXFRAME, dpi) +
+                                  GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                const int pad_y = GetSystemMetricsForDpi(SM_CYFRAME, dpi) +
+                                  GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+                params->rgrc[0].left += pad_x;
+                params->rgrc[0].right -= pad_x;
+                params->rgrc[0].top += pad_y;
+                params->rgrc[0].bottom -= pad_y;
+            }
+            return 0;
+        }
+        break;
+    }
+
+    case WM_NCHITTEST: {
+        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        ScreenToClient(hwnd_, &pt);
+        if (!IsZoomed(hwnd_)) {
+            RECT cr{};
+            GetClientRect(hwnd_, &cr);
+            const int border = MulDiv(kCaptionResizeLogical, dpi_, 96);
+            const bool left = pt.x < border;
+            const bool right = pt.x >= cr.right - border;
+            const bool top = pt.y < border;
+            const bool bottom = pt.y >= cr.bottom - border;
+            if (left && top)
+                return HTTOPLEFT;
+            if (right && top)
+                return HTTOPRIGHT;
+            if (left && bottom)
+                return HTBOTTOMLEFT;
+            if (right && bottom)
+                return HTBOTTOMRIGHT;
+            if (left)
+                return HTLEFT;
+            if (right)
+                return HTRIGHT;
+            if (top)
+                return HTTOP;
+            if (bottom)
+                return HTBOTTOM;
+        }
+        if (point_in(rc_caption_, pt)) {
+            if (caption_button_at(pt) != 0)
+                return HTCLIENT;
+            return HTCAPTION;
+        }
+        break;
+    }
+
+    case WM_ACTIVATE:
+        if (hwnd_)
+            InvalidateRect(hwnd_, &rc_caption_, FALSE);
+        break;
+
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
         const bool minimal = app_ && app_->minimal_mode();
-        RECT rc{ 0, 0, s(minimal ? kLogicalMinimalMinWidth : kLogicalMinWidth),
-                 s(minimal ? kLogicalMinimalMinHeight : kLogicalMinHeight) };
-        AdjustWindowRectExForDpi(&rc, WS_OVERLAPPEDWINDOW, FALSE, 0, static_cast<UINT>(dpi_));
-        info->ptMinTrackSize.x = rc.right - rc.left;
-        info->ptMinTrackSize.y = rc.bottom - rc.top;
+        const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
+        info->ptMinTrackSize.x = s(minimal ? kLogicalMinimalMinWidth : kLogicalMinWidth);
+        info->ptMinTrackSize.y =
+            s(minimal ? kLogicalMinimalMinHeight : kLogicalMinHeight) + caption_h;
         return 0;
     }
 
@@ -4143,10 +4470,34 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_SETTINGCHANGE:
-        if (lparam && lstrcmpiW(reinterpret_cast<LPCWSTR>(lparam), L"ImmersiveColorSet") == 0) {
-            if (app_)
-                app_->on_system_theme_changed();
+        // Windows uses different setting names for a manually selected
+        // accent and an accent derived from the desktop wallpaper. Reload on
+        // the broadcast and let App discard it when the effective theme did
+        // not change.
+        if (app_) {
+            app_->on_system_theme_changed();
+            // The accent palette registry write can land after the
+            // broadcast, so schedule one deferred re-read: a posted message
+            // is processed later in this queue, never a timer or polling
+            // loop, and the reload itself is discarded when nothing changed.
+            PostMessageW(hwnd_, WM_APP_THEME_RECHECK, 0, 0);
         }
+        return 0;
+
+    case WM_THEMECHANGED:
+    case WM_SYSCOLORCHANGE:
+        if (app_)
+            app_->on_system_theme_changed();
+        return 0;
+
+    case WM_DWMCOLORIZATIONCOLORCHANGED:
+        if (app_)
+            app_->on_system_theme_changed();
+        return 0;
+
+    case WM_APP_THEME_RECHECK:
+        if (app_)
+            app_->on_system_theme_changed();
         return 0;
 
     case WM_DPICHANGED:

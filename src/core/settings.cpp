@@ -172,6 +172,9 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"window_w", settings.window_w);
     int_line(L"window_h", settings.window_h);
     int_line(L"playlist_sidebar", settings.playlist_sidebar ? 1 : 0);
+    int_line(L"sidebar_width", settings.sidebar_width);
+    int_line(L"playlist_sidebar_width", settings.playlist_sidebar_width);
+    int_line(L"sort_numbered_first", settings.sort_numbered_first ? 1 : 0);
     int_line(L"explorer_view", settings.explorer_view ? 1 : 0);
     int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
     int_line(L"visible_columns",
@@ -267,6 +270,14 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_window_size(value, 480, kWindowDefaultHeight, settings.window_h);
         } else if (key == L"playlist_sidebar") {
             apply_bool(value, true, settings.playlist_sidebar);
+        } else if (key == L"sidebar_width") {
+            apply_int_clamped(value, kSidebarWidthMin, kSidebarWidthMax, kSidebarWidthDefault,
+                              settings.sidebar_width);
+        } else if (key == L"playlist_sidebar_width") {
+            apply_int_clamped(value, kPlaylistWidthMin, kPlaylistWidthMax, kPlaylistWidthDefault,
+                              settings.playlist_sidebar_width);
+        } else if (key == L"sort_numbered_first") {
+            apply_bool(value, true, settings.sort_numbered_first);
         } else if (key == L"explorer_view") {
             apply_bool(value, false, settings.explorer_view);
         } else if (key == L"minimal_mode") {

@@ -16,6 +16,12 @@ inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;
 inline constexpr int kSortColumnMax = 5;
 inline constexpr uint32_t kVisibleColumnsDefault = 0x1FFu;
+inline constexpr int kSidebarWidthDefault = 230;
+inline constexpr int kSidebarWidthMin = 160;
+inline constexpr int kSidebarWidthMax = 420;
+inline constexpr int kPlaylistWidthDefault = 280;
+inline constexpr int kPlaylistWidthMin = 200;
+inline constexpr int kPlaylistWidthMax = 420;
 
 struct UserRadio {
     std::wstring name;
@@ -35,6 +41,9 @@ struct AppSettings {
     int window_w = kWindowDefaultWidth;
     int window_h = kWindowDefaultHeight;
     bool playlist_sidebar = true; // right Playlist sidebar visible
+    int sidebar_width = kSidebarWidthDefault;           // left source sidebar (logical px)
+    int playlist_sidebar_width = kPlaylistWidthDefault; // right playlist sidebar (logical px)
+    bool sort_numbered_first = true; // numbered folders/files before unnumbered specials
     bool explorer_view = false; // optional Explorer (folder) view; default standard library
     bool minimal_mode = false; // playlist-only window (no library)
     uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all

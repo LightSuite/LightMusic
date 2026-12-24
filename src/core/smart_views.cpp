@@ -422,8 +422,7 @@ void note_variant(std::map<std::wstring, VariantInfo>& variants, const std::wstr
 
 int compare_exact(const std::wstring& a, const std::wstring& b)
 {
-    const int c = a.compare(b);
-    return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    return text_fold_compare(a, b);
 }
 
 // Sort key shown for sentinel groups is their display constant, so Unknown

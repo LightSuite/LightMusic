@@ -34,6 +34,7 @@
 
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
 constexpr UINT WM_APP_ARTWORK_READY = WM_APP + 3;
+constexpr UINT WM_APP_THEME_RECHECK = WM_APP + 4;
 
 // Global multimedia-key hotkeys (RegisterHotKey on the main window, work while
 // the app is unfocused or hidden in the tray).
@@ -176,6 +177,8 @@ public:
     void set_library_column_widths(std::vector<int> widths);
     void set_explorer_column_widths(std::vector<int> widths);
     void set_playlist_column_widths(std::vector<int> widths);
+    void set_sidebar_width(int width);
+    void set_playlist_sidebar_width(int width);
     void toggle_playlist_sidebar();
 
     // Explorer (folder) view navigation and sorting.
@@ -254,6 +257,9 @@ public:
     const std::wstring& smart_view_artist() const { return smart_artist_; }
     void open_smart_group(SmartGroupKind kind, const std::wstring& name,
                           const std::wstring& artist);
+    void open_track_album(const Track& track);
+    bool can_open_track_folder(const std::wstring& file_path) const;
+    void open_track_folder(const std::wstring& file_path);
     std::vector<Track> smart_group_tracks(SmartGroupKind kind, const std::wstring& name,
                                           const std::wstring& artist) const;
     void play_smart_group(SmartGroupKind kind, const std::wstring& name,
@@ -288,6 +294,9 @@ public:
     // Pushes volume curve/fade/ReplayGain settings into the player.
     void apply_audio_settings();
     void update_tray_icon();
+    // Regenerates the accent-themed .ico in the data dir and repoints shell
+    // shortcut icons (Start Menu/Desktop/pinned taskbar) at it.
+    void update_shortcut_icon_file();
     void on_window_moved_or_resized();
     void save_window_state();
     void show_main();

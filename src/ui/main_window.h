@@ -38,15 +38,23 @@ public:
     static constexpr int kLogicalMinimalMinWidth = 440;
     static constexpr int kLogicalMinimalMinHeight = 340;
 
-    static constexpr int kSidebarDefaultLogical = 230;
-    static constexpr int kSidebarMinLogical = 160;
-    static constexpr int kSidebarMaxLogical = 420;
-    static constexpr int kPlaylistDefaultLogical = 280;
-    static constexpr int kPlaylistMinLogical = 200;
-    static constexpr int kPlaylistMaxLogical = 420;
+    static constexpr int kSidebarDefaultLogical = kSidebarWidthDefault;
+    static constexpr int kSidebarMinLogical = kSidebarWidthMin;
+    static constexpr int kSidebarMaxLogical = kSidebarWidthMax;
+    static constexpr int kPlaylistDefaultLogical = kPlaylistWidthDefault;
+    static constexpr int kPlaylistMinLogical = kPlaylistWidthMin;
+    static constexpr int kPlaylistMaxLogical = kPlaylistWidthMax;
     // Keep the library/explorer table readable: sidebars yield before the
     // main pane drops below this width (160 + 200 + 600 = 960 min window).
     static constexpr int kMainMinLogical = 600;
+    // Custom caption metrics (logical px, DPI-scaled only, independent of UI zoom).
+    static constexpr int kCaptionLogicalHeight = 36;
+    static constexpr int kCaptionButtonLogicalWidth = 46;
+    static constexpr int kCaptionIconLogical = 20;
+    static constexpr int kCaptionIconLeftLogical = 16;
+    static constexpr int kCaptionIconTitleGapLogical = 10;
+    static constexpr int kCaptionTitleRightGapLogical = 8;
+    static constexpr int kCaptionResizeLogical = 6;
 
     void create(App* app, HINSTANCE instance);
     void destroy();
@@ -65,6 +73,7 @@ public:
     void on_roots_changed();
     void on_saved_playlists_changed();
     void on_columns_changed();
+    void on_sort_mode_changed();
     void on_playlist_sidebar_changed();
     void on_minimal_mode_changed();
     void invalidate_all();
@@ -131,7 +140,9 @@ private:
     void layout();
     void init_artwork_ready_callback();
     void paint(HDC target, int width, int height, const RECT& dirty);
+    void paint_caption(Canvas& canvas, const Theme& theme);
     void paint_toolbar(Canvas& canvas, const Theme& theme);
+    int caption_button_at(POINT pt) const;
     void paint_pane_header(Canvas& canvas, const Theme& theme);
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
@@ -215,18 +226,29 @@ private:
     int sidebar_w_logical_ = kSidebarDefaultLogical;
     int playlist_w_logical_ = kPlaylistDefaultLogical;
     UiFonts fonts_;
+    UiFont caption_font_;
     HICON app_icon_ = nullptr;
     HICON themed_icon_small_ = nullptr;
     HICON themed_icon_big_ = nullptr;
+    COLORREF toolbar_icon_accent_ = 0;
+    int toolbar_icon_px_ = 0;
+    bool toolbar_icon_dark_ = false;
+    int themed_small_px_ = 0;
+    int themed_big_px_ = 0;
+    ULONG shell_change_id_ = 0;
 
     TrackList track_list_;
     SourceSidebar sidebar_;
     PlaylistSidebar playlist_;
     Transport transport_;
 
+    RECT rc_caption_{};
+    RECT rc_caption_icon_{};
+    RECT rc_caption_title_{};
+    RECT rc_caption_min_{};
+    RECT rc_caption_max_{};
+    RECT rc_caption_close_{};
     RECT rc_toolbar_{};
-    RECT rc_icon_{};
-    RECT rc_wordmark_{};
     RECT rc_btn_add_{};
     RECT rc_btn_rescan_{};
     RECT rc_btn_minimal_folders_{};
@@ -257,6 +279,8 @@ private:
 
     int hover_id_ = ID_NONE;
     int pressed_id_ = ID_NONE;
+    int caption_hover_ = 0;   // 1 minimize, 2 maximize/restore, 3 close
+    int caption_pressed_ = 0;
     int hover_crumb_ = -1;
     TransportControl hover_transport_ = TransportControl::None;
     TransportControl pressed_transport_ = TransportControl::None;

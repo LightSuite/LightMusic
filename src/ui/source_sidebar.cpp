@@ -385,6 +385,34 @@ void SourceSidebar::toggle_expanded(size_t root)
     restore_anchor(anchor);
 }
 
+void SourceSidebar::resort_children()
+{
+    bool changed = false;
+    for (Root& node : roots_) {
+        if (!node.loaded)
+            continue;
+        std::vector<Child> sorted = node.children;
+        std::sort(sorted.begin(), sorted.end(), [](const Child& a, const Child& b) {
+            const int cmp = text_name_compare(a.name, b.name);
+            return cmp != 0 ? cmp < 0 : a.path < b.path;
+        });
+        if (sorted.size() != node.children.size()) {
+            node.children = std::move(sorted);
+            changed = true;
+            continue;
+        }
+        for (size_t i = 0; i < sorted.size(); ++i) {
+            if (!path_equals(sorted[i].path, node.children[i].path)) {
+                changed = true;
+                break;
+            }
+        }
+        node.children = std::move(sorted);
+    }
+    if (changed)
+        rebuild();
+}
+
 void SourceSidebar::load_children(size_t root)
 {
     if (root >= roots_.size())
@@ -414,7 +442,8 @@ void SourceSidebar::load_children(size_t root)
 
     std::sort(node.children.begin(), node.children.end(),
               [](const Child& a, const Child& b) {
-                  return text_fold_compare(a.name, b.name) < 0;
+                  const int cmp = text_name_compare(a.name, b.name);
+                  return cmp != 0 ? cmp < 0 : a.path < b.path;
               });
 }
 

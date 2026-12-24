@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "core/explorer.h"
+#include "core/text_fold.h"
 
 namespace {
 
@@ -76,6 +77,39 @@ void run_explorer_tests()
     // Unknown folder / empty folder path.
     CHECK(list_folder_entries(tracks, L"F:\\SoulseekQt\\Missing").empty());
     CHECK(list_folder_entries(tracks, L"").empty());
+
+    // Natural ordering for sibling folders and files (Vol 2 before Vol 10).
+    std::vector<Track> numbered = {
+        make_track(L"F:\\Music\\Trance In Motion vol  (10)\\mix.mp3"),
+        make_track(L"F:\\Music\\Trance In Motion vol  (2)\\mix.mp3"),
+        make_track(L"F:\\Music\\Trance In Motion vol  (1)\\mix.mp3"),
+    };
+    auto numbered_entries = list_folder_entries(numbered, L"F:\\Music");
+    CHECK_EQ(numbered_entries.size(), 3u);
+    if (numbered_entries.size() == 3) {
+        CHECK_EQ(numbered_entries[0].name, std::wstring(L"Trance In Motion vol  (1)"));
+        CHECK_EQ(numbered_entries[1].name, std::wstring(L"Trance In Motion vol  (2)"));
+        CHECK_EQ(numbered_entries[2].name, std::wstring(L"Trance In Motion vol  (10)"));
+    }
+    // Numbered folders come before unnumbered specials (toggleable setting).
+    std::vector<Track> with_special = numbered;
+    with_special.push_back(make_track(L"F:\\Music\\Trance In Motion (Special Mix)\\mix.mp3"));
+    auto special_entries = list_folder_entries(with_special, L"F:\\Music");
+    CHECK_EQ(special_entries.size(), 4u);
+    if (special_entries.size() == 4) {
+        CHECK_EQ(special_entries[0].name, std::wstring(L"Trance In Motion vol  (1)"));
+        CHECK_EQ(special_entries[1].name, std::wstring(L"Trance In Motion vol  (2)"));
+        CHECK_EQ(special_entries[2].name, std::wstring(L"Trance In Motion vol  (10)"));
+        CHECK_EQ(special_entries[3].name, std::wstring(L"Trance In Motion (Special Mix)"));
+    }
+    text_set_numbered_first(false);
+    auto alpha_entries = list_folder_entries(with_special, L"F:\\Music");
+    CHECK_EQ(alpha_entries.size(), 4u);
+    if (alpha_entries.size() == 4) {
+        CHECK_EQ(alpha_entries[0].name, std::wstring(L"Trance In Motion (Special Mix)"));
+        CHECK_EQ(alpha_entries[1].name, std::wstring(L"Trance In Motion vol  (1)"));
+    }
+    text_set_numbered_first(true);
 
     // relative_path_segments for the breadcrumb.
     auto segs = relative_path_segments(L"F:\\SoulseekQt", L"F:\\SoulseekQt\\Korn\\Issues");

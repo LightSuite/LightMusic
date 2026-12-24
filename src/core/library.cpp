@@ -17,8 +17,7 @@ bool contains(const std::wstring& haystack, const std::wstring& needle)
 
 int compare_wstring(const std::wstring& a, const std::wstring& b)
 {
-    const int c = a.compare(b);
-    return c < 0 ? -1 : (c > 0 ? 1 : 0);
+    return text_fold_compare(a, b);
 }
 
 } // namespace
@@ -83,10 +82,10 @@ int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b
         c = compare_wstring(a.format_ext, b.format_ext);
         break;
     case TrackSortKey::Path:
-        c = compare_wstring(a.path, b.path);
+        c = text_path_compare(a.path, b.path);
         break;
     case TrackSortKey::Name:
-        c = compare_wstring(a.name, b.name);
+        c = text_name_compare(a.name, b.name);
         break;
     case TrackSortKey::Bitrate:
         c = a.bitrate_kbps < b.bitrate_kbps ? -1 : (a.bitrate_kbps > b.bitrate_kbps ? 1 : 0);
@@ -105,7 +104,7 @@ int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b
     if (c != 0) {
         return c;
     }
-    c = compare_wstring(a.path, b.path);
+    c = text_path_compare(a.path, b.path);
     if (c != 0) {
         return c;
     }

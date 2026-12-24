@@ -45,7 +45,8 @@ with LightAPO when installed.
   - `artwork.*` - embedded cover-art extraction (ID3/FLAC/MP4/Ogg/WAV/AIFF).
   - `format.*` - duration, sizes, bitrate, sample rate formatting.
   - `settings.*` - `AppSettings` INI parse/format (`playlist_sidebar`,
-    `explorer_view`, `minimal_mode`, `visible_columns`, `imported_file`).
+    `sidebar_width`, `playlist_sidebar_width`, `explorer_view`, `minimal_mode`,
+    `visible_columns`, `imported_file`).
 - `src\platform\` - Win32 integration:
   - `util.*` - QPC time, paths, file helpers.
   - `storage.*` - `%APPDATA%\LightMusic\config.ini` and `library.cache`
@@ -88,6 +89,16 @@ with LightAPO when installed.
 - Full | Minimal switch (`minimal_mode` in config.ini): Minimal shows the
   play queue full-width only (no library/sidebar/search).
 - Drag-and-drop targets: queue, saved playlist row, library/imported files.
+- Right playlist context menu: `Open Folder` (folder view in main, or Explorer
+  folder when Explorer mode is on) and `Open Album` (smart album view) for the
+  clicked track.
+- Global natural ordering: `text_fold_compare` sorts numeric runs by value and
+  ignores separators, so folders/files/tracks order as Vol 1, Vol 2, ... Vol 10;
+  `text_name_compare` (folders/files/paths/playlists) additionally puts numbered
+  names before unnumbered specials, controlled by `sort_numbered_first`
+  (default ON, toggle `Numbered items first` in Options); Library Folder view
+  groups sections by natural folder path, sorts tracks inside each folder by
+  natural file name, and labels sections with the folder leaf name.
 - Explorer (folder/path-first) mode is optional: toggled by
   `Library | Explorer` in the pane header, persisted as `explorer_view`
   (default off); standard Library view stays the default. Right-clicking the
