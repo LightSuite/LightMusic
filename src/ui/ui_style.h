@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 #include "gfx.h"
@@ -93,7 +94,27 @@ inline constexpr wchar_t kPause[] = L"\uE769";
 inline constexpr wchar_t kStop[] = L"\uE71A";
 inline constexpr wchar_t kPrev[] = L"\uE892";
 inline constexpr wchar_t kNext[] = L"\uE893";
+inline constexpr wchar_t kSettings[] = L"\uE713";
+inline constexpr wchar_t kMinimize[] = L"\uE921";
+inline constexpr wchar_t kChromeClose[] = L"\uE8BB";
+inline constexpr wchar_t kCheck[] = L"\uE73E";
 } // namespace glyph
+
+// Shared design tokens (logical px) for spacing, radii and segmented controls.
+namespace ui_metrics {
+inline constexpr int kSpaceXSmall = 4;
+inline constexpr int kSpaceSmall = 8;
+inline constexpr int kSpaceMedium = 12;
+inline constexpr int kSpaceLarge = 16;
+inline constexpr int kRadiusSmall = 6;
+inline constexpr int kRadiusControl = 8;
+inline constexpr int kRadiusChip = 14;
+inline constexpr int kRadiusRound = 16;
+inline constexpr int kSegmentPad = 3;
+inline constexpr int kSegmentTextPad = 24;
+inline constexpr int kSegmentMinHeight = 26;
+inline constexpr int kSegmentTextVPad = 10;
+} // namespace ui_metrics
 
 // Theme-derived colours shared by every custom-drawn surface.
 inline COLORREF style_hover_fill(const Theme& t)
@@ -155,4 +176,284 @@ inline COLORREF style_chip_hover(const Theme& t)
 inline COLORREF style_disabled(const Theme& t)
 {
     return blend_color(t.bg, t.text2, 0.45);
+}
+inline COLORREF style_disabled_glyph(const Theme& t)
+{
+    return blend_color(t.card, t.text2, 0.42);
+}
+inline COLORREF style_secondary_text(const Theme& t)
+{
+    return blend_color(t.text, t.text2, 0.35);
+}
+inline COLORREF style_header_hover(const Theme& t)
+{
+    return blend_color(style_header_bg(t), t.text, 0.07);
+}
+inline COLORREF style_crumb_hover(const Theme& t)
+{
+    return blend_color(t.card, t.text, t.dark ? 0.09 : 0.06);
+}
+inline COLORREF style_control_hover(const Theme& t)
+{
+    return blend_color(t.control, t.text, 0.10);
+}
+inline COLORREF style_accent_glow(const Theme& t, double intensity)
+{
+    return blend_color(t.bg, t.accent,
+                       std::clamp(intensity * (t.dark ? 1.2 : 1.0), 0.0, 1.0));
+}
+inline COLORREF style_accent_glow_text(const Theme& t)
+{
+    return blend_color(t.text, t.accent, 0.72);
+}
+inline COLORREF style_volume_track(const Theme& t)
+{
+    return blend_color(t.bg, t.track, 0.55);
+}
+inline COLORREF style_thumb_drag(const Theme& t)
+{
+    return blend_color(t.track, t.text, 0.35);
+}
+inline COLORREF style_switch_knob(const Theme& t)
+{
+    return t.dark ? t.text : t.card;
+}
+
+// Resolved button fills for idle/hover/pressed states.
+inline COLORREF style_primary_fill(const Theme& t, bool hot, bool down)
+{
+    return down ? style_accent_pressed(t) : (hot ? style_accent_hover(t) : t.accent);
+}
+inline COLORREF style_neutral_fill(const Theme& t, bool hot, bool down)
+{
+    return down ? style_press_fill(t) : (hot ? style_hover_fill(t) : t.control);
+}
+inline COLORREF style_toggle_text(const Theme& t, bool on)
+{
+    return on ? t.text : t.text2;
+}
+inline COLORREF style_toggle_icon(const Theme& t, bool on)
+{
+    return on ? t.accent : t.text2;
+}
+
+// Segmented pill control geometry helpers. `s` scales logical pixels to device px.
+template <typename ScaleFn>
+inline int segmented_control_height(const ScaleFn& s, int max_text_height)
+{
+    return std::max(s(ui_metrics::kSegmentMinHeight),
+                    max_text_height + s(ui_metrics::kSegmentTextVPad));
+}
+template <typename ScaleFn>
+inline int segmented_control_width(const ScaleFn& s, int text_width, int min_logical_width)
+{
+    return std::max(text_width + s(ui_metrics::kSegmentTextPad), s(min_logical_width));
+}
+
+// Horizontal slider helpers: fraction (0..1) from a client x over `track`, and
+// the matching x position for a fraction.
+inline double slider_fraction_at(int x, const RECT& track)
+{
+    const int width = std::max(1, static_cast<int>(track.right - track.left));
+    return std::clamp(static_cast<double>(x - track.left) / static_cast<double>(width), 0.0, 1.0);
+}
+inline int slider_x_for_fraction(const RECT& track, double frac)
+{
+    const int width = static_cast<int>(track.right - track.left);
+    return track.left + static_cast<int>(std::lround(std::clamp(frac, 0.0, 1.0) * width));
+}
+
+// Snaps a value to the nearest multiple of `step`, clamped to [min_value, max_value].
+inline int snap_step(int value, int step, int min_value, int max_value)
+{
+    const int clamped = std::clamp(value, min_value, max_value);
+    if (step <= 0)
+        return clamped;
+    const int snapped =
+        static_cast<int>(std::lround(static_cast<double>(clamped) / static_cast<double>(step))) *
+        step;
+    return std::clamp(snapped, min_value, max_value);
+}
+
+struct SegmentButton {
+    RECT rect{};
+    const wchar_t* label = nullptr;
+    bool active = false;
+    int id = 0;
+};
+
+// Two-segment pill (Library|Explorer, Full|Minimal) with accent active pill and
+// hover/press states for both segments.
+inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const UiFont& font,
+                                    const RECT& outer, const SegmentButton& first,
+                                    const SegmentButton& second, int hover_id, int pressed_id)
+{
+    if (outer.right <= outer.left)
+        return;
+    const int outer_h = outer.bottom - outer.top;
+    canvas.boxed(outer.left, outer.top, outer.right, outer.bottom, outer_h / 2, theme.control,
+                 theme.border);
+    const int pad = std::max(1, canvas.s(ui_metrics::kSegmentPad));
+    auto draw_segment = [&](const SegmentButton& segment) {
+        RECT sr = segment.rect;
+        InflateRect(&sr, -pad, -pad);
+        const int inner_r = (sr.bottom - sr.top) / 2;
+        const bool hot = hover_id == segment.id;
+        const bool down = hot && pressed_id == segment.id;
+        const wchar_t* label = segment.label ? segment.label : L"";
+        if (segment.active) {
+            const COLORREF fill = down ? style_accent_pressed(theme)
+                                       : (hot ? style_accent_hover(theme) : theme.accent);
+            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
+            canvas.text(font, label, sr, DT_CENTER, theme.on_accent);
+        } else {
+            if (hot)
+                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
+                                  style_hover_fill(theme));
+            canvas.text(font, label, sr, DT_CENTER, hot ? theme.text : theme.text2);
+        }
+    };
+    draw_segment(first);
+    draw_segment(second);
+}
+
+// Accent primary button (e.g. Add Folder): accent fill, on_accent label.
+inline void paint_primary_button(Canvas& canvas, const Theme& theme, const UiFont& font,
+                                 const RECT& rect, const std::wstring& label, bool hot, bool down,
+                                 int radius)
+{
+    canvas.round_fill(rect.left, rect.top, rect.right, rect.bottom, radius,
+                      style_primary_fill(theme, hot, down));
+    canvas.text(font, label, rect, DT_CENTER, theme.on_accent);
+}
+
+// Neutral bordered button (e.g. Rescan): control fill with border, text label.
+inline void paint_neutral_button(Canvas& canvas, const Theme& theme, const UiFont& font,
+                                 const RECT& rect, const std::wstring& label, bool hot, bool down,
+                                 int radius)
+{
+    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius,
+                 style_neutral_fill(theme, hot, down), theme.border);
+    canvas.text(font, label, rect, DT_CENTER, theme.text);
+}
+
+// Neutral boxed toggle button shape (e.g. Music Folders): selected state uses
+// chip-style selected fill and accent edge.
+inline void paint_toggle_button(Canvas& canvas, const Theme& theme, const RECT& rect, bool on,
+                                bool hot, bool down, int radius)
+{
+    const COLORREF fill = down ? style_press_fill(theme)
+                              : hot ? style_hover_fill(theme)
+                                    : on ? style_selected_card(theme) : theme.control;
+    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius, fill,
+                 on ? theme.accent : theme.border);
+}
+
+// Chip button (e.g. LightAPO status): active accent-tinted pill, inactive
+// bordered control pill, centered single-line label.
+inline void paint_chip_button(Canvas& canvas, const Theme& theme, const UiFont& font,
+                              const RECT& rect, const std::wstring& label, bool on, bool hot,
+                              int radius, int pad_x)
+{
+    if (on)
+        canvas.round_fill(rect.left, rect.top, rect.right, rect.bottom, radius,
+                          hot ? style_chip_hover(theme) : style_chip_bg(theme));
+    else
+        canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius,
+                     hot ? style_hover_fill(theme) : theme.control, theme.border);
+    RECT tr = rect;
+    tr.left += pad_x;
+    tr.right -= pad_x;
+    canvas.text(font, label, tr, DT_CENTER | DT_END_ELLIPSIS, on ? theme.accent : theme.text2);
+}
+
+// Ghost icon button (search clear, options gear, explorer Up): optional
+// hover/pressed fill without border or idle fill.
+inline void paint_ghost_icon_button(Canvas& canvas, const Theme& theme, const UiFont& font,
+                                    const RECT& rect, const wchar_t* glyph_text, bool hot, bool down,
+                                    bool enabled, int radius, bool control_hover = false)
+{
+    if (!enabled)
+        hot = false;
+    if (hot) {
+        const COLORREF fill = down ? style_press_fill(theme)
+                                   : (control_hover ? style_control_hover(theme)
+                                                    : style_hover_fill(theme));
+        canvas.round_fill(rect.left, rect.top, rect.right, rect.bottom, radius, fill);
+    }
+    const COLORREF fg = enabled ? (hot ? theme.text : theme.text2) : style_disabled_glyph(theme);
+    canvas.text(font, glyph_text, rect, DT_CENTER, fg);
+}
+
+// Pill toggle switch: accent track when on and enabled, Theme track otherwise,
+// knob derived from Theme tokens.
+inline void paint_switch(Canvas& canvas, const Theme& theme, const RECT& rect, bool on,
+                         bool enabled)
+{
+    const COLORREF track = on && enabled ? theme.accent : theme.track;
+    const COLORREF border = on && enabled ? theme.accent : theme.border;
+    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, (rect.bottom - rect.top) / 2,
+                 track, border);
+    const int cy = (rect.top + rect.bottom) / 2;
+    const int knob_r = (rect.bottom - rect.top) * 3 / 10;
+    const int cx = on && enabled ? rect.right - (rect.bottom - rect.top) / 2
+                                 : rect.left + (rect.bottom - rect.top) / 2;
+    canvas.fill_circle(cx, cy, knob_r, style_switch_knob(theme));
+}
+
+// Rounded checkbox: accent fill with check glyph when checked, control fill with
+// border when empty.
+inline void paint_checkbox(Canvas& canvas, const Theme& theme, const UiFont& icon_font,
+                           const RECT& box, bool checked, int radius)
+{
+    if (checked) {
+        canvas.round_fill(box.left, box.top, box.right, box.bottom, radius, theme.accent);
+        canvas.text(icon_font, glyph::kCheck, box, DT_CENTER, theme.on_accent);
+    } else {
+        canvas.boxed(box.left, box.top, box.right, box.bottom, radius, theme.control,
+                     theme.border);
+    }
+}
+
+// Input frame (EDIT container): control fill with border, accent ring on focus.
+inline void paint_edit_frame(Canvas& canvas, const Theme& theme, const RECT& frame, bool focused,
+                             int radius)
+{
+    const int thickness = focused ? std::max(1, canvas.s(2)) : 1;
+    canvas.ring(frame.left, frame.top, frame.right, frame.bottom, radius, thickness,
+                focused ? theme.accent : theme.border, theme.control);
+}
+
+// Horizontal slider: rounded track, accent fill up to `frac` (0..1), circular
+// knob (accent ring with background centre) and optional 25/50/75 tick marks.
+// `track` is the thin bar rect; callers centre it on their layout line.
+inline void paint_slider(Canvas& canvas, const Theme& theme, const RECT& track, double frac,
+                         bool enabled, bool hot, bool ticks)
+{
+    const int l = static_cast<int>(track.left);
+    const int r = static_cast<int>(track.right);
+    if (r <= l)
+        return;
+    const int cy = static_cast<int>(track.top + track.bottom) / 2;
+    const int half = std::max(1, static_cast<int>(track.bottom - track.top) / 2);
+    const double clamped = std::clamp(frac, 0.0, 1.0);
+    const int mid = slider_x_for_fraction(track, clamped);
+    if (ticks) {
+        const int tick_half = std::max(1, canvas.s(1));
+        for (int pct : { 25, 50, 75 }) {
+            const int tx = l + static_cast<int>(std::lround(pct / 100.0 * (r - l)));
+            canvas.round_fill(tx - tick_half, cy + canvas.s(6), tx + tick_half, cy + canvas.s(9),
+                              tick_half, style_disabled(theme));
+        }
+    }
+    canvas.round_fill(l, cy - half, r, cy + half, half,
+                      enabled ? theme.track : style_volume_track(theme));
+    if (!enabled)
+        return;
+    if (mid > l)
+        canvas.round_fill(l, cy - half, mid, cy + half, half, theme.accent);
+    const int outer = hot ? canvas.s(8) : canvas.s(7);
+    const int inner = canvas.s(3);
+    canvas.fill_circle(mid, cy, outer, theme.accent);
+    canvas.fill_circle(mid, cy, inner, theme.bg);
 }

@@ -7,14 +7,15 @@
 #include <cmath>
 #include <cstdio>
 #include <cwchar>
-#include <cwctype>
 
 #include <windowsx.h>
 
 #include "app.h"
 #include "app_version.h"
+#include "explorer.h"
 #include "format.h"
 #include "playlist_prompt.h"
+#include "sections.h"
 #include "playlist_store.h"
 #include "scan.h"
 
@@ -23,6 +24,35 @@ namespace {
 constexpr uint64_t kVolumeIndicatorMs = 1200;
 constexpr int kMenuNewPlaylist = 100;
 constexpr int kMenuPlaylistBase = 200;
+constexpr int kMaxPlaylistMenuEntries = 700;
+constexpr uint32_t kPlaylistVisibleColumnsMask =
+    (uint32_t{ 1 } << PlaylistSidebar::FCOL_COUNT) - 1u;
+
+static_assert(kAllColumnsMask == kVisibleColumnsDefault,
+              "Track list default column mask must match persisted settings");
+static_assert((kExplorerColumnsMask & ~kVisibleColumnsDefault) == 0,
+              "Explorer columns must fit in visible_columns");
+static_assert(static_cast<int>(COL_NUMBER) == static_cast<int>(PlaylistSidebar::FCOL_NUMBER) &&
+                  static_cast<int>(COL_TITLE) == static_cast<int>(PlaylistSidebar::FCOL_TITLE) &&
+                  static_cast<int>(COL_ARTIST) == static_cast<int>(PlaylistSidebar::FCOL_ARTIST) &&
+                  static_cast<int>(COL_ALBUM) == static_cast<int>(PlaylistSidebar::FCOL_ALBUM) &&
+                  static_cast<int>(COL_DURATION) ==
+                      static_cast<int>(PlaylistSidebar::FCOL_DURATION) &&
+                  static_cast<int>(COL_FORMAT) == static_cast<int>(PlaylistSidebar::FCOL_FORMAT),
+              "Playlist columns must match the shared visible_columns bit order");
+static_assert(kPlaylistVisibleColumnsMask == 0x3Fu,
+              "Playlist visible-column mask must cover the shared column bits");
+
+int shown_playlist_count(const std::vector<SavedPlaylist>& playlists)
+{
+    return static_cast<int>(
+        std::min(playlists.size(), static_cast<size_t>(kMaxPlaylistMenuEntries)));
+}
+
+bool is_add_to_playlist_command(int cmd, const std::vector<SavedPlaylist>& playlists)
+{
+    return cmd >= kMenuPlaylistBase && cmd < kMenuPlaylistBase + shown_playlist_count(playlists);
+}
 
 // Shared "Add to Playlist" submenu used by every track/folder/group menu so the
 // wording, ordering and playlist list stay identical across the app.
@@ -30,7 +60,7 @@ ThemedMenuSpec make_add_to_playlist_spec(const std::vector<SavedPlaylist>& playl
 {
     ThemedMenuSpec spec;
     spec.text = L"Add to Playlist";
-    const int shown = static_cast<int>(std::min(playlists.size(), size_t{ 700 }));
+    const int shown = shown_playlist_count(playlists);
     for (int i = 0; i < shown; ++i) {
         ThemedMenuSpec sub;
         sub.text = playlists[static_cast<size_t>(i)].name;
@@ -43,15 +73,29 @@ ThemedMenuSpec make_add_to_playlist_spec(const std::vector<SavedPlaylist>& playl
     return spec;
 }
 
-bool point_in(const RECT& r, POINT pt)
-{
-    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-}
-
-bool key_down(int vk)
-{
-    return (GetKeyState(vk) & 0x8000) != 0;
-}
+// Interaction state groups reset by MainWindow::reset_interaction_state. Keep
+// the per-site differences (drag, capture, list press/marquee) explicit.
+constexpr unsigned kResetMouseTracking = 1u << 0;
+constexpr unsigned kResetHoverId = 1u << 1;
+constexpr unsigned kResetTransportHover = 1u << 2;
+constexpr unsigned kResetSidebarRowHover = 1u << 3;
+constexpr unsigned kResetPlaylistRowHover = 1u << 4;
+constexpr unsigned kResetCrumbAndScrollHot = 1u << 5;
+constexpr unsigned kResetPressed = 1u << 6;
+constexpr unsigned kResetPressedId = 1u << 7;
+constexpr unsigned kResetDrag = 1u << 8;
+constexpr unsigned kResetDragMode = 1u << 9;
+constexpr unsigned kResetListPress = 1u << 10;
+constexpr unsigned kResetReleaseCapture = 1u << 11;
+constexpr unsigned kResetListPressFlags = 1u << 12;
+constexpr unsigned kResetWidgetHover = 1u << 13;
+constexpr unsigned kResetPlaylistHover = 1u << 14;
+constexpr unsigned kResetWidgetScrollbars = 1u << 15;
+constexpr unsigned kResetSidebarHot = 1u << 16;
+constexpr unsigned kResetPlaylistDragVisual = 1u << 17;
+constexpr unsigned kResetHoverAll = kResetHoverId | kResetTransportHover |
+                                    kResetSidebarRowHover | kResetPlaylistRowHover |
+                                    kResetCrumbAndScrollHot;
 
 std::wstring format_total_duration(double seconds)
 {
@@ -74,33 +118,6 @@ std::wstring prefixed_dir(const std::wstring& dir)
     if (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
         return dir;
     return dir + L"\\";
-}
-
-std::wstring trimmed_dir(const std::wstring& dir)
-{
-    std::wstring p = dir;
-    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/'))
-        p.pop_back();
-    return p;
-}
-
-bool same_path_ci(const std::wstring& a, const std::wstring& b)
-{
-    const std::wstring pa = trimmed_dir(a);
-    const std::wstring pb = trimmed_dir(b);
-    if (pa.size() != pb.size())
-        return false;
-    for (size_t i = 0; i < pa.size(); ++i) {
-        wchar_t ca = pa[i];
-        wchar_t cb = pb[i];
-        if (ca == L'/')
-            ca = L'\\';
-        if (cb == L'/')
-            cb = L'\\';
-        if (std::towlower(ca) != std::towlower(cb))
-            return false;
-    }
-    return true;
 }
 
 UINT taskbar_created_message()
@@ -276,7 +293,7 @@ void MainWindow::destroy()
 
 void MainWindow::recreate_fonts()
 {
-    fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : 120);
+    fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : kZoomDefaultPercent);
 }
 
 void MainWindow::on_font_scale_changed()
@@ -378,7 +395,9 @@ bool MainWindow::show_empty_action() const
     if (!app_ || app_->minimal_mode() || app_->row_count() != 0 || app_->has_roots())
         return false;
     // A saved playlist stays empty on its own terms; never offer "Add Folder" there.
-    return app_->explorer_mode() || app_->view_mode() != ViewMode::SavedPlaylist;
+    return app_->explorer_mode() ||
+           (app_->view_mode() != ViewMode::SavedPlaylist &&
+            app_->view_mode() != ViewMode::Radio);
 }
 
 void MainWindow::layout()
@@ -475,11 +494,13 @@ void MainWindow::layout()
 
     // Segmented Full | Minimal toggle (same pill pattern as Library | Explorer).
     {
+        const auto scale = [this](int logical) { return s(logical); };
         const SIZE full_sz = text_measure(fonts_.body_strong, L"Full");
         const SIZE min_sz = text_measure(fonts_.body_strong, L"Minimal");
-        const int tog_h = std::max<int>(s(26), std::max(full_sz.cy, min_sz.cy) + s(10));
-        const int full_w = std::max<int>(full_sz.cx + s(24), s(50));
-        const int min_w = std::max<int>(min_sz.cx + s(24), s(76));
+        const int tog_h =
+            segmented_control_height(scale, std::max<int>(full_sz.cy, min_sz.cy));
+        const int full_w = segmented_control_width(scale, full_sz.cx, 50);
+        const int min_w = segmented_control_width(scale, min_sz.cx, 76);
         const int left = rc_wordmark_.right + s(12);
         const int top = cy - tog_h / 2;
         rc_mode_toggle_ = { left, top, left + full_w + min_w, top + tog_h };
@@ -545,7 +566,7 @@ void MainWindow::layout()
     // Playlist columns share the first six visible_columns bits (same order
     // in TrackListColumn and PlaylistSidebar::FullColumn).
     if (app_)
-        playlist_.set_columns_mask(app_->settings().visible_columns & 0x3Fu);
+        playlist_.set_columns_mask(app_->settings().visible_columns & kPlaylistVisibleColumnsMask);
     playlist_.set_column_widths(app_->settings().playlist_column_widths);
     playlist_.set_bounds(rc_playlist_);
     if (app_)
@@ -554,11 +575,14 @@ void MainWindow::layout()
         playlist_.set_sort_state(app_->playlist_sort_column(), app_->playlist_sort_descending());
     if (!minimal || minimal_library_pane()) {
         layout_pane_header();
-        track_list_.set_explorer_mode(app_->explorer_mode());
+        const bool radio_view = app_->view_mode() == ViewMode::Radio;
+        track_list_.set_explorer_mode(app_->explorer_mode() && !radio_view);
+        track_list_.set_radio_mode(radio_view);
         track_list_.set_visible_columns(app_->settings().visible_columns);
-        track_list_.set_column_widths(app_->explorer_mode()
-                                          ? app_->settings().explorer_column_widths
-                                          : app_->settings().library_column_widths);
+        track_list_.set_column_widths(
+            radio_view ? std::vector<int>{}
+                       : (app_->explorer_mode() ? app_->settings().explorer_column_widths
+                                                : app_->settings().library_column_widths));
         track_list_.set_sections(current_track_sections(), app_->row_count());
         track_list_.set_bounds(RECT{ rc_pane_.left, rc_pane_header_.bottom, rc_pane_.right,
                                      rc_pane_.bottom });
@@ -620,19 +644,14 @@ void MainWindow::on_minimal_mode_changed()
 {
     if (!app_ || !hwnd_)
         return;
-    search_focused_ = false;
-    cancel_list_press();
-    hover_id_ = ID_NONE;
-    pressed_id_ = ID_NONE;
-    hover_playlist_row_ = -1;
-    playlist_.set_hover(-1);
+    set_search_focus(false);
+    reset_interaction_state(kResetListPress | kResetHoverId | kResetPressedId |
+                            kResetPlaylistRowHover | kResetPlaylistHover);
     minimal_folders_ = app_->minimal_mode();
     minimal_library_view_ = false;
     if (app_->minimal_mode()) {
         playlist_active_ = true;
-        hover_sidebar_ = SidebarHit{};
-        hover_row_ = -1;
-        hover_header_col_ = -1;
+        reset_interaction_state(kResetSidebarRowHover);
     } else {
         playlist_active_ = false;
     }
@@ -656,31 +675,22 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
     const size_t count = app_->row_count();
     if (count <= 1)
         return sections;
-    std::wstring last_folder;
+    const SmartViewOptions options{ &app_->settings().library_roots, true };
+    std::wstring last_key;
     bool has_last = false;
     for (size_t row = 0; row < count; ++row) {
         const Track* track = app_->visible_track(static_cast<int>(row));
         if (!track)
             continue;
-        const std::wstring folder = parent_folder_path(track->path);
-        if (has_last && same_path_ci(folder, last_folder))
+        const TrackSection section = track_section_for_track(*track, options);
+        if (has_last && section.key == last_key)
             continue;
-        last_folder = folder;
+        last_key = section.key;
         has_last = true;
-        std::wstring label;
-        if (!track->album.empty()) {
-            label = track->artist.empty() ? track->album : track->artist + L" - " + track->album;
-        } else {
-            std::wstring leaf = trimmed_dir(folder);
-            const size_t slash = leaf.find_last_of(L"\\/");
-            if (slash != std::wstring::npos)
-                leaf = leaf.substr(slash + 1);
-            label = leaf.empty() ? L"Unknown album" : leaf;
-        }
-        TrackListSection section;
-        section.row_start = static_cast<int>(row);
-        section.label = std::move(label);
-        sections.push_back(std::move(section));
+        TrackListSection out;
+        out.row_start = static_cast<int>(row);
+        out.label = section.label;
+        sections.push_back(std::move(out));
     }
     return sections;
 }
@@ -701,11 +711,12 @@ void MainWindow::layout_pane_header()
     const int cy = (top + bottom) / 2;
 
     // Segmented Library | Explorer toggle, right aligned in the pane header.
+    const auto scale = [this](int logical) { return s(logical); };
     const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
     const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
-    const int tog_h = std::max<int>(s(26), std::max(lib_sz.cy, exp_sz.cy) + s(10));
-    int lib_w = std::max<int>(lib_sz.cx + s(24), s(64));
-    int exp_w = std::max<int>(exp_sz.cx + s(24), s(72));
+    const int tog_h = segmented_control_height(scale, std::max<int>(lib_sz.cy, exp_sz.cy));
+    int lib_w = segmented_control_width(scale, lib_sz.cx, 64);
+    int exp_w = segmented_control_width(scale, exp_sz.cx, 72);
     const int tog_right = rc_pane_header_.right - s(16);
     rc_toggle_ = { tog_right - (lib_w + exp_w), cy - tog_h / 2, tog_right,
                    cy - tog_h / 2 + tog_h };
@@ -842,8 +853,8 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         const std::vector<std::wstring>& roots = app_->settings().library_roots;
         int root = -1;
         for (size_t i = 0; i < roots.size() && i < sidebar_.root_count(); ++i) {
-            if (same_path_ci(trimmed_dir(roots[i]), app_->explorer_root()) ||
-                same_path_ci(sidebar_.root_path(i), app_->explorer_root())) {
+            if (path_equals(roots[i], app_->explorer_root()) ||
+                path_equals(sidebar_.root_path(i), app_->explorer_root())) {
                 root = static_cast<int>(i);
                 break;
             }
@@ -852,7 +863,7 @@ SidebarSelection MainWindow::current_sidebar_selection() const
             const std::wstring& folder = app_->explorer_folder();
             for (size_t c = 0; c < sidebar_.child_count(static_cast<size_t>(root)); ++c) {
                 const std::wstring& child_path = sidebar_.child_path(static_cast<size_t>(root), c);
-                if (same_path_ci(child_path, folder) || path_is_within_folder(folder, child_path)) {
+                if (path_equals(child_path, folder) || path_is_within_folder(folder, child_path)) {
                     sel.kind = SidebarSelection::Child;
                     sel.root = static_cast<size_t>(root);
                     sel.child = c;
@@ -871,6 +882,11 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         sel.smart_kind = app_->smart_view_kind();
         sel.smart_name = app_->smart_view_name();
         sel.smart_artist = app_->smart_view_artist();
+        return sel;
+    }
+    if (app_->view_mode() == ViewMode::Radio) {
+        sel.kind = app_->radio_user_view() ? SidebarSelection::RadioUser
+                                           : SidebarSelection::RadioDefault;
         return sel;
     }
     if (app_->view_mode() == ViewMode::SavedPlaylist) {
@@ -921,6 +937,7 @@ void MainWindow::sync_sidebar()
     sidebar_.set_smart_groups(app_->smart_groups(SmartGroupKind::Artist),
                               app_->smart_groups(SmartGroupKind::Album),
                               app_->smart_groups(SmartGroupKind::Genre));
+    sidebar_.set_radio_counts(app_->radio_default_count(), app_->radio_user_count());
     sidebar_.set_selection(current_sidebar_selection());
 }
 
@@ -1173,10 +1190,29 @@ void MainWindow::reveal_playlist_track(int queue_row)
     invalidate_playlist();
 }
 
+void MainWindow::sync_timer_interval()
+{
+    if (!hwnd_ || !app_)
+        return;
+    const bool foreground = is_foreground_active();
+    const bool playing = app_->player_state() == PlayerState::Playing;
+    const bool scanning = app_->scanning();
+    int desired = 1000;
+    if (playing || scanning)
+        desired = foreground ? 100 : 250;
+    if (volume_indicator_until_ms_ != 0)
+        desired = 100;
+    if (desired != timer_interval_ms_) {
+        timer_interval_ms_ = desired;
+        SetTimer(hwnd_, 1, static_cast<UINT>(desired), nullptr);
+    }
+}
+
 void MainWindow::on_playback_changed()
 {
     if (!app_ || !hwnd_)
         return;
+    sync_timer_interval();
     sync_sidebar();
     invalidate_transport();
     if (!app_->minimal_mode() || minimal_library_pane())
@@ -1357,22 +1393,16 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
     if (!app_->minimal_mode()) {
         const bool hot = hover_id_ == ID_ADD_FOLDER;
         const bool down = pressed_id_ == ID_ADD_FOLDER && hot;
-        const COLORREF fill = down ? style_accent_pressed(theme)
-                                   : (hot ? style_accent_hover(theme) : theme.accent);
-        canvas.round_fill(rc_btn_add_.left, rc_btn_add_.top, rc_btn_add_.right, rc_btn_add_.bottom,
-                          S(8), fill);
-        canvas.text(fonts_.button, L"Add Folder", rc_btn_add_, DT_CENTER, theme.on_accent);
+        paint_primary_button(canvas, theme, fonts_.button, rc_btn_add_, L"Add Folder", hot, down,
+                             S(ui_metrics::kRadiusControl));
     }
 
     // Neutral button: Rescan.
     if (!app_->minimal_mode()) {
         const bool hot = hover_id_ == ID_RESCAN;
         const bool down = pressed_id_ == ID_RESCAN && hot;
-        const COLORREF fill = down ? style_press_fill(theme)
-                                   : (hot ? style_hover_fill(theme) : theme.control);
-        canvas.boxed(rc_btn_rescan_.left, rc_btn_rescan_.top, rc_btn_rescan_.right,
-                     rc_btn_rescan_.bottom, S(8), fill, theme.border);
-        canvas.text(fonts_.button, L"Rescan", rc_btn_rescan_, DT_CENTER, theme.text);
+        paint_neutral_button(canvas, theme, fonts_.button, rc_btn_rescan_, L"Rescan", hot, down,
+                             S(ui_metrics::kRadiusControl));
     }
 
     // Minimal mode: toggle the Music Folders sidebar.
@@ -1382,26 +1412,20 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
         const bool hot = hover_id_ == ID_MINIMAL_FOLDERS;
         const bool down = pressed_id_ == ID_MINIMAL_FOLDERS && hot;
         const bool on = minimal_folders_;
-        const COLORREF fill = down ? style_press_fill(theme)
-                              : hot ? style_hover_fill(theme)
-                              : on ? style_selected_card(theme)
-                                   : theme.control;
-        canvas.boxed(r.left, r.top, r.right, r.bottom, S(8), fill,
-                     on ? theme.accent : theme.border);
+        paint_toggle_button(canvas, theme, r, on, hot, down, S(ui_metrics::kRadiusControl));
         RECT ir{ r.left + S(10), r.top, r.left + S(26), r.bottom };
-        canvas.text(fonts_.icons, glyph::kFolder, ir, DT_CENTER,
-                    on ? theme.accent : theme.text2);
+        canvas.text(fonts_.icons, glyph::kFolder, ir, DT_CENTER, style_toggle_icon(theme, on));
         RECT tr{ r.left + S(30), r.top, r.right - S(10), r.bottom };
-        canvas.text(fonts_.button, L"Music Folders", tr, DT_LEFT,
-                    on ? theme.text : theme.text2);
+        canvas.text(fonts_.button, L"Music Folders", tr, DT_LEFT, style_toggle_text(theme, on));
     }
 
     // Search field (Full mode only).
     if (!app_->minimal_mode()) {
         const bool focused = search_focused_;
         const COLORREF edge = focused ? theme.accent : theme.border;
-        canvas.ring(rc_search_.left, rc_search_.top, rc_search_.right, rc_search_.bottom, S(8),
-                    focused ? std::max(1, S(2)) : 1, edge, theme.control);
+        canvas.ring(rc_search_.left, rc_search_.top, rc_search_.right, rc_search_.bottom,
+                    S(ui_metrics::kRadiusControl), focused ? std::max(1, S(2)) : 1, edge,
+                    theme.control);
         RECT gr{ rc_search_.left + S(10), rc_search_.top, rc_search_.left + S(34),
                  rc_search_.bottom };
         canvas.text(fonts_.icons, glyph::kSearch, gr, DT_CENTER,
@@ -1426,13 +1450,9 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 
         if (!filter.empty()) {
             const bool hot = hover_id_ == ID_SEARCH_CLEAR;
-            if (hot) {
-                canvas.round_fill(rc_search_clear_.left, rc_search_clear_.top,
-                                  rc_search_clear_.right, rc_search_clear_.bottom, S(6),
-                                  blend_color(theme.control, theme.text, 0.10));
-            }
-            canvas.text(fonts_.icons_small, glyph::kCancel, rc_search_clear_, DT_CENTER,
-                        hot ? theme.text : theme.text2);
+            paint_ghost_icon_button(canvas, theme, fonts_.icons_small, rc_search_clear_,
+                                    glyph::kCancel, hot, false, true,
+                                    S(ui_metrics::kRadiusSmall), true);
         }
     }
 
@@ -1441,28 +1461,15 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
         const std::wstring text = app_->lightapo_chip_text();
         const bool on = app_->lightapo_chip_active();
         const bool hot = hover_id_ == ID_CHIP;
-        if (on) {
-            canvas.round_fill(rc_chip_.left, rc_chip_.top, rc_chip_.right, rc_chip_.bottom, S(14),
-                              hot ? style_chip_hover(theme) : style_chip_bg(theme));
-        } else {
-            canvas.boxed(rc_chip_.left, rc_chip_.top, rc_chip_.right, rc_chip_.bottom, S(14),
-                         hot ? style_hover_fill(theme) : theme.control, theme.border);
-        }
-        RECT tr = rc_chip_;
-        tr.left += S(10);
-        tr.right -= S(10);
-        canvas.text(fonts_.small_strong, text, tr, DT_CENTER | DT_END_ELLIPSIS,
-                    on ? theme.accent : theme.text2);
+        paint_chip_button(canvas, theme, fonts_.small_strong, rc_chip_, text, on, hot,
+                          S(ui_metrics::kRadiusChip), S(10));
     }
 
     // Options gear (far right of the toolbar).
     if (rc_options_.right > rc_options_.left) {
         const bool hot = hover_id_ == ID_OPTIONS;
-        if (hot)
-            canvas.round_fill(rc_options_.left, rc_options_.top, rc_options_.right,
-                              rc_options_.bottom, S(16), style_hover_fill(theme));
-        canvas.text(fonts_.icons, L"\uE713", rc_options_, DT_CENTER,
-                    hot ? theme.text : theme.text2);
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_options_, glyph::kSettings, hot,
+                                false, true, S(ui_metrics::kRadiusRound));
     }
 
     // Indeterminate scanning bar along the toolbar's bottom edge: always
@@ -1491,68 +1498,24 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 
 void MainWindow::paint_mode_toggle(Canvas& canvas, const Theme& theme) const
 {
-    auto S = [&canvas](int v) { return canvas.s(v); };
     if (rc_toggle_.right <= rc_toggle_.left)
         return;
-    const int outer_h = rc_toggle_.bottom - rc_toggle_.top;
-    canvas.boxed(rc_toggle_.left, rc_toggle_.top, rc_toggle_.right, rc_toggle_.bottom,
-                 outer_h / 2, theme.control, theme.border);
-    const int pad = std::max(1, S(3));
-
     const bool exp = app_->explorer_mode();
-    auto draw_segment = [&](const RECT& r, const wchar_t* label, bool active, int id) {
-        RECT sr = r;
-        InflateRect(&sr, -pad, -pad);
-        const int inner_r = (sr.bottom - sr.top) / 2;
-        const bool hot = hover_id_ == id;
-        const bool down = hot && pressed_id_ == id;
-        if (active) {
-            const COLORREF fill = down ? style_accent_pressed(theme)
-                                       : (hot ? style_accent_hover(theme) : theme.accent);
-            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
-            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, theme.on_accent);
-        } else {
-            if (hot)
-                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
-                                  style_hover_fill(theme));
-            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, hot ? theme.text : theme.text2);
-        }
-    };
-    draw_segment(rc_toggle_library_, L"Library", !exp, ID_TOGGLE_LIBRARY);
-    draw_segment(rc_toggle_explorer_, L"Explorer", exp, ID_TOGGLE_EXPLORER);
+    const SegmentButton library{ rc_toggle_library_, L"Library", !exp, ID_TOGGLE_LIBRARY };
+    const SegmentButton explorer{ rc_toggle_explorer_, L"Explorer", exp, ID_TOGGLE_EXPLORER };
+    paint_segmented_control(canvas, theme, fonts_.body_strong, rc_toggle_, library, explorer,
+                            hover_id_, pressed_id_);
 }
 
 void MainWindow::paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const
 {
-    auto S = [&canvas](int v) { return canvas.s(v); };
     if (!app_ || rc_mode_toggle_.right <= rc_mode_toggle_.left)
         return;
-    const int outer_h = rc_mode_toggle_.bottom - rc_mode_toggle_.top;
-    canvas.boxed(rc_mode_toggle_.left, rc_mode_toggle_.top, rc_mode_toggle_.right,
-                 rc_mode_toggle_.bottom, outer_h / 2, theme.control, theme.border);
-    const int pad = std::max(1, S(3));
-
     const bool minimal = app_->minimal_mode();
-    auto draw_segment = [&](const RECT& r, const wchar_t* label, bool active, int id) {
-        RECT sr = r;
-        InflateRect(&sr, -pad, -pad);
-        const int inner_r = (sr.bottom - sr.top) / 2;
-        const bool hot = hover_id_ == id;
-        const bool down = hot && pressed_id_ == id;
-        if (active) {
-            const COLORREF fill = down ? style_accent_pressed(theme)
-                                       : (hot ? style_accent_hover(theme) : theme.accent);
-            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
-            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, theme.on_accent);
-        } else {
-            if (hot)
-                canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
-                                  style_hover_fill(theme));
-            canvas.text(fonts_.body_strong, label, sr, DT_CENTER, hot ? theme.text : theme.text2);
-        }
-    };
-    draw_segment(rc_toggle_full_, L"Full", !minimal, ID_TOGGLE_FULL);
-    draw_segment(rc_toggle_minimal_, L"Minimal", minimal, ID_TOGGLE_MINIMAL);
+    const SegmentButton full{ rc_toggle_full_, L"Full", !minimal, ID_TOGGLE_FULL };
+    const SegmentButton minimal_btn{ rc_toggle_minimal_, L"Minimal", minimal, ID_TOGGLE_MINIMAL };
+    paint_segmented_control(canvas, theme, fonts_.body_strong, rc_mode_toggle_, full, minimal_btn,
+                            hover_id_, pressed_id_);
 }
 
 std::wstring MainWindow::explorer_count_text() const
@@ -1600,13 +1563,8 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
         const bool up_enabled = app_->explorer_can_go_up();
         const bool up_hot = up_enabled && hover_id_ == ID_UP;
         const bool up_down = up_hot && pressed_id_ == ID_UP;
-        if (up_hot)
-            canvas.round_fill(rc_up_.left, rc_up_.top, rc_up_.right, rc_up_.bottom, S(6),
-                              up_down ? style_press_fill(theme) : style_hover_fill(theme));
-        const COLORREF up_color =
-            up_enabled ? (up_hot ? theme.text : theme.text2)
-                       : blend_color(theme.card, theme.text2, 0.42);
-        canvas.text(fonts_.icons, glyph::kUp, rc_up_, DT_CENTER, up_color);
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_up_, glyph::kUp, up_hot, up_down,
+                                up_enabled, S(ui_metrics::kRadiusSmall));
 
         const std::vector<std::wstring> segments = app_->explorer_breadcrumb_segments();
         if (segments.empty()) {
@@ -1628,8 +1586,8 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
                 const bool hot = hover_crumb_ == static_cast<int>(crumb.index);
                 if (hot)
                     canvas.round_fill(crumb.rect.left, crumb.rect.top, crumb.rect.right,
-                                      crumb.rect.bottom, S(6),
-                                      blend_color(theme.card, theme.text, theme.dark ? 0.09 : 0.06));
+                                      crumb.rect.bottom, S(ui_metrics::kRadiusSmall),
+                                      style_crumb_hover(theme));
                 RECT tr = crumb.rect;
                 tr.left += S(6);
                 tr.right -= S(6);
@@ -1667,8 +1625,11 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
 
     int x = left + tw + S(12);
     const std::wstring subtitle =
-        format_number(app_->view_count()) + L" tracks \u00B7 " +
-        format_total_duration(app_->view_duration_sec());
+        app_->view_mode() == ViewMode::Radio
+            ? format_number(app_->view_count()) +
+                  (app_->view_count() == 1 ? L" station" : L" stations")
+            : format_number(app_->view_count()) + L" tracks \u00B7 " +
+                  format_total_duration(app_->view_duration_sec());
     const SIZE ss = canvas.text_size(fonts_.subtitle, subtitle);
     const int avail = std::max(0, right_limit - x);
     const int sw = std::min<int>(ss.cx, avail);
@@ -1689,40 +1650,59 @@ TrackListEmptyState MainWindow::compute_empty_state() const
     TrackListEmptyState empty;
     if (!app_)
         return empty;
+
+    auto set = [&empty](const wchar_t* title, const wchar_t* hint) {
+        empty.title = title;
+        empty.hint = hint;
+    };
+    auto no_folders = [&set]() {
+        set(L"No music folders yet", L"Add a folder to build your library.");
+    };
+    auto scanning = [&set]() {
+        set(L"Scanning your music folders...",
+            L"Tracks will appear here as soon as the scan finishes.");
+    };
+    auto library_empty = [&set]() {
+        set(L"Library is empty", L"No supported audio files were found in your music folders.");
+    };
+    auto no_search_match = [&set]() {
+        set(L"No tracks match your search", L"Try a different search, or press Esc to clear.");
+    };
+    auto playlist_empty = [&set]() {
+        set(L"This playlist is empty", L"Right-click tracks and choose Add to Playlist.");
+    };
+
     if (app_->explorer_mode()) {
         if (!app_->has_roots()) {
-            empty.title = L"No music folders yet";
-            empty.hint = L"Add a folder to build your library.";
+            no_folders();
         } else if (app_->library_count() == 0) {
-            if (app_->scanning()) {
-                empty.title = L"Scanning your music folders...";
-                empty.hint = L"Tracks will appear here as soon as the scan finishes.";
-            } else {
-                empty.title = L"Library is empty";
-                empty.hint = L"No supported audio files were found in your music folders.";
-            }
+            if (app_->scanning())
+                scanning();
+            else
+                library_empty();
         } else if (!app_->filter_text().empty()) {
-            empty.title = L"No tracks match your search";
-            empty.hint = L"Try a different search, or press Esc to clear.";
+            no_search_match();
         } else if (app_->explorer_entries().empty()) {
-            if (app_->explorer_root().empty()) {
-                empty.title = L"No music folders yet";
-                empty.hint = L"Add a folder to build your library.";
-            } else {
-                empty.title = L"This folder has no audio files";
-                empty.hint = L"Try another folder or switch to Library.";
-            }
+            if (app_->explorer_root().empty())
+                no_folders();
+            else
+                set(L"This folder has no audio files",
+                    L"Try another folder or switch to Library.");
         }
         return empty;
     }
     if (view_mode_is_smart(app_->view_mode())) {
-        if (!app_->filter_text().empty()) {
-            empty.title = L"No tracks match your search";
-            empty.hint = L"Try a different search, or press Esc to clear.";
-        } else {
-            empty.title = L"No tracks in this group";
-            empty.hint = L"Pick another group on the left.";
-        }
+        if (!app_->filter_text().empty())
+            no_search_match();
+        else
+            set(L"No tracks in this group", L"Pick another group on the left.");
+        return empty;
+    }
+    if (app_->view_mode() == ViewMode::Radio) {
+        if (!app_->filter_text().empty())
+            no_search_match();
+        else if (app_->radio_user_view() && app_->row_count() == 0)
+            set(L"No custom radios yet", L"Use + next to RADIO to add a station.");
         return empty;
     }
     if (app_->view_mode() == ViewMode::SavedPlaylist) {
@@ -1730,38 +1710,26 @@ TrackListEmptyState MainWindow::compute_empty_state() const
         const bool raw_empty = active >= 0 &&
                                static_cast<size_t>(active) < app_->saved_playlists().size() &&
                                app_->saved_playlists()[static_cast<size_t>(active)].tracks.empty();
-        if (raw_empty) {
-            empty.title = L"This playlist is empty";
-            empty.hint = L"Right-click tracks and choose Add to Playlist.";
-        } else if (!app_->filter_text().empty()) {
-            empty.title = L"No tracks match your search";
-            empty.hint = L"Try a different search, or press Esc to clear.";
-        } else {
-            empty.title = L"This playlist is empty";
-            empty.hint = L"Right-click tracks and choose Add to Playlist.";
-        }
+        if (!raw_empty && !app_->filter_text().empty())
+            no_search_match();
+        else
+            playlist_empty();
         return empty;
     }
     if (!app_->has_roots()) {
-        empty.title = L"No music folders yet";
-        empty.hint = L"Add a folder to build your library.";
+        no_folders();
     } else if (app_->library_count() == 0) {
-        if (app_->scanning()) {
-            empty.title = L"Scanning your music folders...";
-            empty.hint = L"Tracks will appear here as soon as the scan finishes.";
-        } else {
-            empty.title = L"Library is empty";
-            empty.hint = L"No supported audio files were found in your music folders.";
-        }
+        if (app_->scanning())
+            scanning();
+        else
+            library_empty();
     } else if (!app_->filter_text().empty()) {
-        empty.title = L"No tracks match your search";
-        empty.hint = L"Try a different search, or press Esc to clear.";
+        no_search_match();
     } else if (app_->view_mode() == ViewMode::Folder) {
-        empty.title = L"No tracks in this folder";
-        empty.hint = L"Pick another folder on the left, or add music to it.";
+        set(L"No tracks in this folder",
+            L"Pick another folder on the left, or add music to it.");
     } else {
-        empty.title = L"Library is empty";
-        empty.hint = L"Add a folder to build your library.";
+        set(L"Library is empty", L"Add a folder to build your library.");
     }
     return empty;
 }
@@ -1771,11 +1739,8 @@ void MainWindow::paint_empty_action(Canvas& canvas, const Theme& theme) const
     auto S = [&canvas](int v) { return canvas.s(v); };
     const bool hot = hover_id_ == ID_EMPTY_ACTION;
     const bool down = pressed_id_ == ID_EMPTY_ACTION && hot;
-    const COLORREF fill = down ? style_accent_pressed(theme)
-                               : (hot ? style_accent_hover(theme) : theme.accent);
-    canvas.round_fill(rc_empty_action_.left, rc_empty_action_.top, rc_empty_action_.right,
-                      rc_empty_action_.bottom, S(8), fill);
-    canvas.text(fonts_.button, L"Add Folder", rc_empty_action_, DT_CENTER, theme.on_accent);
+    paint_primary_button(canvas, theme, fonts_.button, rc_empty_action_, L"Add Folder", hot, down,
+                         S(ui_metrics::kRadiusControl));
 }
 
 void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
@@ -1829,9 +1794,14 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const TrackListEmptyState empty = compute_empty_state();
             const PlayerState player_state = app_->player_state();
             const bool exp = app_->explorer_mode();
-            track_list_.paint(canvas, theme, fonts_, *app_,
-                              exp ? app_->explorer_sort_column() : app_->settings().sort_column,
-                              exp ? app_->explorer_sort_desc() : app_->settings().sort_descending,
+            const bool radio = app_->view_mode() == ViewMode::Radio;
+            const int sort_column =
+                radio ? app_->radio_sort_column()
+                      : (exp ? app_->explorer_sort_column() : app_->settings().sort_column);
+            const bool sort_desc =
+                radio ? app_->radio_sort_desc()
+                      : (exp ? app_->explorer_sort_desc() : app_->settings().sort_descending);
+            track_list_.paint(canvas, theme, fonts_, *app_, sort_column, sort_desc,
                               hover_header_col_, player_state == PlayerState::Playing, empty,
                               app_);
             if (show_empty_action())
@@ -1942,7 +1912,7 @@ void MainWindow::activate_control(int id)
         app_->rescan();
         break;
     case ID_SEARCH_CLEAR:
-        search_focused_ = true;
+        set_search_focus(true);
         app_->clear_filter();
         break;
     case ID_CHIP:
@@ -1955,10 +1925,18 @@ void MainWindow::activate_control(int id)
         app_->clear_queue();
         break;
     case ID_TOGGLE_LIBRARY:
+        if (app_->view_mode() == ViewMode::Radio || app_->radio_active()) {
+            app_->open_radio_all();
+            break;
+        }
         if (app_->explorer_mode())
             app_->set_explorer_view(false);
         break;
     case ID_TOGGLE_EXPLORER:
+        if (app_->view_mode() == ViewMode::Radio || app_->radio_active()) {
+            app_->open_radio_all();
+            break;
+        }
         if (!app_->explorer_mode())
             app_->set_explorer_view(true);
         break;
@@ -2067,6 +2045,15 @@ void MainWindow::update_hover(POINT pt)
         hover_sidebar_ = sh;
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
     }
+    const bool sidebar_scroll_hot =
+        point_in(rc_sidebar_, pt) && (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt));
+    if (sidebar_scroll_hot != sidebar_scrollbar_hot_ ||
+        drag_ == DRAG_SIDEBAR_THUMB) {
+        sidebar_scrollbar_hot_ = sidebar_scroll_hot;
+        sidebar_.set_scrollbar_active(sidebar_scroll_hot,
+                                       drag_ == DRAG_SIDEBAR_THUMB);
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+    }
 
     // Transport.
     const TransportControl tc = transport_.hit_test(pt, app_->transport_state());
@@ -2088,10 +2075,10 @@ void MainWindow::update_hover(POINT pt)
         track_list_.set_scrollbar_active(hot_scroll, drag_ == DRAG_LIST_THUMB);
         invalidate_list();
     }
+    const int resize_target =
+        app_->view_mode() == ViewMode::Radio ? -1 : track_list_.column_resize_target_at(pt);
     const int new_col =
-        hit.kind == TrackListHit::Header && track_list_.column_resize_target_at(pt) < 0
-            ? hit.column
-            : -1;
+        hit.kind == TrackListHit::Header && resize_target < 0 ? hit.column : -1;
     if (new_col != hover_header_col_) {
         hover_header_col_ = new_col;
         invalidate_list();
@@ -2119,30 +2106,87 @@ void MainWindow::update_hover(POINT pt)
     ensure_mouse_tracking();
 }
 
+void MainWindow::reset_interaction_state(unsigned flags)
+{
+    if (flags & kResetListPress)
+        cancel_list_press();
+    if (flags & kResetReleaseCapture) {
+        if (GetCapture() == hwnd_)
+            ReleaseCapture();
+    }
+    if (flags & kResetListPressFlags) {
+        list_pressed_ = false;
+        marquee_active_ = false;
+    }
+    if (flags & kResetMouseTracking)
+        mouse_tracking_ = false;
+    if (flags & kResetHoverId)
+        hover_id_ = ID_NONE;
+    if (flags & kResetTransportHover)
+        hover_transport_ = TransportControl::None;
+    if (flags & kResetSidebarRowHover) {
+        hover_sidebar_ = SidebarHit{};
+        hover_row_ = -1;
+        hover_header_col_ = -1;
+    }
+    if (flags & kResetPlaylistRowHover)
+        hover_playlist_row_ = -1;
+    if (flags & kResetCrumbAndScrollHot) {
+        hover_crumb_ = -1;
+        scrollbar_hot_ = false;
+        playlist_scrollbar_hot_ = false;
+        sidebar_scrollbar_hot_ = false;
+    }
+    if (flags & kResetPressed) {
+        pressed_id_ = ID_NONE;
+        pressed_transport_ = TransportControl::None;
+    }
+    if (flags & kResetPressedId)
+        pressed_id_ = ID_NONE;
+    if (flags & kResetDrag) {
+        drag_ = DRAG_NONE;
+        drag_column_ = -1;
+        playlist_drag_started_ = false;
+        playlist_drop_index_ = -1;
+    }
+    if (flags & kResetDragMode)
+        drag_ = DRAG_NONE;
+    if (flags & kResetPlaylistDragVisual)
+        playlist_.set_drag_state(false, -1, -1);
+    if (flags & kResetSidebarHot)
+        sidebar_scrollbar_hot_ = false;
+    if (flags & kResetWidgetHover) {
+        track_list_.set_hover(-1);
+        playlist_.set_hover(-1);
+    }
+    if (flags & kResetPlaylistHover)
+        playlist_.set_hover(-1);
+    if (flags & kResetWidgetScrollbars) {
+        track_list_.set_scrollbar_active(false, false);
+        playlist_.set_scrollbar_active(false, false);
+        sidebar_.set_scrollbar_active(false, false);
+    }
+}
+
+void MainWindow::set_search_focus(bool focused)
+{
+    if (search_focused_ == focused)
+        return;
+    search_focused_ = focused;
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+}
+
 void MainWindow::on_mouse_leave()
 {
     if (list_pressed_ || marquee_active_) {
-        cancel_list_press();
-        if (GetCapture() == hwnd_)
-            ReleaseCapture();
+        reset_interaction_state(kResetListPress | kResetReleaseCapture);
         invalidate_list();
     }
-    mouse_tracking_ = false;
+    reset_interaction_state(kResetMouseTracking);
     if (drag_ != DRAG_NONE)
         return;
-    hover_id_ = ID_NONE;
-    hover_transport_ = TransportControl::None;
-    hover_sidebar_ = SidebarHit{};
-    hover_row_ = -1;
-    hover_header_col_ = -1;
-    hover_playlist_row_ = -1;
-    hover_crumb_ = -1;
-    scrollbar_hot_ = false;
-    playlist_scrollbar_hot_ = false;
-    track_list_.set_hover(-1);
-    track_list_.set_scrollbar_active(false, false);
-    playlist_.set_hover(-1);
-    playlist_.set_scrollbar_active(false, false);
+    reset_interaction_state(kResetHoverAll | kResetWidgetHover | kResetWidgetScrollbars);
     invalidate_all();
 }
 
@@ -2172,7 +2216,7 @@ void MainWindow::on_mouse_down(POINT pt)
     }
     if (id != ID_NONE) {
         if (id == ID_SEARCH_CLEAR)
-            search_focused_ = true;
+            set_search_focus(true);
         if (id == ID_CLEAR_PLAYLIST)
             playlist_active_ = true;
         pressed_id_ = id;
@@ -2182,18 +2226,14 @@ void MainWindow::on_mouse_down(POINT pt)
     }
 
     if (point_in(rc_search_, pt)) {
-        search_focused_ = true;
-        InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+        set_search_focus(true);
         return;
     }
 
     // Breadcrumb segments in the pane header.
     const int crumb = crumb_at_point(pt);
     if (crumb >= 0) {
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         hover_crumb_ = -1;
         app_->explorer_open_breadcrumb_segment(static_cast<size_t>(crumb));
         return;
@@ -2201,14 +2241,14 @@ void MainWindow::on_mouse_down(POINT pt)
 
     // Sidebar.
     if (point_in(rc_sidebar_, pt)) {
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         if (sidebar_.thumb_hit(pt)) {
             drag_ = DRAG_SIDEBAR_THUMB;
             drag_grab_offset_ = pt.y - sidebar_.thumb_rect().top;
             SetCapture(hwnd_);
+            sidebar_scrollbar_hot_ = true;
+            sidebar_.set_scrollbar_active(true, true);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
         if (sidebar_.scrollbar_track_hit(pt)) {
@@ -2216,6 +2256,8 @@ void MainWindow::on_mouse_down(POINT pt)
             drag_grab_offset_ = (sidebar_.thumb_rect().bottom - sidebar_.thumb_rect().top) / 2;
             SetCapture(hwnd_);
             sidebar_.scroll_from_thumb_top(pt.y - drag_grab_offset_);
+            sidebar_scrollbar_hot_ = true;
+            sidebar_.set_scrollbar_active(true, true);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
@@ -2271,6 +2313,26 @@ void MainWindow::on_mouse_down(POINT pt)
                 minimal_library_view_ = true;
             app_->open_saved_playlist(static_cast<int>(hit.playlist));
             return;
+        case SidebarHit::LibraryHeader:
+            sidebar_.toggle_section(SidebarSection::Library);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::RadioHeader:
+            sidebar_.toggle_section(SidebarSection::Radio);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::PlaylistsHeader:
+            sidebar_.toggle_section(SidebarSection::Playlists);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::FoldersHeader:
+            sidebar_.toggle_section(SidebarSection::Folders);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
         case SidebarHit::SmartHeader:
             sidebar_.toggle_smart_expanded(hit.smart_kind);
             hover_sidebar_ = sidebar_.hit_test(pt);
@@ -2284,13 +2346,27 @@ void MainWindow::on_mouse_down(POINT pt)
                                    sidebar_.smart_group_name(hit.smart_kind, hit.smart_index),
                                    sidebar_.smart_group_artist(hit.smart_kind, hit.smart_index));
             return;
+        case SidebarHit::RadioDefault:
+            playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
+            app_->open_radio_all();
+            return;
+        case SidebarHit::RadioUser:
+            playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
+            app_->open_user_radios();
+            return;
+        case SidebarHit::RadioAdd:
+            prompt_add_user_radio();
+            return;
         case SidebarHit::PlaylistsAdd: {
             POINT screen{ hit.rect.left, hit.rect.bottom + s(2) };
             ClientToScreen(hwnd_, &screen);
             show_playlists_header_menu(screen);
             return;
         }
-        case SidebarHit::PlaylistsHeader:
         default:
             return;
         }
@@ -2298,12 +2374,11 @@ void MainWindow::on_mouse_down(POINT pt)
 
     // Track list.
     if (point_in(track_list_.bounds(), pt)) {
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         playlist_active_ = false;
-        const int resize_col = track_list_.column_resize_target_at(pt);
+        const int resize_col = app_->view_mode() == ViewMode::Radio
+                                   ? -1
+                                   : track_list_.column_resize_target_at(pt);
         if (resize_col >= 0) {
             drag_ = DRAG_LIST_COLUMN;
             drag_column_ = resize_col;
@@ -2357,10 +2432,7 @@ void MainWindow::on_mouse_down(POINT pt)
 
     // Right playlist sidebar.
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         playlist_active_ = true;
         const int resize_col = playlist_.column_resize_target_at(pt);
         if (resize_col >= 0) {
@@ -2417,10 +2489,7 @@ void MainWindow::on_mouse_down(POINT pt)
 
     // Transport bar.
     if (point_in(rc_transport_, pt)) {
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         const TransportState st = app_->transport_state();
         const TransportControl c = transport_.hit_test(pt, st);
         if (c == TransportControl::SeekTrack) {
@@ -2466,8 +2535,7 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     if (!app_)
         return;
     if (point_in(rc_search_, pt)) {
-        search_focused_ = true;
-        InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+        set_search_focus(true);
         return;
     }
     if (point_in(rc_sidebar_, pt)) {
@@ -2686,11 +2754,16 @@ void MainWindow::on_mouse_up(POINT pt)
             track_list_.set_scrollbar_active(false, false);
         } else if (finished == DRAG_PLAYLIST_THUMB) {
             playlist_.set_scrollbar_active(false, false);
+        } else if (finished == DRAG_SIDEBAR_THUMB) {
+            sidebar_.set_scrollbar_active(false, false);
+            sidebar_scrollbar_hot_ = false;
         } else if (finished == DRAG_LIST_COLUMN) {
-            if (app_->explorer_mode())
-                app_->set_explorer_column_widths(track_list_.column_widths());
-            else
-                app_->set_library_column_widths(track_list_.column_widths());
+            if (app_->view_mode() != ViewMode::Radio) {
+                if (app_->explorer_mode())
+                    app_->set_explorer_column_widths(track_list_.column_widths());
+                else
+                    app_->set_library_column_widths(track_list_.column_widths());
+            }
         } else if (finished == DRAG_PLAYLIST_COLUMN) {
             app_->set_playlist_column_widths(playlist_.column_widths());
         } else if (finished == DRAG_PLAYLIST_ROW) {
@@ -2877,8 +2950,8 @@ void MainWindow::on_key_down(WPARAM vk)
 {
     if (!app_)
         return;
-    const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
-    const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+    const bool ctrl = key_down(VK_CONTROL);
+    const bool shift = key_down(VK_SHIFT);
 
     if (ctrl) {
         if (vk == 'M') {
@@ -2896,8 +2969,7 @@ void MainWindow::on_key_down(WPARAM vk)
         if (app_->minimal_mode())
             return; // library/search shortcuts are inactive in minimal mode
         if (vk == 'F') {
-            search_focused_ = true;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+            set_search_focus(true);
             return;
         }
         if (vk == 'O') {
@@ -2924,8 +2996,7 @@ void MainWindow::on_key_down(WPARAM vk)
                 app_->clear_filter();
                 on_filter_edited();
             } else {
-                search_focused_ = false;
-                InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+                set_search_focus(false);
             }
             return;
         }
@@ -2948,8 +3019,7 @@ void MainWindow::on_key_down(WPARAM vk)
             return;
         }
         if (vk == VK_RETURN) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+            set_search_focus(false);
             play_selected();
             return;
         }
@@ -3093,7 +3163,7 @@ void MainWindow::on_wheel(POINT screen_pt, int delta)
     }
     if (point_in(rc_transport_, pt) && transport_.in_volume_hit(pt)) {
         const int old = app_->settings().volume;
-        const int next = std::clamp(old + steps * 5, 0, 100);
+        const int next = std::clamp(old + steps * kVolumeStep, 0, 100);
         if (next != old) {
             app_->set_volume(next, true);
             volume_indicator_until_ms_ = GetTickCount64() + kVolumeIndicatorMs;
@@ -3148,7 +3218,8 @@ void MainWindow::on_rbutton_up(POINT pt)
         return;
     }
     if (point_in(track_list_.header_rect(), pt)) {
-        show_column_menu(screen);
+        if (app_->view_mode() != ViewMode::Radio)
+            show_column_menu(screen);
         return;
     }
     if (point_in(track_list_.bounds(), pt)) {
@@ -3157,7 +3228,9 @@ void MainWindow::on_rbutton_up(POINT pt)
             playlist_active_ = false;
             if (!track_list_.is_selected(hit.row))
                 select_row(hit.row, false);
-            if (app_->explorer_mode()) {
+            if (app_->view_mode() == ViewMode::Radio) {
+                show_radio_row_menu(screen, hit.row);
+            } else if (app_->explorer_mode()) {
                 const ExplorerEntry& entry = app_->explorer_entry(static_cast<size_t>(hit.row));
                 if (entry.is_folder)
                     show_explorer_folder_menu(screen, hit.row);
@@ -3214,19 +3287,49 @@ void MainWindow::show_explorer_folder_menu(POINT screen_pt, int row)
         app_->add_folder_to_queue(entry.full_path);
         break;
     case kMenuNewPlaylist: {
-        std::wstring name;
-        if (prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
-                        name)) {
-            const int index = app_->create_saved_playlist(name);
-            if (index >= 0)
-                app_->add_folder_to_saved_playlist(index, entry.full_path);
-        }
+        const int index = prompt_create_saved_playlist();
+        if (index >= 0)
+            app_->add_folder_to_saved_playlist(index, entry.full_path);
         break;
     }
     default:
-        if (cmd >= kMenuPlaylistBase &&
-            cmd < kMenuPlaylistBase + static_cast<int>(playlists.size()))
+        if (is_add_to_playlist_command(cmd, playlists))
             app_->add_folder_to_saved_playlist(cmd - kMenuPlaylistBase, entry.full_path);
+        break;
+    }
+}
+
+void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
+{
+    if (!app_)
+        return;
+    const Track* track = app_->visible_track(row);
+    if (!track)
+        return;
+    const Track copy = *track;
+    const bool user_radio = app_->radio_user_view();
+    enum { CMD_PLAY = 1, CMD_COPY_URL, CMD_REMOVE };
+    std::vector<ThemedMenuSpec> specs = {
+        { L"Play", CMD_PLAY },
+        { L"Copy Stream URL", CMD_COPY_URL },
+    };
+    if (user_radio) {
+        specs.push_back({ L"", 0, true });
+        specs.push_back({ L"Remove Radio", CMD_REMOVE });
+    }
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    switch (cmd) {
+    case CMD_PLAY:
+        app_->play_visible_row(row);
+        break;
+    case CMD_COPY_URL:
+        app_->copy_to_clipboard(copy.path);
+        break;
+    case CMD_REMOVE:
+        if (user_radio)
+            app_->remove_user_radio(copy.path);
+        break;
+    default:
         break;
     }
 }
@@ -3242,7 +3345,6 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
     const bool in_saved_playlist =
         app_->view_mode() == ViewMode::SavedPlaylist && !app_->explorer_mode();
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
-    const int shown_playlists = static_cast<int>(std::min(playlists.size(), size_t{ 700 }));
 
     auto action_tracks = [this, &copy]() {
         std::vector<Track> tracks = selected_visible_tracks();
@@ -3319,17 +3421,13 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         break;
     }
     case kMenuNewPlaylist: {
-        std::wstring name;
-        if (prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"",
-                        L"Create", name)) {
-            const int index = app_->create_saved_playlist(name);
-            if (index >= 0)
-                app_->add_tracks_to_saved_playlist(index, action_tracks());
-        }
+        const int index = prompt_create_saved_playlist();
+        if (index >= 0)
+            app_->add_tracks_to_saved_playlist(index, action_tracks());
         break;
     }
     default:
-        if (cmd >= kMenuPlaylistBase && cmd < kMenuPlaylistBase + shown_playlists)
+        if (is_add_to_playlist_command(cmd, playlists))
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase, action_tracks());
         break;
     }
@@ -3345,7 +3443,6 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     const Track copy = *track;
     const std::wstring path = copy.path;
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
-    const int shown_playlists = static_cast<int>(std::min(playlists.size(), size_t{ 700 }));
 
     enum { CMD_PLAY = 1, CMD_REMOVE, CMD_COPY_PATH, CMD_REVEAL };
     std::vector<ThemedMenuSpec> specs = {
@@ -3373,17 +3470,13 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
         app_->reveal_in_explorer(path);
         break;
     case kMenuNewPlaylist: {
-        std::wstring name;
-        if (prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"",
-                        L"Create", name)) {
-            const int index = app_->create_saved_playlist(name);
-            if (index >= 0)
-                app_->add_tracks_to_saved_playlist(index, std::vector<Track>{ copy });
-        }
+        const int index = prompt_create_saved_playlist();
+        if (index >= 0)
+            app_->add_tracks_to_saved_playlist(index, std::vector<Track>{ copy });
         break;
     }
     default:
-        if (cmd >= kMenuPlaylistBase && cmd < kMenuPlaylistBase + shown_playlists)
+        if (is_add_to_playlist_command(cmd, playlists))
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase,
                                                std::vector<Track>{ copy });
         break;
@@ -3479,7 +3572,7 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
         app_->set_playlist_column_widths({});
     } else if (cmd >= 1 && cmd <= PlaylistSidebar::FCOL_COUNT) {
         const uint32_t next = mask ^ track_list_column_bit(cmd - 1);
-        if ((next & 0x3Fu) != 0)
+        if ((next & kPlaylistVisibleColumnsMask) != 0)
             app_->set_visible_columns(next);
     }
 }
@@ -3507,16 +3600,44 @@ void MainWindow::show_playlists_header_menu(POINT screen_pt)
     }
 }
 
-void MainWindow::prompt_new_saved_playlist()
+int MainWindow::prompt_create_saved_playlist()
+{
+    if (!app_)
+        return -1;
+    std::wstring name;
+    if (!prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
+                     name)) {
+        return -1;
+    }
+    return app_->create_saved_playlist(name);
+}
+
+void MainWindow::prompt_add_user_radio()
 {
     if (!app_)
         return;
     std::wstring name;
-    if (!prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
+    if (!prompt_text(hwnd_, app_->theme(), L"Add Radio", L"Station name", L"", L"Next",
                      name)) {
         return;
     }
-    const int index = app_->create_saved_playlist(name);
+    std::wstring label = L"Stream URL (http:// or https://)";
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        std::wstring url;
+        if (!prompt_text(hwnd_, app_->theme(), L"Add Radio", label, std::wstring(), L"Add",
+                         url, 512)) {
+            return;
+        }
+        std::wstring error;
+        if (app_->add_user_radio(name, url, &error))
+            return;
+        label = error.empty() ? L"Stream URL (http:// or https://)" : error;
+    }
+}
+
+void MainWindow::prompt_new_saved_playlist()
+{
+    const int index = prompt_create_saved_playlist();
     if (index >= 0)
         app_->open_saved_playlist(index);
 }
@@ -3586,6 +3707,10 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         return;
     if (hit.kind == SidebarHit::PlaylistsAdd || hit.kind == SidebarHit::PlaylistsHeader) {
         show_playlists_header_menu(screen_pt);
+        return;
+    }
+    if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
+        hit.kind == SidebarHit::RadioDefault || hit.kind == SidebarHit::RadioUser) {
         return;
     }
     if (hit.kind == SidebarHit::Playlist) {
@@ -3666,19 +3791,14 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         break;
     case kMenuNewPlaylist: {
         if (on_folder) {
-            std::wstring name;
-            if (prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
-                            name)) {
-                const int index = app_->create_saved_playlist(name);
-                if (index >= 0)
-                    app_->add_folder_to_saved_playlist(index, folder_path);
-            }
+            const int index = prompt_create_saved_playlist();
+            if (index >= 0)
+                app_->add_folder_to_saved_playlist(index, folder_path);
         }
         break;
     }
     default:
-        if (on_folder && cmd >= kMenuPlaylistBase &&
-            cmd < kMenuPlaylistBase + static_cast<int>(playlists.size()))
+        if (on_folder && is_add_to_playlist_command(cmd, playlists))
             app_->add_folder_to_saved_playlist(cmd - kMenuPlaylistBase, folder_path);
         break;
     }
@@ -3699,7 +3819,6 @@ void MainWindow::show_smart_group_menu(POINT screen_pt, const SidebarHit& hit)
 
     enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REVEAL };
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
-    const int shown_playlists = static_cast<int>(std::min(playlists.size(), size_t{ 700 }));
     const std::vector<ThemedMenuSpec> specs = {
         { L"Play", CMD_PLAY },
         { L"Add to Queue", CMD_ADD_QUEUE },
@@ -3721,17 +3840,13 @@ void MainWindow::show_smart_group_menu(POINT screen_pt, const SidebarHit& hit)
             app_->reveal_in_explorer(sample_path);
         break;
     case kMenuNewPlaylist: {
-        std::wstring playlist_name;
-        if (prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
-                        playlist_name)) {
-            const int index = app_->create_saved_playlist(playlist_name);
-            if (index >= 0)
-                app_->add_tracks_to_saved_playlist(index, tracks);
-        }
+        const int index = prompt_create_saved_playlist();
+        if (index >= 0)
+            app_->add_tracks_to_saved_playlist(index, tracks);
         break;
     }
     default:
-        if (cmd >= kMenuPlaylistBase && cmd < kMenuPlaylistBase + shown_playlists)
+        if (is_add_to_playlist_command(cmd, playlists))
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase, tracks);
         break;
     }
@@ -3832,7 +3947,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
                    : IDC_ARROW;
     }
     if (point_in(track_list_.bounds(), pt)) {
-        if (track_list_.column_resize_target_at(pt) >= 0)
+        if (app_->view_mode() != ViewMode::Radio &&
+            track_list_.column_resize_target_at(pt) >= 0)
             return IDC_SIZEWE;
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
         if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar ||
@@ -3901,7 +4017,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
     if (msg == WM_APP_ARTWORK_READY) {
-        invalidate_transport();
+        if (is_foreground_active())
+            invalidate_transport();
         return 0;
     }
     if (msg == app_show_main_message()) {
@@ -4001,6 +4118,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 volume_indicator_until_ms_ = 0;
                 invalidate_transport();
             }
+            sync_timer_interval();
         }
         return 0;
 
@@ -4048,10 +4166,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_KILLFOCUS:
-        if (search_focused_) {
-            search_focused_ = false;
-            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-        }
+        set_search_focus(false);
         return 0;
 
     case WM_COMMAND:
@@ -4172,16 +4287,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_CAPTURECHANGED:
         if (reinterpret_cast<HWND>(lparam) != hwnd_) {
-            drag_ = DRAG_NONE;
-            drag_column_ = -1;
-            playlist_drag_started_ = false;
-            playlist_drop_index_ = -1;
-            pressed_id_ = ID_NONE;
-            pressed_transport_ = TransportControl::None;
-            track_list_.set_scrollbar_active(false, false);
-            playlist_.set_scrollbar_active(false, false);
-            playlist_.set_drag_state(false, -1, -1);
-            cancel_list_press();
+            reset_interaction_state(kResetDrag | kResetPlaylistDragVisual | kResetPressed |
+                                    kResetWidgetScrollbars | kResetSidebarHot | kResetListPress);
             InvalidateRect(hwnd_, nullptr, FALSE);
         }
         return 0;
@@ -4194,18 +4301,9 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
         const LRESULT result = DefWindowProcW(hwnd_, msg, wparam, lparam);
         hwnd_ = nullptr;
-        mouse_tracking_ = false;
-        hover_id_ = ID_NONE;
-        pressed_id_ = ID_NONE;
-        hover_transport_ = TransportControl::None;
-        pressed_transport_ = TransportControl::None;
-        hover_sidebar_ = SidebarHit{};
-        hover_row_ = -1;
-        hover_header_col_ = -1;
-        hover_playlist_row_ = -1;
-        drag_ = DRAG_NONE;
-        list_pressed_ = false;
-        marquee_active_ = false;
+        reset_interaction_state(kResetMouseTracking | kResetHoverId | kResetTransportHover |
+                                kResetSidebarRowHover | kResetPlaylistRowHover | kResetPressed |
+                                kResetDragMode | kResetListPressFlags);
         return result;
     }
     }

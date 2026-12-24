@@ -8,11 +8,10 @@
 #include <utility>
 
 #include "explorer.h"
+#include "text_fold.h"
 
 namespace {
 
-const wchar_t* const kUnknownArtist = L"Unknown Artist";
-const wchar_t* const kUnknownAlbum = L"Unknown Album";
 const wchar_t* const kUnknownGenre = L"Unknown Genre";
 const wchar_t* const kVariousArtists = L"Various Artists";
 
@@ -32,21 +31,6 @@ bool is_blank(const std::wstring& value)
         }
     }
     return true;
-}
-
-wchar_t fold_char(wchar_t c)
-{
-    if (c >= L'A' && c <= L'Z') {
-        return static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    if (c < 0x80) {
-        return c;
-    }
-    const wint_t lowered = std::towlower(static_cast<wint_t>(c));
-    if (lowered != WEOF) {
-        return static_cast<wchar_t>(lowered);
-    }
-    return c;
 }
 
 bool is_space_char(wchar_t c)
@@ -150,8 +134,8 @@ std::wstring normalize_segment(const std::wstring& segment, bool amp_as_and)
             last_was_space = true;
         }
     };
-    for (wchar_t raw : segment) {
-        wchar_t c = fold_char(raw);
+    const std::wstring folded = text_fold_key(segment);
+    for (wchar_t c : folded) {
         if (const wchar_t* rep = diacritic_replacement(c)) {
             for (const wchar_t* p = rep; *p; ++p)
                 out.push_back(*p);
@@ -211,9 +195,7 @@ std::wstring strip_feat_credit(const std::wstring& collapsed)
             ++i;
         std::wstring token = collapsed.substr(start, i - start);
         // Strip one trailing dot for the comparison ("feat." -> "feat").
-        std::wstring folded;
-        for (wchar_t c : token)
-            folded.push_back(fold_char(c));
+        std::wstring folded = text_fold_key(token);
         if (!folded.empty() && folded.back() == L'.')
             folded.pop_back();
         if (folded == L"feat" || folded == L"ft" || folded == L"featuring" || folded == L"w" ||
@@ -335,9 +317,7 @@ std::wstring canonical_key(KeyKind kind, const std::wstring& raw)
 
 bool segment_is_disc(const std::wstring& segment)
 {
-    std::wstring f;
-    for (wchar_t c : segment)
-        f.push_back(fold_char(c));
+    const std::wstring f = text_fold_key(segment);
     const wchar_t* prefixes[] = { L"disc", L"disk", L"cd" };
     for (const wchar_t* prefix : prefixes) {
         const size_t plen = std::char_traits<wchar_t>::length(prefix);
@@ -355,65 +335,6 @@ bool segment_is_disc(const std::wstring& segment)
         return true;
     }
     return false;
-}
-
-struct EffectiveFields {
-    std::wstring artist;
-    bool artist_from_folder = false;
-    std::wstring album;
-    bool album_from_folder = false;
-    std::wstring album_artist;
-    bool album_artist_from_folder = false;
-    std::wstring genre;
-};
-
-EffectiveFields effective_fields(const Track& track, const SmartViewOptions& options)
-{
-    EffectiveFields eff;
-    eff.artist = !is_blank(track.artist) ? track.artist : track.album_artist;
-    eff.album_artist = !is_blank(track.album_artist) ? track.album_artist : track.artist;
-    eff.album = track.album;
-    eff.genre = track.genre;
-
-    const bool use_folder = options.folder_fallback && options.roots != nullptr &&
-                            track.root_id >= 0 &&
-                            static_cast<size_t>(track.root_id) < options.roots->size();
-    if (!use_folder)
-        return eff;
-
-    const std::wstring& root = (*options.roots)[static_cast<size_t>(track.root_id)];
-    std::vector<std::wstring> segs =
-        relative_path_segments(root, parent_folder_path(track.path));
-    std::vector<std::wstring> album_segs = segs;
-    if (!album_segs.empty() && segment_is_disc(album_segs.back()))
-        album_segs.pop_back();
-
-    const std::wstring folder_album = album_segs.empty() ? std::wstring() : album_segs.back();
-    const std::wstring folder_artist =
-        album_segs.size() >= 2 ? album_segs[album_segs.size() - 2] : std::wstring();
-
-    const bool artist_unknown =
-        canonical_key(KeyKind::Artist, eff.artist) == kKeyUnknownArtist;
-    const bool album_unknown = canonical_key(KeyKind::Album, eff.album) == kKeyUnknownAlbum;
-    const bool album_artist_unknown =
-        canonical_key(KeyKind::Artist, eff.album_artist) == kKeyUnknownArtist;
-
-    if (!folder_artist.empty()) {
-        const std::wstring folder_key = canonical_key(KeyKind::Artist, folder_artist);
-        if (artist_unknown && folder_key != kKeyVariousArtists) {
-            eff.artist = folder_artist;
-            eff.artist_from_folder = true;
-        }
-        if (album_artist_unknown) {
-            eff.album_artist = folder_artist;
-            eff.album_artist_from_folder = true;
-        }
-    }
-    if (album_unknown && !folder_album.empty()) {
-        eff.album = folder_album;
-        eff.album_from_folder = true;
-    }
-    return eff;
 }
 
 // Display variant voting: most tracks win; ties prefer tag-derived over
@@ -518,12 +439,56 @@ std::wstring sort_key_for(const std::wstring& key, const std::wstring& display)
 
 std::wstring smart_view_fold_key(const std::wstring& value)
 {
-    std::wstring folded;
-    folded.reserve(value.size());
-    for (wchar_t c : value) {
-        folded.push_back(fold_char(c));
+    return text_fold_key(value);
+}
+
+SmartEffectiveFields smart_effective_fields(const Track& track, const SmartViewOptions& options)
+{
+    SmartEffectiveFields eff;
+    eff.artist = !is_blank(track.artist) ? track.artist : track.album_artist;
+    eff.album_artist = !is_blank(track.album_artist) ? track.album_artist : track.artist;
+    eff.album = track.album;
+    eff.genre = track.genre;
+
+    const bool use_folder = options.folder_fallback && options.roots != nullptr &&
+                            track.root_id >= 0 &&
+                            static_cast<size_t>(track.root_id) < options.roots->size();
+    if (!use_folder)
+        return eff;
+
+    const std::wstring& root = (*options.roots)[static_cast<size_t>(track.root_id)];
+    std::vector<std::wstring> segs =
+        relative_path_segments(root, parent_folder_path(track.path));
+    std::vector<std::wstring> album_segs = segs;
+    if (!album_segs.empty() && segment_is_disc(album_segs.back()))
+        album_segs.pop_back();
+
+    const std::wstring folder_album = album_segs.empty() ? std::wstring() : album_segs.back();
+    const std::wstring folder_artist =
+        album_segs.size() >= 2 ? album_segs[album_segs.size() - 2] : std::wstring();
+
+    const bool artist_unknown =
+        canonical_key(KeyKind::Artist, eff.artist) == kKeyUnknownArtist;
+    const bool album_unknown = canonical_key(KeyKind::Album, eff.album) == kKeyUnknownAlbum;
+    const bool album_artist_unknown =
+        canonical_key(KeyKind::Artist, eff.album_artist) == kKeyUnknownArtist;
+
+    if (!folder_artist.empty()) {
+        const std::wstring folder_key = canonical_key(KeyKind::Artist, folder_artist);
+        if (artist_unknown && folder_key != kKeyVariousArtists) {
+            eff.artist = folder_artist;
+            eff.artist_from_folder = true;
+        }
+        if (album_artist_unknown) {
+            eff.album_artist = folder_artist;
+            eff.album_artist_from_folder = true;
+        }
     }
-    return folded;
+    if (album_unknown && !folder_album.empty()) {
+        eff.album = folder_album;
+        eff.album_from_folder = true;
+    }
+    return eff;
 }
 
 std::wstring smart_view_artist_key(const std::wstring& raw)
@@ -553,7 +518,7 @@ std::vector<SmartGroup> build_smart_groups(const std::vector<Track>& tracks, Sma
     std::map<std::pair<std::wstring, std::wstring>, size_t> index_by_key;
 
     for (const Track& track : tracks) {
-        const EffectiveFields eff = effective_fields(track, options);
+        const SmartEffectiveFields eff = smart_effective_fields(track, options);
         std::wstring name_key;
         std::wstring artist_key;
         std::wstring name_candidate;
@@ -672,7 +637,7 @@ std::vector<uint32_t> tracks_for_artist(const std::vector<Track>& tracks, const 
     }
     const std::wstring wanted = canonical_key(KeyKind::Artist, artist);
     for (size_t i = 0; i < tracks.size(); ++i) {
-        const EffectiveFields eff = effective_fields(tracks[i], options);
+        const SmartEffectiveFields eff = smart_effective_fields(tracks[i], options);
         if (canonical_key(KeyKind::Artist, eff.artist) == wanted) {
             result.push_back(static_cast<uint32_t>(i));
         }
@@ -690,7 +655,7 @@ std::vector<uint32_t> tracks_for_album(const std::vector<Track>& tracks, const s
     const std::wstring wanted_album = canonical_key(KeyKind::Album, album);
     const std::wstring wanted_artist = canonical_key(KeyKind::Artist, artist);
     for (size_t i = 0; i < tracks.size(); ++i) {
-        const EffectiveFields eff = effective_fields(tracks[i], options);
+        const SmartEffectiveFields eff = smart_effective_fields(tracks[i], options);
         if (canonical_key(KeyKind::Album, eff.album) == wanted_album &&
             canonical_key(KeyKind::Artist, eff.album_artist) == wanted_artist) {
             result.push_back(static_cast<uint32_t>(i));
@@ -708,7 +673,7 @@ std::vector<uint32_t> tracks_for_genre(const std::vector<Track>& tracks, const s
     }
     const std::wstring wanted = canonical_key(KeyKind::Genre, genre);
     for (size_t i = 0; i < tracks.size(); ++i) {
-        const EffectiveFields eff = effective_fields(tracks[i], options);
+        const SmartEffectiveFields eff = smart_effective_fields(tracks[i], options);
         if (canonical_key(KeyKind::Genre, eff.genre) == wanted) {
             result.push_back(static_cast<uint32_t>(i));
         }

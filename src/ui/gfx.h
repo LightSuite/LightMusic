@@ -72,3 +72,15 @@ private:
     bool using_cache_ = false;
     bool owns_surface_ = false;
 };
+
+// Inclusive top-left / exclusive bottom-right hit test shared by custom-drawn surfaces.
+inline bool point_in(const RECT& r, POINT pt)
+{
+    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
+}
+
+// True while the given virtual key (VK_*) is held down.
+inline bool key_down(int vk)
+{
+    return (GetKeyState(vk) & 0x8000) != 0;
+}

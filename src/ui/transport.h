@@ -19,6 +19,7 @@ struct TransportState {
     bool shuffle = false;
     RepeatMode repeat = RepeatMode::Off;
     bool queue_view = false;
+    bool live = false; // internet radio stream (no seek/duration)
     int volume = 80;
     std::wstring now_title;
     std::wstring now_artist;
@@ -99,6 +100,6 @@ private:
     // Cached themed app icon shown when a track has no embedded cover.
     // Regenerated when the theme accent or the needed pixel size changes.
     mutable HICON fallback_icon_ = nullptr;
-    mutable COLORREF fallback_accent_ = RGB(0, 0, 0);
+    mutable COLORREF fallback_accent_ = CLR_INVALID;
     mutable int fallback_px_ = 0;
 };

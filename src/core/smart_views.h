@@ -26,8 +26,26 @@ struct SmartViewOptions {
     bool folder_fallback = true;
 };
 
-// Case-insensitive key normalization used for grouping, filtering and sorting:
-// ASCII fast path plus towlower for the rest. Never locale-dependent state.
+// Effective artist/album/genre fields for a track: tag values first, then
+// album_artist/artist fallbacks, then the folder structure (grandparent =
+// artist, parent = album, trailing disc segment ignored) when roots are
+// supplied and folder_fallback is on. Shared with core/sections.
+struct SmartEffectiveFields {
+    std::wstring artist;
+    bool artist_from_folder = false;
+    std::wstring album;
+    bool album_from_folder = false;
+    std::wstring album_artist;
+    bool album_artist_from_folder = false;
+    std::wstring genre;
+};
+
+SmartEffectiveFields smart_effective_fields(const Track& track,
+                                            const SmartViewOptions& options = {});
+
+// Case-insensitive key normalization used for grouping, filtering and sorting;
+// delegates to the shared core text_fold_key behavior (ASCII fast path plus
+// locale-independent lower-case mapping). Never locale-dependent state.
 std::wstring smart_view_fold_key(const std::wstring& value);
 
 // Canonical grouping keys. Generically tolerant of real-world tag mess:

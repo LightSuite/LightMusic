@@ -13,6 +13,7 @@
 
 #include "gfx.h"
 #include "playlist_sidebar.h"
+#include "settings.h"
 #include "source_sidebar.h"
 #include "text.h"
 #include "theme.h"
@@ -29,8 +30,8 @@ class App;
 class MainWindow {
 public:
     static constexpr const wchar_t* kClassName = L"LightMusic.MainWindow";
-    static constexpr int kLogicalDefaultWidth = 1120;
-    static constexpr int kLogicalDefaultHeight = 720;
+    static constexpr int kLogicalDefaultWidth = kWindowDefaultWidth;
+    static constexpr int kLogicalDefaultHeight = kWindowDefaultHeight;
     static constexpr int kLogicalMinWidth = 960;
     static constexpr int kLogicalMinHeight = 520;
     // Minimal ("Playlist only") mode window minimum.
@@ -78,6 +79,7 @@ public:
     const UiFonts& fonts() const { return fonts_; }
     int dpi() const { return dpi_; }
     void on_font_scale_changed();
+    void sync_timer_interval();
 
 private:
     enum ControlId {
@@ -167,6 +169,8 @@ private:
     void on_dpi_changed(int dpi, const RECT* suggested);
     void update_hover(POINT pt);
     void ensure_mouse_tracking();
+    void reset_interaction_state(unsigned flags);
+    void set_search_focus(bool focused);
     const wchar_t* cursor_for_point(POINT pt) const;
 
     // Track list selection and marquee.
@@ -189,6 +193,7 @@ private:
 
     // Context menus.
     void show_track_menu(POINT screen_pt, int row);
+    void show_radio_row_menu(POINT screen_pt, int row);
     void show_explorer_folder_menu(POINT screen_pt, int row);
     void show_playlist_menu(POINT screen_pt, int row);
     void show_column_menu(POINT screen_pt);
@@ -198,6 +203,8 @@ private:
     void show_playlists_header_menu(POINT screen_pt);
     void show_saved_playlist_row_menu(POINT screen_pt, int index);
     void prompt_new_saved_playlist();
+    void prompt_add_user_radio();
+    int prompt_create_saved_playlist();
 
     App* app_ = nullptr;
     HINSTANCE instance_ = nullptr;
@@ -259,6 +266,7 @@ private:
     int hover_playlist_row_ = -1;
     bool scrollbar_hot_ = false;
     bool playlist_scrollbar_hot_ = false;
+    bool sidebar_scrollbar_hot_ = false;
     bool search_focused_ = false;
     bool playlist_active_ = false;
     bool minimal_folders_ = true; // Music Folders sidebar open in Minimal mode (default on)
@@ -291,5 +299,6 @@ private:
     // Volume percentage indicator timeout (GetTickCount64 deadline).
     uint64_t volume_indicator_until_ms_ = 0;
     uint64_t last_seek_commit_ms_ = 0;
+    int timer_interval_ms_ = 100;
     int scan_tick_ = 0; // advances the indeterminate scanning bar (100 ms timer)
 };

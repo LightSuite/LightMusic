@@ -7,102 +7,9 @@
 #include <cwctype>
 
 #include "format.h"
-
-namespace {
-
-bool point_in(const RECT& r, POINT pt)
-{
-    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-}
-
-void format_duration_buf(double seconds, wchar_t* out, size_t size)
-{
-    long total = static_cast<long>(std::llround(seconds > 0.0 ? seconds : 0.0));
-    const long h = total / 3600;
-    const long m = (total % 3600) / 60;
-    const long s = total % 60;
-    if (h > 0)
-        swprintf(out, size, L"%ld:%02ld:%02ld", h, m, s);
-    else
-        swprintf(out, size, L"%ld:%02ld", m, s);
-}
-
-void format_ext_buf(const Track& track, wchar_t* out, size_t size)
-{
-    std::wstring ext = track.format_ext;
-    if (ext.empty()) {
-        const size_t slash = track.path.find_last_of(L"\\/");
-        const size_t dot = track.path.find_last_of(L'.');
-        if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
-            ext = track.path.substr(dot + 1);
-    }
-    size_t n = std::min(ext.size(), size - 1);
-    for (size_t i = 0; i < n; ++i) {
-        wchar_t ch = ext[i];
-        if (ch >= L'a' && ch <= L'z')
-            ch = static_cast<wchar_t>(ch - L'a' + L'A');
-        out[i] = ch;
-    }
-    out[n] = L'\0';
-}
-
-void fill_fallback_title(const Track& track, std::wstring& scratch)
-{
-    const size_t slash = track.path.find_last_of(L"\\/");
-    const size_t start = slash == std::wstring::npos ? 0 : slash + 1;
-    const size_t dot = track.path.find_last_of(L'.');
-    size_t end = track.path.size();
-    if (dot != std::wstring::npos && dot > start)
-        end = dot;
-    scratch.assign(track.path, start, end - start);
-}
-
-std::wstring fold_key(const std::wstring& value)
-{
-    std::wstring out = value;
-    for (wchar_t& c : out)
-        c = static_cast<wchar_t>(std::towlower(c));
-    return out;
-}
-
-std::wstring parent_folder(const std::wstring& path)
-{
-    const size_t slash = path.find_last_of(L"\\/");
-    if (slash == std::wstring::npos)
-        return std::wstring();
-    return path.substr(0, slash);
-}
-
-std::wstring folder_leaf(const std::wstring& folder)
-{
-    const size_t slash = folder.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? folder : folder.substr(slash + 1);
-}
-
-std::wstring album_group_key(const Track& track)
-{
-    const std::wstring folder = parent_folder(track.path);
-    if (!folder.empty())
-        return L"f:" + fold_key(folder);
-    return L"a:" + fold_key(track.artist) + L"\x1f" + fold_key(track.album);
-}
-
-std::wstring album_group_label(const Track& track)
-{
-    if (!track.album.empty()) {
-        if (!track.artist.empty())
-            return track.artist + L" - " + track.album;
-        return track.album;
-    }
-    const std::wstring leaf = folder_leaf(parent_folder(track.path));
-    if (!leaf.empty())
-        return leaf;
-    std::wstring title;
-    fill_fallback_title(track, title);
-    return title.empty() ? L"Unknown album" : title;
-}
-
-} // namespace
+#include "row_paint.h"
+#include "scrollbar.h"
+#include "sections.h"
 
 void PlaylistSidebar::set_dpi(int dpi)
 {
@@ -452,15 +359,13 @@ std::vector<int> PlaylistSidebar::auto_fit_widths(const QueueRowModel& model) co
             continue;
         swprintf(buf, 64, L"%zu", r + 1);
         grow_text(FCOL_NUMBER, fonts_.small, buf, 0);
-        std::wstring title = track->title;
-        if (title.empty())
-            fill_fallback_title(*track, title);
+        const std::wstring title = track_display_title(*track);
         grow_text(FCOL_TITLE, fonts_.body_strong, title, 0);
-        grow_text(FCOL_ARTIST, fonts_.small, track->artist, 0);
-        grow_text(FCOL_ALBUM, fonts_.small, track->album, 0);
+        grow_text(FCOL_ARTIST, fonts_.small, track_display_artist(*track), 0);
+        grow_text(FCOL_ALBUM, fonts_.small, track_display_album(*track), 0);
         format_duration_buf(track->duration_sec, buf, 64);
         grow_text(FCOL_DURATION, fonts_.small, buf, 0);
-        format_ext_buf(*track, buf, 64);
+        format_extension_upper_buf(track->format_ext, track->path, buf, 64);
         grow_text(FCOL_FORMAT, fonts_.small, buf, 0);
     }
 
@@ -519,11 +424,11 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
         const Track* track = model.queue_track(static_cast<size_t>(i));
         if (!track)
             continue;
-        const std::wstring key = album_group_key(*track);
-        if (groups.empty() || groups.back().key != key) {
+        const TrackSection section = track_section_for_track(*track);
+        if (groups.empty() || groups.back().key != section.key) {
             Group g;
-            g.key = key;
-            g.label = album_group_label(*track);
+            g.key = section.key;
+            g.label = section.label;
             g.start = i;
             g.count = 1;
             groups.push_back(std::move(g));
@@ -697,13 +602,15 @@ PlaylistHit PlaylistSidebar::hit_test(POINT pt, size_t count) const
     }
     const int gutter_left = bounds_.right - gutter_;
     if (pt.x >= gutter_left) {
-        if (!need_scrollbar(count))
-            return hit;
-        const RECT thumb = scrollbar_thumb_rect(count);
-        if (pt.y >= thumb.top && pt.y < thumb.bottom) {
+        const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+        const scrollbar::Metrics metrics =
+            scrollbar::row_metrics(total_rows(count), visible_rows(), first_row_);
+        int grab_offset = 0;
+        const scrollbar::Hit sb = scrollbar::hit_test(layout, metrics, pt, &grab_offset);
+        if (sb == scrollbar::Hit::Thumb) {
             hit.kind = PlaylistHit::Scrollbar;
-            hit.row = pt.y - thumb.top;
-        } else if (pt.y >= rows.top && pt.y < rows.bottom) {
+            hit.row = grab_offset;
+        } else if (sb == scrollbar::Hit::Track) {
             hit.kind = PlaylistHit::ScrollTrack;
             hit.row = pt.y;
         }
@@ -730,41 +637,26 @@ PlaylistHit PlaylistSidebar::hit_test(POINT pt, size_t count) const
 
 bool PlaylistSidebar::need_scrollbar(size_t count) const
 {
-    return total_rows(count) > visible_rows();
+    return scrollbar::need_scrollbar(
+        scrollbar::row_metrics(total_rows(count), visible_rows(), first_row_));
 }
 
 RECT PlaylistSidebar::scrollbar_thumb_rect(size_t count) const
 {
     const RECT rows = rows_rect();
-    const int view_h = std::max<int>(0, rows.bottom - rows.top);
-    const int total = std::max(1, total_rows(count));
-    const int vis = visible_rows();
-    const int min_h = MulDiv(kMinThumbLogical, dpi_, 96);
-    int thumb_h = std::max(min_h, static_cast<int>(static_cast<long long>(view_h) *
-                                                   std::min(vis, total) / total));
-    thumb_h = std::min(thumb_h, view_h);
-    const int max_first = std::max(0, total - vis);
-    int top = rows.top;
-    if (max_first > 0 && view_h > thumb_h) {
-        const int first = std::clamp(first_row_, 0, max_first);
-        top += static_cast<int>(static_cast<long long>(view_h - thumb_h) * first / max_first);
-    }
-    const int width = MulDiv(4, dpi_, 96);
-    const int right = bounds_.right - MulDiv(4, dpi_, 96);
-    return RECT{ right - width, top, right, top + thumb_h };
+    const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics metrics =
+        scrollbar::row_metrics(total_rows(count), visible_rows(), first_row_);
+    return scrollbar::thumb_rect(layout, metrics);
 }
 
 int PlaylistSidebar::scroll_from_thumb_top(int thumb_top, size_t count) const
 {
     const RECT rows = rows_rect();
-    const RECT thumb = scrollbar_thumb_rect(count);
-    const int travel = (rows.bottom - rows.top) - (thumb.bottom - thumb.top);
-    const int total = total_rows(count);
-    const int max_first = std::max(0, total - visible_rows());
-    if (travel <= 0 || max_first <= 0)
-        return 0;
-    const double frac = std::clamp(static_cast<double>(thumb_top - rows.top) / travel, 0.0, 1.0);
-    return static_cast<int>(std::lround(frac * max_first));
+    const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics metrics =
+        scrollbar::row_metrics(total_rows(count), visible_rows(), first_row_);
+    return scrollbar::scroll_from_thumb_top(layout, metrics, thumb_top);
 }
 
 void PlaylistSidebar::set_scrollbar_active(bool hot, bool dragging)
@@ -914,14 +806,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
             if (dr.header) {
-                canvas.fill_rect(content_left, y0 + S(1), content_right, y1 - S(1),
-                                 style_header_bg(theme));
-                canvas.fill_rect(content_left, y0 + S(1), content_right, y0 + S(2), theme.border);
-                canvas.fill_rect(content_left + S(6), y0 + S(7), content_left + S(8), y1 - S(7),
-                                 theme.accent);
-                RECT lr{ content_left + S(14), y0, content_right - S(8), y1 };
-                canvas.text(fonts.small_strong, dr.label, lr, DT_LEFT | DT_END_ELLIPSIS,
-                            theme.text);
+                paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
+                                     dr.label);
                 continue;
             }
             r = dr.queue_index;
@@ -933,35 +819,18 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const bool is_current = (r == current);
         const bool is_hover = (r == hover_);
 
-        COLORREF fill = theme.card;
-        bool has_fill = false;
-        if (is_sel) {
-            fill = style_selected_card(theme);
-            has_fill = true;
-        } else if (is_current) {
-            fill = style_current_row(theme);
-            has_fill = true;
-        } else if (is_hover) {
-            fill = style_hover_card(theme);
-            has_fill = true;
-        } else if ((r & 1) != 0) {
-            fill = style_alt_row(theme);
-            has_fill = true;
-        }
-        if (full_mode_ || has_fill) {
-            canvas.round_fill(content_left, y0 + S(1), content_right, y1 - S(1), S(6),
-                              full_mode_ && !has_fill ? theme.card : fill);
-        }
-        if (is_current) {
-            canvas.fill_rect(content_left + S(3), y0 + S(6),
-                             content_left + S(3) + S(2), y1 - S(6), theme.accent);
-        }
+        RowPaintState row_state;
+        row_state.selected = is_sel;
+        row_state.current = is_current;
+        row_state.hover = is_hover;
+        row_state.alternate = (r & 1) != 0;
+        paint_row_background(canvas, theme, content_left, y0, content_right, y1, row_state,
+                             full_mode_);
 
-        const std::wstring* title = &track->title;
-        if (title->empty()) {
-            fill_fallback_title(*track, scratch_title);
-            title = &scratch_title;
-        }
+        scratch_title = track_display_title(*track);
+        const std::wstring* title = &scratch_title;
+        const std::wstring display_artist = track_display_artist(*track);
+        const std::wstring display_album = track_display_album(*track);
 
         auto col_rect = [&](int column) {
             RECT rr = full_cols_[column];
@@ -991,15 +860,17 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             if (col_visible(FCOL_ARTIST)) {
                 RECT ar = col_rect(FCOL_ARTIST);
                 ar.left += S(8);
-                canvas.text(fonts.small, track->artist, ar, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                canvas.text(fonts.small, display_artist, ar, DT_LEFT | DT_END_ELLIPSIS,
+                            theme.text2);
             }
             if (col_visible(FCOL_ALBUM)) {
                 RECT alr = col_rect(FCOL_ALBUM);
                 alr.left += S(8);
-                canvas.text(fonts.small, track->album, alr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                canvas.text(fonts.small, display_album, alr, DT_LEFT | DT_END_ELLIPSIS,
+                            theme.text2);
             }
             if (col_visible(FCOL_FORMAT)) {
-                format_ext_buf(*track, buf_ext, 16);
+                format_extension_upper_buf(track->format_ext, track->path, buf_ext, 16);
                 RECT fr = col_rect(FCOL_FORMAT);
                 fr.left += S(8);
                 canvas.text(fonts.small, buf_ext, fr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
@@ -1033,7 +904,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (mid_w < S(24))
             continue;
 
-        const bool show_artist = mid_w >= S(132) && !track->artist.empty();
+        const bool show_artist = mid_w >= S(132) && !display_artist.empty();
         int title_right = mid_right;
         if (show_artist) {
             const int title_w = std::max(S(36), mid_w * 58 / 100);
@@ -1045,7 +916,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
 
         if (show_artist && mid_right - (title_right + S(6)) > S(20)) {
             RECT artist_rect{ title_right + S(6), y0, mid_right, y1 };
-            canvas.text(fonts.small, track->artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
+            canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text2);
         }
     }
@@ -1071,13 +942,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     }
 
     // Scrollbar thumb.
-    if (need_scrollbar(model.queue_size())) {
-        const RECT thumb = scrollbar_thumb_rect(model.queue_size());
-        COLORREF thumb_color = theme.track;
-        if (scrollbar_drag_)
-            thumb_color = theme.accent;
-        else if (scrollbar_hot_)
-            thumb_color = blend_color(theme.track, theme.text, 0.35);
-        canvas.round_fill(thumb.left, thumb.top, thumb.right, thumb.bottom, S(2), thumb_color);
-    }
+    const scrollbar::Layout sb_layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics sb_metrics =
+        scrollbar::row_metrics(total_rows(model.queue_size()), visible_rows(), first_row_);
+    scrollbar::paint(canvas, theme, sb_layout, sb_metrics, scrollbar_hot_, scrollbar_drag_);
 }

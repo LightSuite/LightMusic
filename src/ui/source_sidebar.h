@@ -5,12 +5,13 @@
 #include <vector>
 
 #include "gfx.h"
+#include "scrollbar.h"
 #include "smart_views.h"
 #include "theme.h"
 #include "ui_style.h"
 
 struct SidebarSelection {
-    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup };
+    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser };
     Kind kind = AllTracks;
     size_t root = 0;
     size_t child = 0;
@@ -20,6 +21,8 @@ struct SidebarSelection {
     std::wstring smart_artist;
 };
 
+enum class SidebarSection { Library, Radio, Artists, Albums, Genres, Playlists, Folders };
+
 struct SidebarHit {
     enum Kind {
         None,
@@ -27,11 +30,17 @@ struct SidebarHit {
         AddFolder,
         Root,
         Child,
+        LibraryHeader,
+        RadioHeader,
         PlaylistsAdd,
         PlaylistsHeader,
+        FoldersHeader,
         Playlist,
         SmartHeader,
-        SmartGroup
+        SmartGroup,
+        RadioDefault,
+        RadioUser,
+        RadioAdd
     };
     Kind kind = None;
     size_t root = 0;
@@ -43,11 +52,12 @@ struct SidebarHit {
     RECT rect{};
 };
 
-// Left source list: LIBRARY section (All Tracks with count), collapsible
-// ARTISTS / ALBUMS / GENRES smart view sections, PLAYLISTS section (saved
-// playlists with track counts and a + action), and MUSIC FOLDERS section with
-// lazily expanded immediate subfolders. The play queue lives in the right
-// playlist sidebar, not here.
+// Left source list: LIBRARY section (All Tracks with count), RADIO section
+// (LightMusic Radios defaults and My Radios custom stations, with a + action
+// to add a station), collapsible ARTISTS / ALBUMS / GENRES smart view sections,
+// PLAYLISTS section (saved playlists with track counts and a + action), and
+// MUSIC FOLDERS section with lazily expanded immediate subfolders. The play
+// queue lives in the right playlist sidebar, not here.
 class SourceSidebar {
 public:
     void set_dpi(int dpi);
@@ -59,6 +69,7 @@ public:
     void set_smart_groups(const std::vector<SmartGroup>& artists,
                           const std::vector<SmartGroup>& albums,
                           const std::vector<SmartGroup>& genres);
+    void set_radio_counts(size_t default_count, size_t user_count);
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
 
@@ -75,7 +86,11 @@ public:
         return roots_[root].children[child].name;
     }
     size_t playlist_count() const { return playlists_.size(); }
+    size_t radio_default_count() const { return radio_default_count_; }
+    size_t radio_user_count() const { return radio_user_count_; }
 
+    bool is_section_expanded(SidebarSection section) const;
+    void toggle_section(SidebarSection section);
     bool is_smart_expanded(SmartGroupKind kind) const;
     void toggle_smart_expanded(SmartGroupKind kind);
     void set_smart_expanded(SmartGroupKind kind, bool expanded);
@@ -97,6 +112,7 @@ public:
     bool scrollbar_track_hit(POINT pt) const;
     RECT thumb_rect() const { return rc_thumb_; }
     void scroll_from_thumb_top(int thumb_top);
+    void set_scrollbar_active(bool hot, bool dragging);
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                const SidebarHit& hover) const;
@@ -130,6 +146,9 @@ private:
         enum Type {
             SectionLibrary,
             AllTracks,
+            SectionRadio,
+            RadioDefault,
+            RadioUser,
             SectionSmart,
             SmartEmpty,
             SmartGroupRow,
@@ -168,13 +187,21 @@ private:
     void restore_anchor(const RowAnchor& anchor);
     void load_children(size_t root);
     int selected_row_index() const;
+    scrollbar::Layout scrollbar_layout() const;
+    scrollbar::Metrics scrollbar_metrics() const;
 
     int dpi_ = 96;
     double font_scale_ = 1.0;
     RECT bounds_{};
     std::vector<Root> roots_;
     std::vector<PlaylistItem> playlists_;
+    size_t radio_default_count_ = 0;
+    size_t radio_user_count_ = 0;
     std::vector<SmartItem> smart_items_[3];
+    bool library_expanded_ = true;
+    bool radio_expanded_ = true;
+    bool playlists_expanded_ = true;
+    bool folders_expanded_ = true;
     bool smart_expanded_[3] = { false, false, false };
     std::vector<Row> rows_;
     std::vector<Row> visible_rows_;
@@ -183,6 +210,9 @@ private:
     int first_row_ = 0;
     int max_first_row_ = 0;
     int scroll_offset_ = 0;
+    int content_h_ = 0;
     bool need_scrollbar_ = false;
+    bool scrollbar_hot_ = false;
+    bool scrollbar_drag_ = false;
     RECT rc_thumb_{};
 };

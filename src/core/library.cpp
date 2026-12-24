@@ -2,101 +2,139 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
-#include "format.h"
+#include "explorer.h"
+#include "scan.h"
+#include "text_fold.h"
 
 namespace {
-
-bool is_ascii(const std::wstring& value)
-{
-    for (wchar_t c : value) {
-        if (c >= 0x80) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// Case folding for search and sorting: ASCII fast path, locale-independent
-// Windows mapping for anything else.
-std::wstring fold_case(const std::wstring& value)
-{
-    if (value.empty()) {
-        return std::wstring();
-    }
-    if (is_ascii(value)) {
-        return to_lower_ascii(value);
-    }
-    const int len = static_cast<int>(value.size());
-    int needed = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len, nullptr, 0, nullptr, nullptr, 0);
-    if (needed <= 0) {
-        return to_lower_ascii(value);
-    }
-    std::wstring out(static_cast<size_t>(needed), L'\0');
-    int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len, &out[0], needed, nullptr, nullptr, 0);
-    if (written <= 0) {
-        return to_lower_ascii(value);
-    }
-    out.resize(static_cast<size_t>(written));
-    return out;
-}
 
 bool contains(const std::wstring& haystack, const std::wstring& needle)
 {
     return haystack.find(needle) != std::wstring::npos;
 }
 
-std::wstring trim_trailing_separators(const std::wstring& prefix)
-{
-    size_t end = prefix.size();
-    while (end > 1 && (prefix[end - 1] == L'\\' || prefix[end - 1] == L'/')) {
-        --end;
-    }
-    return prefix.substr(0, end);
-}
-
-bool path_prefix_match(const std::wstring& folded_path, const std::wstring& folded_prefix)
-{
-    if (folded_prefix.empty()) {
-        return true;
-    }
-    if (folded_path.size() < folded_prefix.size()) {
-        return false;
-    }
-    if (folded_path.compare(0, folded_prefix.size(), folded_prefix) != 0) {
-        return false;
-    }
-    if (folded_path.size() == folded_prefix.size()) {
-        return true;
-    }
-    wchar_t next = folded_path[folded_prefix.size()];
-    return next == L'\\' || next == L'/';
-}
-
 int compare_wstring(const std::wstring& a, const std::wstring& b)
 {
-    int c = a.compare(b);
+    const int c = a.compare(b);
     return c < 0 ? -1 : (c > 0 ? 1 : 0);
 }
 
-struct SortItem {
-    uint32_t index = 0;
-    const std::wstring* primary = nullptr;
-    const std::wstring* title = nullptr;
-    const std::wstring* path = nullptr;
-    const std::wstring* exact_path = nullptr;
-    double duration = 0.0;
-};
-
 } // namespace
+
+TrackSortKey track_sort_key_from_column(int sort_column)
+{
+    switch (sort_column) {
+    case 1:
+        return TrackSortKey::Artist;
+    case 2:
+        return TrackSortKey::Album;
+    case 3:
+        return TrackSortKey::Duration;
+    case 4:
+        return TrackSortKey::Format;
+    case 5:
+        return TrackSortKey::Path;
+    case 0:
+    default:
+        return TrackSortKey::Title;
+    }
+}
+
+TrackSortFields make_track_sort_fields(const Track& track, bool derive_format_ext)
+{
+    TrackSortFields fields;
+    fields.title = text_fold_key(track.title.empty() ? track_display_title(track) : track.title);
+    fields.artist = text_fold_key(track.artist.empty() ? track_display_artist(track) : track.artist);
+    fields.album = text_fold_key(track.album.empty() ? track_display_album(track) : track.album);
+    fields.path = text_fold_key(track.path);
+    fields.name = text_fold_key(path_display_name(track.path));
+    std::wstring ext = track.format_ext;
+    if (ext.empty() && derive_format_ext) {
+        ext = extension_of(track.path);
+    }
+    fields.format_ext = text_fold_key(ext);
+    fields.exact_path = track.path;
+    fields.duration_sec = track.duration_sec;
+    fields.bitrate_kbps = track.bitrate_kbps;
+    fields.file_size = track.file_size;
+    return fields;
+}
+
+int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b,
+                              TrackSortKey key, bool descending)
+{
+    int c = 0;
+    switch (key) {
+    case TrackSortKey::Title:
+        c = compare_wstring(a.title, b.title);
+        break;
+    case TrackSortKey::Artist:
+        c = compare_wstring(a.artist, b.artist);
+        break;
+    case TrackSortKey::Album:
+        c = compare_wstring(a.album, b.album);
+        break;
+    case TrackSortKey::Duration:
+        c = a.duration_sec < b.duration_sec ? -1 : (a.duration_sec > b.duration_sec ? 1 : 0);
+        break;
+    case TrackSortKey::Format:
+        c = compare_wstring(a.format_ext, b.format_ext);
+        break;
+    case TrackSortKey::Path:
+        c = compare_wstring(a.path, b.path);
+        break;
+    case TrackSortKey::Name:
+        c = compare_wstring(a.name, b.name);
+        break;
+    case TrackSortKey::Bitrate:
+        c = a.bitrate_kbps < b.bitrate_kbps ? -1 : (a.bitrate_kbps > b.bitrate_kbps ? 1 : 0);
+        break;
+    case TrackSortKey::Size:
+        c = a.file_size < b.file_size ? -1 : (a.file_size > b.file_size ? 1 : 0);
+        break;
+    }
+    if (descending) {
+        c = -c;
+    }
+    if (c != 0) {
+        return c;
+    }
+    c = compare_wstring(a.title, b.title);
+    if (c != 0) {
+        return c;
+    }
+    c = compare_wstring(a.path, b.path);
+    if (c != 0) {
+        return c;
+    }
+    return compare_wstring(a.exact_path, b.exact_path);
+}
+
+std::vector<uint32_t> sort_track_indices(const std::vector<TrackSortFields>& fields,
+                                         TrackSortKey key, bool descending)
+{
+    std::vector<uint32_t> order(fields.size());
+    for (size_t i = 0; i < order.size(); ++i) {
+        order[i] = static_cast<uint32_t>(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](uint32_t a, uint32_t b) {
+        return compare_track_sort_fields(fields[a], fields[b], key, descending) < 0;
+    });
+    return order;
+}
+
+std::vector<uint32_t> sort_track_indices(const std::vector<Track>& tracks,
+                                         TrackSortKey key, bool descending)
+{
+    std::vector<TrackSortFields> fields;
+    fields.reserve(tracks.size());
+    for (const Track& track : tracks) {
+        fields.push_back(make_track_sort_fields(track));
+    }
+    return sort_track_indices(fields, key, descending);
+}
 
 Library::Library() : tracks_(std::make_shared<const std::vector<Track>>()) {}
 
@@ -131,17 +169,10 @@ void Library::ensure_folded_cache() const
     folded_.reserve(source.size());
     for (const Track& track : source) {
         FoldedTrack keys;
-        keys.title = fold_case(track.title);
-        keys.display_title =
-            track.title.empty() ? fold_case(track_display_title(track)) : keys.title;
-        keys.artist = fold_case(track.artist);
-        keys.display_artist =
-            track.artist.empty() ? fold_case(track_display_artist(track)) : keys.artist;
-        keys.album = fold_case(track.album);
-        keys.display_album =
-            track.album.empty() ? fold_case(track_display_album(track)) : keys.album;
-        keys.path = fold_case(track.path);
-        keys.format_ext = fold_case(track.format_ext);
+        keys.album = text_fold_key(track.album);
+        // Keep the historical Library behavior: do not derive a missing
+        // format_ext from the path here.
+        keys.sort = make_track_sort_fields(track, false);
         folded_.push_back(std::move(keys));
     }
     folded_source_ = tracks_;
@@ -162,92 +193,38 @@ void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices)
     out_indices.clear();
     ensure_folded_cache();
 
-    const std::wstring needle = fold_case(query.filter);
-    const std::wstring prefix = fold_case(trim_trailing_separators(query.folder_prefix));
-    const int column = query.sort_column < 0 || query.sort_column > 5 ? 0 : query.sort_column;
+    const std::wstring needle = text_fold_key(query.filter);
+    const bool has_prefix = !query.folder_prefix.empty();
+    const std::wstring prefix_key = has_prefix ? path_fold_key(query.folder_prefix) : std::wstring();
+    const TrackSortKey key = track_sort_key_from_column(query.sort_column);
 
-    std::vector<SortItem> items;
     const std::vector<Track>& source = *tracks_;
-    items.reserve(source.size());
-    static const std::wstring kEmpty;
+    out_indices.reserve(source.size());
     for (size_t i = 0; i < source.size(); ++i) {
         const Track& track = source[i];
         if (query.root_id >= 0 && track.root_id != query.root_id) {
             continue;
         }
-        const FoldedTrack& keys = folded_[i];
-        if (!prefix.empty() && !path_prefix_match(keys.path, prefix)) {
+        const FoldedTrack& folded = folded_[i];
+        if (has_prefix && !path_is_within_folder(folded.sort.path, prefix_key)) {
             continue;
         }
         if (!needle.empty()) {
-            const bool match = contains(keys.display_title, needle) || contains(keys.title, needle) ||
-                               contains(keys.artist, needle) ||
-                               contains(keys.display_artist, needle) ||
-                               contains(keys.album, needle) || contains(keys.path, needle);
+            const bool match = contains(folded.sort.title, needle) ||
+                               contains(folded.sort.artist, needle) ||
+                               contains(folded.album, needle) ||
+                               contains(folded.sort.path, needle);
             if (!match) {
                 continue;
             }
         }
-
-        SortItem item;
-        item.index = static_cast<uint32_t>(i);
-        item.title = &keys.display_title;
-        item.path = &keys.path;
-        item.exact_path = &track.path;
-        item.duration = track.duration_sec;
-        switch (column) {
-        case 1:
-            item.primary = &keys.display_artist;
-            break;
-        case 2:
-            item.primary = &keys.display_album;
-            break;
-        case 3:
-            item.primary = &kEmpty;
-            break;
-        case 4:
-            item.primary = &keys.format_ext;
-            break;
-        case 5:
-            item.primary = &keys.path;
-            break;
-        case 0:
-        default:
-            item.primary = &keys.display_title;
-            break;
-        }
-        items.push_back(item);
+        out_indices.push_back(static_cast<uint32_t>(i));
     }
 
     const bool descending = query.sort_descending;
-    std::stable_sort(items.begin(), items.end(), [column, descending](const SortItem& a, const SortItem& b) {
-        int c = 0;
-        if (column == 3) {
-            c = a.duration < b.duration ? -1 : (a.duration > b.duration ? 1 : 0);
-        } else {
-            c = compare_wstring(*a.primary, *b.primary);
-        }
-        if (descending) {
-            c = -c;
-        }
-        if (c != 0) {
-            return c < 0;
-        }
-        c = compare_wstring(*a.title, *b.title);
-        if (c != 0) {
-            return c < 0;
-        }
-        c = compare_wstring(*a.path, *b.path);
-        if (c != 0) {
-            return c < 0;
-        }
-        return *a.exact_path < *b.exact_path;
+    std::stable_sort(out_indices.begin(), out_indices.end(), [&](uint32_t a, uint32_t b) {
+        return compare_track_sort_fields(folded_[a].sort, folded_[b].sort, key, descending) < 0;
     });
-
-    out_indices.reserve(items.size());
-    for (const SortItem& item : items) {
-        out_indices.push_back(item.index);
-    }
 }
 
 LibraryStats Library::stats() const

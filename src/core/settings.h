@@ -4,21 +4,40 @@
 #include <string>
 #include <vector>
 
+// Shared persisted UI defaults/bounds (single source for settings, UI and core).
+inline constexpr int kZoomMinPercent = 70;
+inline constexpr int kZoomMaxPercent = 130;
+inline constexpr int kZoomDefaultPercent = 120;
+inline constexpr int kZoomStepPercent = 5;
+inline constexpr int kVolumeDefault = 80;
+inline constexpr int kVolumeStep = 5;
+inline constexpr int kWindowDefaultWidth = 1120;
+inline constexpr int kWindowDefaultHeight = 720;
+inline constexpr int kSortColumnMin = 0;
+inline constexpr int kSortColumnMax = 5;
+inline constexpr uint32_t kVisibleColumnsDefault = 0x1FFu;
+
+struct UserRadio {
+    std::wstring name;
+    std::wstring url;
+    std::wstring format; // mp3, aac, aacp
+};
+
 struct AppSettings {
     bool close_to_tray = true;
-    int volume = 80; // 0..100
+    int volume = kVolumeDefault; // 0..100
     bool shuffle = false;
     int repeat_mode = 0; // 0 off, 1 all, 2 one
     int sort_column = 0; // 0 title, 1 artist, 2 album, 3 duration, 4 format, 5 path
     bool sort_descending = false;
     int window_x = -32000; // -32000 = let Windows place it
     int window_y = -32000;
-    int window_w = 1120;
-    int window_h = 720;
+    int window_w = kWindowDefaultWidth;
+    int window_h = kWindowDefaultHeight;
     bool playlist_sidebar = true; // right Playlist sidebar visible
     bool explorer_view = false; // optional Explorer (folder) view; default standard library
     bool minimal_mode = false; // playlist-only window (no library)
-    uint32_t visible_columns = 0x1FFu; // bitmask of TrackListColumn (bits 0..8), default all
+    uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool tray_enabled = true; // systray icon shown
     bool shortcut_start_menu = false; // Start Menu shortcut created
@@ -26,7 +45,7 @@ struct AppSettings {
     bool log_volume = false; // logarithmic volume curve
     bool fade_enabled = false; // fade between tracks
     int fade_seconds = 3; // 0..30
-    int zoom_percent = 120; // UI zoom level, 70..130% (100 = 1:1, 120 = default)
+    int zoom_percent = kZoomDefaultPercent; // UI zoom level, 70..130% (100 = 1:1, 120 = default)
     // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
     // present, on-the-fly analysis otherwise, default gain as last resort.
     bool replaygain_enabled = false;
@@ -42,6 +61,7 @@ struct AppSettings {
     std::vector<int> playlist_column_widths; // PlaylistSidebar::FullColumn order
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
+    std::vector<UserRadio> user_radios;       // stations added from the Radio section
 };
 
 std::wstring settings_to_ini(const AppSettings& settings);

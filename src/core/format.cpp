@@ -26,10 +26,31 @@ bool is_trim_char(wchar_t c)
     return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
 }
 
+void copy_to_buffer(const std::wstring& text, wchar_t* out, size_t size)
+{
+    if (out == nullptr || size == 0) {
+        return;
+    }
+    const size_t max_chars = size - 1;
+    const size_t n = text.size() < max_chars ? text.size() : max_chars;
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = text[i];
+    }
+    out[n] = L'\0';
+}
+
 } // namespace
 
 std::wstring format_duration(double seconds)
 {
+    std::wstring out;
+    format_duration_into(seconds, out);
+    return out;
+}
+
+std::wstring& format_duration_into(double seconds, std::wstring& out)
+{
+    out.clear();
     if (!(seconds > 0.0)) {
         seconds = 0.0;
     }
@@ -41,7 +62,6 @@ std::wstring format_duration(double seconds)
     uint64_t minutes = (total % 3600) / 60;
     uint64_t secs = total % 60;
 
-    std::wstring out;
     if (hours > 0) {
         append_uint(out, hours);
         out.push_back(L':');
@@ -54,6 +74,13 @@ std::wstring format_duration(double seconds)
         append_2digit(out, static_cast<uint32_t>(secs));
     }
     return out;
+}
+
+void format_duration_buf(double seconds, wchar_t* out, size_t size)
+{
+    std::wstring text;
+    format_duration_into(seconds, text);
+    copy_to_buffer(text, out, size);
 }
 
 std::wstring format_number(uint64_t value)
@@ -78,8 +105,15 @@ std::wstring format_number(uint64_t value)
 
 std::wstring format_file_size(uint64_t bytes)
 {
+    std::wstring out;
+    format_file_size_into(bytes, out);
+    return out;
+}
+
+std::wstring& format_file_size_into(uint64_t bytes, std::wstring& out)
+{
+    out.clear();
     if (bytes < 1024) {
-        std::wstring out;
         append_uint(out, bytes);
         out += L" B";
         return out;
@@ -97,7 +131,6 @@ std::wstring format_file_size(uint64_t bytes)
     unsigned __int128 scaled = static_cast<unsigned __int128>(bytes) * 10 + unit / 2;
     uint64_t tenths = static_cast<uint64_t>(scaled / unit);
 
-    std::wstring out;
     append_uint(out, tenths / 10);
     out.push_back(L'.');
     out.push_back(static_cast<wchar_t>(L'0' + static_cast<int>(tenths % 10)));
@@ -106,15 +139,36 @@ std::wstring format_file_size(uint64_t bytes)
     return out;
 }
 
+void format_file_size_buf(uint64_t bytes, wchar_t* out, size_t size)
+{
+    std::wstring text;
+    format_file_size_into(bytes, text);
+    copy_to_buffer(text, out, size);
+}
+
 std::wstring format_bitrate(uint32_t kbps)
 {
-    if (kbps == 0) {
-        return std::wstring();
-    }
     std::wstring out;
+    format_bitrate_into(kbps, out);
+    return out;
+}
+
+std::wstring& format_bitrate_into(uint32_t kbps, std::wstring& out)
+{
+    out.clear();
+    if (kbps == 0) {
+        return out;
+    }
     append_uint(out, kbps);
     out += L" kbps";
     return out;
+}
+
+void format_bitrate_buf(uint32_t kbps, wchar_t* out, size_t size)
+{
+    std::wstring text;
+    format_bitrate_into(kbps, text);
+    copy_to_buffer(text, out, size);
 }
 
 std::wstring format_sample_rate(uint32_t hz)
@@ -180,6 +234,42 @@ std::wstring format_audio_info(uint32_t sample_rate, uint32_t channels, uint32_t
     }
 
     return out;
+}
+
+std::wstring format_extension_upper(const std::wstring& format_ext, const std::wstring& path)
+{
+    std::wstring out;
+    format_extension_upper_into(format_ext, path, out);
+    return out;
+}
+
+std::wstring& format_extension_upper_into(const std::wstring& format_ext, const std::wstring& path,
+                                          std::wstring& out)
+{
+    out.clear();
+    if (!format_ext.empty()) {
+        out = format_ext;
+    } else {
+        const size_t slash = path.find_last_of(L"\\/");
+        const size_t dot = path.find_last_of(L'.');
+        if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) {
+            out = path.substr(dot + 1);
+        }
+    }
+    for (wchar_t& c : out) {
+        if (c >= L'a' && c <= L'z') {
+            c = static_cast<wchar_t>(c - L'a' + L'A');
+        }
+    }
+    return out;
+}
+
+void format_extension_upper_buf(const std::wstring& format_ext, const std::wstring& path,
+                                wchar_t* out, size_t size)
+{
+    std::wstring text;
+    format_extension_upper_into(format_ext, path, text);
+    copy_to_buffer(text, out, size);
 }
 
 std::wstring to_lower_ascii(std::wstring value)

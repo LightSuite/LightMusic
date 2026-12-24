@@ -174,7 +174,8 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"playlist_sidebar", settings.playlist_sidebar ? 1 : 0);
     int_line(L"explorer_view", settings.explorer_view ? 1 : 0);
     int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
-    int_line(L"visible_columns", static_cast<long long>(settings.visible_columns & 0x1FFu));
+    int_line(L"visible_columns",
+             static_cast<long long>(settings.visible_columns & kVisibleColumnsDefault));
     int_line(L"theme_mode", settings.theme_mode);
     int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
     int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
@@ -206,6 +207,12 @@ std::wstring settings_to_ini(const AppSettings& settings)
     }
     for (const std::wstring& file : settings.imported_files) {
         line(L"imported_file", file);
+    }
+    for (const UserRadio& radio : settings.user_radios) {
+        if (radio.name.empty() || radio.url.empty())
+            continue;
+        const std::wstring& format = radio.format.empty() ? L"mp3" : radio.format;
+        line(L"radio", format + L"\t" + radio.name + L"\t" + radio.url);
     }
     return out;
 }
@@ -240,13 +247,14 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         if (key == L"close_to_tray") {
             apply_bool(value, true, settings.close_to_tray);
         } else if (key == L"volume") {
-            apply_int_clamped(value, 0, 100, 80, settings.volume);
+            apply_int_clamped(value, 0, 100, kVolumeDefault, settings.volume);
         } else if (key == L"shuffle") {
             apply_bool(value, false, settings.shuffle);
         } else if (key == L"repeat_mode") {
             apply_int_clamped(value, 0, 2, 0, settings.repeat_mode);
         } else if (key == L"sort_column") {
-            apply_int_clamped(value, 0, 5, 0, settings.sort_column);
+            apply_int_clamped(value, kSortColumnMin, kSortColumnMax, kSortColumnMin,
+                              settings.sort_column);
         } else if (key == L"sort_descending") {
             apply_bool(value, false, settings.sort_descending);
         } else if (key == L"window_x") {
@@ -254,9 +262,9 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"window_y") {
             apply_window_pos(value, -32000, settings.window_y);
         } else if (key == L"window_w") {
-            apply_window_size(value, 640, 1120, settings.window_w);
+            apply_window_size(value, 640, kWindowDefaultWidth, settings.window_w);
         } else if (key == L"window_h") {
-            apply_window_size(value, 480, 720, settings.window_h);
+            apply_window_size(value, 480, kWindowDefaultHeight, settings.window_h);
         } else if (key == L"playlist_sidebar") {
             apply_bool(value, true, settings.playlist_sidebar);
         } else if (key == L"explorer_view") {
@@ -266,10 +274,10 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"visible_columns") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed)) {
-                const uint32_t mask = static_cast<uint32_t>(parsed) & 0x1FFu;
-                settings.visible_columns = mask != 0 ? mask : 0x1FFu;
+                const uint32_t mask = static_cast<uint32_t>(parsed) & kVisibleColumnsDefault;
+                settings.visible_columns = mask != 0 ? mask : kVisibleColumnsDefault;
             } else {
-                settings.visible_columns = 0x1FFu;
+                settings.visible_columns = kVisibleColumnsDefault;
             }
         } else if (key == L"theme_mode") {
             apply_int_clamped(value, 0, 2, 0, settings.theme_mode);
@@ -286,9 +294,10 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"fade_seconds") {
             apply_int_clamped(value, 0, 30, 3, settings.fade_seconds);
         } else if (key == L"zoom_percent") {
-            long long parsed = 120;
+            long long parsed = kZoomDefaultPercent;
             if (parse_int(value, parsed)) {
-                settings.zoom_percent = std::clamp(static_cast<int>(parsed), 70, 130);
+                settings.zoom_percent =
+                    std::clamp(static_cast<int>(parsed), kZoomMinPercent, kZoomMaxPercent);
                 has_zoom_percent = true;
             }
         } else if (key == L"font_scale") {
@@ -332,6 +341,20 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"imported_file") {
             if (!value.empty()) {
                 settings.imported_files.push_back(value);
+            }
+        } else if (key == L"radio") {
+            const size_t tab1 = value.find(L'\t');
+            const size_t tab2 = tab1 == std::wstring::npos ? std::wstring::npos
+                                                           : value.find(L'\t', tab1 + 1);
+            if (tab1 != std::wstring::npos && tab2 != std::wstring::npos) {
+                UserRadio radio;
+                radio.format = to_lower_ascii(trim_ws(value.substr(0, tab1)));
+                radio.name = trim_ws(value.substr(tab1 + 1, tab2 - tab1 - 1));
+                radio.url = trim_ws(value.substr(tab2 + 1));
+                if (radio.format != L"aac" && radio.format != L"aacp")
+                    radio.format = L"mp3";
+                if (!radio.name.empty() && !radio.url.empty())
+                    settings.user_radios.push_back(std::move(radio));
             }
         }
     }

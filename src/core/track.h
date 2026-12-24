@@ -30,7 +30,13 @@ struct Track {
     int64_t root_id = -1; // watched library root id, -1 = none
 };
 
-// Fallbacks used by the UI when tags are missing.
+// Canonical fallback labels for missing artist/album tags.
+inline constexpr const wchar_t* kUnknownArtist = L"Unknown Artist";
+inline constexpr const wchar_t* kUnknownAlbum = L"Unknown Album";
+
+// Canonical display values: blank or whitespace-only tags fall back to the
+// filename stem (title) or unknown labels, so UI never needs its own fallback.
 std::wstring track_display_title(const Track& track);
 std::wstring track_display_artist(const Track& track);
 std::wstring track_display_album(const Track& track);
+std::wstring track_path_stem(const std::wstring& path);

@@ -20,6 +20,7 @@ public:
     virtual const Track& row_track(size_t row) const = 0;
     virtual bool row_is_current(size_t row) const = 0;
     virtual bool row_is_queue() const = 0; // # column shows queue position
+    virtual bool row_is_dimmed(size_t row) const { (void)row; return false; }
     virtual int row_number(size_t row) const = 0;
 };
 
@@ -106,6 +107,8 @@ public:
                                      const ExplorerRowModel* explorer) const;
     void set_explorer_mode(bool on);
     bool explorer_mode() const { return explorer_mode_; }
+    void set_radio_mode(bool on);
+    bool radio_mode() const { return radio_mode_; }
 
     RECT bounds() const { return bounds_; }
     RECT header_rect() const;
@@ -186,6 +189,7 @@ private:
     std::vector<int> row_to_display_;
     size_t mapped_rows_ = 0;
     bool explorer_mode_ = false;
+    bool radio_mode_ = false;
     std::vector<uint8_t> selected_;
     int focus_ = -1;
     int anchor_ = -1;

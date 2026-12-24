@@ -15,10 +15,12 @@
 #include <utility>
 #include <vector>
 
+#include "core/explorer.h"
 #include "core/format.h"
 #include "core/m3u.h"
 #include "core/scan.h"
 #include "core/tags.h"
+#include "core/text_fold.h"
 #include "platform/platform_internal.h"
 #include "platform/util.h"
 
@@ -41,45 +43,7 @@ void truncate_name(std::wstring& value, size_t max_len)
 
 std::wstring fold_ci(const std::wstring& value)
 {
-    if (value.empty())
-        return std::wstring();
-    bool ascii = true;
-    for (wchar_t c : value) {
-        if (c >= 0x80) {
-            ascii = false;
-            break;
-        }
-    }
-    std::wstring out = value;
-    if (ascii) {
-        for (wchar_t& c : out) {
-            if (c >= L'A' && c <= L'Z')
-                c = static_cast<wchar_t>(c - L'A' + L'a');
-        }
-        return out;
-    }
-    const int len = static_cast<int>(value.size());
-    int needed = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len, nullptr,
-                               0, nullptr, nullptr, 0);
-    if (needed <= 0) {
-        for (wchar_t& c : out) {
-            if (c >= L'A' && c <= L'Z')
-                c = static_cast<wchar_t>(c - L'A' + L'a');
-        }
-        return out;
-    }
-    std::wstring mapped(static_cast<size_t>(needed), L'\0');
-    const int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len,
-                                      &mapped[0], needed, nullptr, nullptr, 0);
-    if (written <= 0) {
-        for (wchar_t& c : out) {
-            if (c >= L'A' && c <= L'Z')
-                c = static_cast<wchar_t>(c - L'A' + L'a');
-        }
-        return out;
-    }
-    mapped.resize(static_cast<size_t>(written));
-    return mapped;
+    return text_fold_key(value);
 }
 
 std::wstring trim_name_edges(const std::wstring& value, bool dots)
@@ -116,17 +80,7 @@ bool is_reserved_device_name(const std::wstring& stem)
 
 std::wstring path_key(const std::wstring& path)
 {
-    std::wstring out;
-    out.reserve(path.size());
-    for (wchar_t c : path) {
-        if (c == L'/')
-            c = L'\\';
-        out.push_back(c);
-    }
-    out = fold_ci(out);
-    while (out.size() > 3 && out.back() == L'\\')
-        out.pop_back();
-    return out;
+    return path_fold_key(path);
 }
 
 struct PlaylistFile {

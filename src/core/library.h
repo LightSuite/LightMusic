@@ -7,6 +7,55 @@
 
 #include "track.h"
 
+// Shared sort keys used by Library, Explorer and Playlist sorting.
+enum class TrackSortKey {
+    Title = 0,
+    Artist = 1,
+    Album = 2,
+    Duration = 3,
+    Format = 4,
+    Path = 5,
+    Name = 6,
+    Bitrate = 7,
+    Size = 8,
+};
+
+// Maps TrackQuery::sort_column (0 title, 1 artist, 2 album, 3 duration,
+// 4 format, 5 path) to the shared sort key; out-of-range maps to Title.
+TrackSortKey track_sort_key_from_column(int sort_column);
+
+// Precomputed folded/sortable fields for one row.
+// title/artist/album are folded display values; path is the folded raw path;
+// name is the folded leaf/display name; exact_path keeps the original string.
+struct TrackSortFields {
+    std::wstring title;
+    std::wstring artist;
+    std::wstring album;
+    std::wstring path;
+    std::wstring name;
+    std::wstring format_ext;
+    std::wstring exact_path;
+    double duration_sec = 0.0;
+    uint32_t bitrate_kbps = 0;
+    uint64_t file_size = 0;
+};
+
+// Builds sort fields with the Library display fallbacks. When derive_format_ext
+// is true (default), an empty format_ext is derived from the path extension.
+TrackSortFields make_track_sort_fields(const Track& track, bool derive_format_ext = true);
+
+// Shared comparator: primary key honors descending; ties are deterministic
+// and always ascending: title, folded path, exact path.
+int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b,
+                              TrackSortKey key, bool descending);
+
+// Stable index sort helper: returns indices into fields sorted by key and
+// direction. Rows that compare equal keep their input order.
+std::vector<uint32_t> sort_track_indices(const std::vector<TrackSortFields>& fields,
+                                         TrackSortKey key, bool descending);
+std::vector<uint32_t> sort_track_indices(const std::vector<Track>& tracks,
+                                         TrackSortKey key, bool descending);
+
 struct TrackQuery {
     std::wstring filter; // case-insensitive substring over title/artist/album/path
     int64_t root_id = -1; // -1 = all roots
@@ -41,14 +90,8 @@ public:
 
 private:
     struct FoldedTrack {
-        std::wstring title;
-        std::wstring display_title;
-        std::wstring artist;
-        std::wstring display_artist;
-        std::wstring album;
-        std::wstring display_album;
-        std::wstring path;
-        std::wstring format_ext;
+        std::wstring album; // folded raw album tag for filtering
+        TrackSortFields sort;
     };
     void ensure_folded_cache() const;
 

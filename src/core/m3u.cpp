@@ -2,129 +2,17 @@
 
 #include <cmath>
 #include <cstdint>
+#include <string_view>
 
 #include "format.h"
 #include "scan.h"
+#include "utf8.h"
 
 namespace {
 
 constexpr size_t kMaxM3uBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxM3uEntries = 100000u;
 constexpr size_t kMaxPathChars = 4096u;
-
-void append_utf8_code_point(std::string& out, uint32_t cp)
-{
-    if (cp <= 0x7Fu) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp <= 0x7FFu) {
-        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else if (cp <= 0xFFFFu) {
-        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    } else {
-        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
-        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
-    }
-}
-
-void append_wide_as_utf8(std::string& out, const std::wstring& text)
-{
-    for (size_t i = 0; i < text.size(); ++i) {
-        uint32_t cp = static_cast<uint32_t>(static_cast<uint16_t>(text[i]));
-        if (cp >= 0xD800u && cp <= 0xDBFFu) {
-            if (i + 1 < text.size()) {
-                const uint32_t lo = static_cast<uint32_t>(static_cast<uint16_t>(text[i + 1]));
-                if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                    cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
-                    ++i;
-                } else {
-                    cp = 0xFFFDu;
-                }
-            } else {
-                cp = 0xFFFDu;
-            }
-        } else if (cp >= 0xDC00u && cp <= 0xDFFFu) {
-            cp = 0xFFFDu;
-        }
-        append_utf8_code_point(out, cp);
-    }
-}
-
-std::wstring decode_utf8(const std::string& bytes)
-{
-    static const uint32_t kMinCodePoint[4] = { 0u, 0x80u, 0x800u, 0x10000u };
-    std::wstring out;
-    out.reserve(bytes.size());
-    size_t i = 0;
-    const size_t n = bytes.size();
-    while (i < n) {
-        const unsigned char c = static_cast<unsigned char>(bytes[i]);
-        uint32_t cp = 0;
-        int extra = 0;
-        if (c < 0x80u) {
-            cp = c;
-            extra = 0;
-        } else if ((c & 0xE0u) == 0xC0u) {
-            cp = c & 0x1Fu;
-            extra = 1;
-        } else if ((c & 0xF0u) == 0xE0u) {
-            cp = c & 0x0Fu;
-            extra = 2;
-        } else if ((c & 0xF8u) == 0xF0u) {
-            cp = c & 0x07u;
-            extra = 3;
-        } else {
-            out.push_back(static_cast<wchar_t>(0xFFFDu));
-            ++i;
-            continue;
-        }
-        if (i + static_cast<size_t>(extra) >= n) {
-            out.push_back(static_cast<wchar_t>(0xFFFDu));
-            ++i;
-            continue;
-        }
-        bool ok = true;
-        for (int k = 1; k <= extra; ++k) {
-            const unsigned char cc = static_cast<unsigned char>(bytes[i + static_cast<size_t>(k)]);
-            if ((cc & 0xC0u) != 0x80u) {
-                ok = false;
-                break;
-            }
-            cp = (cp << 6) | (cc & 0x3Fu);
-        }
-        if (!ok) {
-            out.push_back(static_cast<wchar_t>(0xFFFDu));
-            ++i;
-            continue;
-        }
-        i += static_cast<size_t>(extra) + 1;
-        if (cp < kMinCodePoint[extra] || cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) {
-            out.push_back(static_cast<wchar_t>(0xFFFDu));
-            continue;
-        }
-        if (cp <= 0xFFFFu) {
-            out.push_back(static_cast<wchar_t>(cp));
-        } else {
-            cp -= 0x10000u;
-            out.push_back(static_cast<wchar_t>(0xD800u + (cp >> 10)));
-            out.push_back(static_cast<wchar_t>(0xDC00u + (cp & 0x3FFu)));
-        }
-    }
-    return out;
-}
-
-std::wstring fold_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    return value;
-}
 
 bool starts_with_ci(const std::wstring& text, const wchar_t* prefix)
 {
@@ -196,9 +84,9 @@ std::wstring percent_decode_utf8(const std::wstring& text)
         } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
             cp = 0xFFFDu;
         }
-        append_utf8_code_point(bytes, cp);
+        append_codepoint_utf8(bytes, cp);
     }
-    return decode_utf8(bytes);
+    return utf8_to_wide(std::string_view(bytes), false, Utf8InvalidPolicy::ConsumeSequence);
 }
 
 // Decodes file:///C:/..., file://localhost/C:/... and file://server/share/...
@@ -213,7 +101,7 @@ bool decode_file_url(const std::wstring& line, std::wstring& out)
         const size_t slash = rest.find(L'/');
         const std::wstring authority = slash == std::wstring::npos ? rest : rest.substr(0, slash);
         std::wstring path = slash == std::wstring::npos ? std::wstring() : rest.substr(slash);
-        if (!authority.empty() && fold_ascii(authority) != L"localhost") {
+        if (!authority.empty() && to_lower_ascii(authority) != L"localhost") {
             path = L"\\\\" + authority + path;
         } else if (path.size() >= 3 && path[0] == L'/' && is_ascii_alpha(path[1]) && path[2] == L':') {
             path = path.substr(1);
@@ -467,8 +355,9 @@ bool parse_m3u8_impl(const std::string& text, const std::wstring& base_dir,
         static_cast<unsigned char>(text[2]) == 0xBF) {
         start = 3;
     }
+    const std::string_view body(text.data() + start, text.size() - start);
     const std::wstring wide =
-        decode_utf8(start == 0 ? text : text.substr(start));
+        utf8_to_wide(body, false, Utf8InvalidPolicy::ConsumeSequence);
 
     std::wstring pending_title;
     double pending_duration = -1.0;

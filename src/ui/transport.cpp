@@ -8,11 +8,6 @@
 
 namespace {
 
-bool point_in(const RECT& r, POINT pt)
-{
-    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-}
-
 } // namespace
 
 Transport::~Transport()
@@ -23,8 +18,7 @@ Transport::~Transport()
 
 int Transport::snap_volume(int volume)
 {
-    const int clamped = std::clamp(volume, 0, 100);
-    return ((clamped + 2) / 5) * 5;
+    return snap_step(volume, 5, 0, 100);
 }
 
 void Transport::set_dpi(int dpi)
@@ -60,7 +54,7 @@ void Transport::relayout()
     // Vertically centred on the bar (logical height 92).
     const int cy_right = top + S(46);
     int r = right - margin;
-    rc_volume_line_ = { r - S(84), cy_right - S(10), r, cy_right + S(10) };
+    rc_volume_line_ = { r - S(108), cy_right - S(10), r, cy_right + S(10) };
     r = rc_volume_line_.left - S(8);
     rc_volume_icon_ = { r - S(24), cy_right - S(12), r, cy_right + S(12) };
     rc_volume_hit_ = { rc_volume_icon_.left - S(4), cy_right - S(14),
@@ -132,7 +126,7 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::VolumeIcon;
     if (point_in(rc_volume_line_, pt))
         return TransportControl::VolumeTrack;
-    if (point_in(rc_seek_hit_, pt))
+    if (!state.live && point_in(rc_seek_hit_, pt))
         return TransportControl::SeekTrack;
     return TransportControl::None;
 }
@@ -152,22 +146,25 @@ RECT Transport::progress_rect() const
     if (rc_seek_line_.right <= rc_seek_line_.left)
         return RECT{};
     const int pad = MulDiv(12, dpi_, 96);
-    return RECT{ rc_elapsed_.left - pad, rc_seek_line_.top - pad, rc_total_.right + pad,
+    const int controls_pad = MulDiv(5, dpi_, 96);
+    // Keep the dirty row below the transport buttons (including the play
+    // button hover halo): clipping through their bottom edge leaves a sliver
+    // painted over the background on partial progress repaints.
+    const int top = std::max(rc_seek_line_.top - pad, rc_play_.bottom + controls_pad);
+    return RECT{ rc_elapsed_.left - pad, top, rc_total_.right + pad,
                  rc_seek_line_.bottom + pad };
 }
 
 double Transport::seek_fraction_at(int x) const
 {
-    const int width = std::max(1, static_cast<int>(rc_seek_line_.right - rc_seek_line_.left));
-    return std::clamp(static_cast<double>(x - rc_seek_line_.left) / width, 0.0, 1.0);
+    return slider_fraction_at(x, rc_seek_line_);
 }
 
 int Transport::volume_at_x(int x) const
 {
     if (rc_volume_line_.right <= rc_volume_line_.left)
         return 0;
-    const int width = static_cast<int>(rc_volume_line_.right - rc_volume_line_.left);
-    const double frac = std::clamp(static_cast<double>(x - rc_volume_line_.left) / width, 0.0, 1.0);
+    const double frac = slider_fraction_at(x, rc_volume_line_);
     return snap_volume(static_cast<int>(std::lround(frac * 100.0)));
 }
 
@@ -189,11 +186,6 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
     const bool playing = state.player_state == PlayerState::Playing;
 
-    // Soft accent halo colour: progressively faint tints of accent over the bar.
-    auto accent_glow = [&theme](double t) {
-        return blend_color(theme.bg, theme.accent, std::clamp(t * (theme.dark ? 1.2 : 1.0), 0.0, 1.0));
-    };
-
     // Prev / Next / Stop: accent-tinted rounded glow pill on hover, solid
     // pressed accent with on_accent glyph while held.
     auto transport_button = [&](const RECT& r, const wchar_t* glyph_text, bool enabled,
@@ -204,14 +196,15 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const int rr = (r.bottom - r.top) / 2;
         if (hot) {
             canvas.round_fill(r.left - S(2), r.top - S(2), r.right + S(2), r.bottom + S(2),
-                              rr + S(2), accent_glow(0.14));
+                              rr + S(2), style_accent_glow(theme, 0.14));
             canvas.round_fill(r.left - S(1), r.top - S(1), r.right + S(1), r.bottom + S(1),
-                              rr + S(1), accent_glow(0.24));
-            canvas.round_fill(r.left, r.top, r.right, r.bottom, rr, accent_glow(0.34));
-            fg = blend_color(theme.text, theme.accent, 0.72);
+                              rr + S(1), style_accent_glow(theme, 0.24));
+            canvas.round_fill(r.left, r.top, r.right, r.bottom, rr,
+                              style_accent_glow(theme, 0.34));
+            fg = style_accent_glow_text(theme);
         } else if (down) {
             canvas.round_fill(r.left - S(1), r.top - S(1), r.right + S(1), r.bottom + S(1),
-                              rr + S(1), accent_glow(0.18));
+                              rr + S(1), style_accent_glow(theme, 0.18));
             canvas.round_fill(r.left, r.top, r.right, r.bottom, rr, style_accent_pressed(theme));
             fg = theme.on_accent;
         }
@@ -229,11 +222,11 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const bool hot = hover == TransportControl::PlayPause;
         const bool down = pressed == TransportControl::PlayPause;
         if (down) {
-            canvas.fill_circle(pcx, pcy, radius + S(2), accent_glow(0.22));
+            canvas.fill_circle(pcx, pcy, radius + S(2), style_accent_glow(theme, 0.22));
             canvas.fill_circle(pcx, pcy, radius, style_accent_pressed(theme));
         } else if (hot) {
-            canvas.fill_circle(pcx, pcy, radius + S(4), accent_glow(0.14));
-            canvas.fill_circle(pcx, pcy, radius + S(2), accent_glow(0.26));
+            canvas.fill_circle(pcx, pcy, radius + S(4), style_accent_glow(theme, 0.14));
+            canvas.fill_circle(pcx, pcy, radius + S(2), style_accent_glow(theme, 0.26));
             canvas.fill_circle(pcx, pcy, radius, style_accent_hover(theme));
         } else {
             canvas.fill_circle(pcx, pcy, radius, theme.accent);
@@ -373,14 +366,14 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         }
     }
 
-    // Seek row.
-    bool seek_enabled = state.player_state != PlayerState::Stopped && state.duration_sec > 0.0;
-    double frac = 0.0;
-    if (seek_enabled)
-        frac = std::clamp(state.position_sec / state.duration_sec, 0.0, 1.0);
-    {
-        std::wstring elapsed = format_duration(seek_enabled ? state.position_sec : 0.0);
-        std::wstring total = format_duration(state.has_track ? state.duration_sec : 0.0);
+    // Seek row (hidden while a live stream is playing: no duration/seek).
+    if (!state.live) {
+        bool seek_enabled = state.player_state != PlayerState::Stopped && state.duration_sec > 0.0;
+        double frac = 0.0;
+        if (seek_enabled)
+            frac = std::clamp(state.position_sec / state.duration_sec, 0.0, 1.0);
+        const std::wstring elapsed = format_duration(seek_enabled ? state.position_sec : 0.0);
+        const std::wstring total = format_duration(state.has_track ? state.duration_sec : 0.0);
         canvas.text(fonts.time, elapsed, rc_elapsed_, DT_RIGHT,
                     seek_enabled ? theme.text : theme.text2);
         canvas.text(fonts.time, total, rc_total_, DT_LEFT, theme.text2);
@@ -389,26 +382,54 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const int r = rc_seek_line_.right;
         const int cy = (rc_seek_line_.top + rc_seek_line_.bottom) / 2;
         const int half = S(2);
+        const RECT track{ l, cy - half, r, cy + half };
         if (seek_enabled && r > l) {
-            const int mid = l + static_cast<int>(std::lround(frac * (r - l)));
-            canvas.round_fill(l, cy - half, r, cy + half, half, theme.track);
-            if (mid > l)
-                canvas.round_fill(l, cy - half, mid, cy + half, half, theme.accent);
-            const bool hot = dragging_seek || hover == TransportControl::SeekTrack;
-            const int outer = hot ? S(8) : S(7);
-            const int inner = S(3);
-            canvas.fill_circle(mid, cy, outer, theme.accent);
-            canvas.fill_circle(mid, cy, inner, theme.bg);
+            paint_slider(canvas, theme, track, frac, true,
+                         dragging_seek || hover == TransportControl::SeekTrack, false);
         } else if (r > l) {
-            canvas.round_fill(l, cy - half, r, cy + half, half,
-                              blend_color(theme.bg, theme.track, 0.55));
+            paint_slider(canvas, theme, track, 0.0, false, false, false);
         }
     }
 
-    // Output info / inline error.
+    // Output info / inline error. Live streams show a compact LIVE badge
+    // followed by the stream format details.
     if (!state.error.empty()) {
         canvas.text(fonts.small_strong, state.error, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.bad);
+    } else if (state.live) {
+        const std::wstring label = L"LIVE";
+        const SIZE label_size = canvas.text_size(fonts.small_strong, label);
+        const int pad_x = S(7);
+        const int dot = S(5);
+        const int gap = S(5);
+        const int badge_h = S(18);
+        const int content_w = dot + gap + static_cast<int>(label_size.cx);
+        const int cy = (info_area.top + info_area.bottom) / 2;
+        const RECT badge{ info_area.left, cy - badge_h / 2,
+                          std::min<int>(info_area.right, info_area.left + content_w + pad_x * 2),
+                          cy - badge_h / 2 + badge_h };
+        if (badge.right > badge.left) {
+            canvas.round_fill(badge.left, badge.top, badge.right, badge.bottom, badge_h / 2,
+                              style_chip_bg(theme));
+            const int dot_cx = badge.left + pad_x + dot / 2;
+            canvas.fill_circle(dot_cx, cy, dot / 2, theme.accent);
+            const int label_left = std::min(badge.right - pad_x, badge.left + pad_x + dot + gap);
+            // Canvas::text forces DT_VCENTER, and DirectWrite centers the
+            // line box (leading + descent included), which leaves uppercase
+            // caps below the geometric centre; nudge the label up to match
+            // the dot (measured ink centre vs badge centre).
+            RECT label_rect{ label_left, badge.top - S(1),
+                             std::max<int>(label_left, static_cast<int>(badge.right) - pad_x),
+                             badge.bottom - S(1) };
+            canvas.text(fonts.small_strong, label, label_rect, DT_LEFT, theme.accent);
+        }
+        if (!info_text.empty()) {
+            RECT text_rect{ badge.right + S(8), info_area.top, info_area.right, info_area.bottom };
+            if (text_rect.right > text_rect.left) {
+                canvas.text(fonts.small, info_text, text_rect, DT_LEFT | DT_END_ELLIPSIS,
+                            theme.text2);
+            }
+        }
     } else if (!info_text.empty()) {
         canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.text2);
@@ -431,23 +452,9 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const int r = rc_volume_line_.right;
         const int cy = (rc_volume_line_.top + rc_volume_line_.bottom) / 2;
         const int half = S(2);
-        const int mid = l + static_cast<int>(std::lround(vol / 100.0 * (r - l)));
-
-        const int tick_half = std::max(1, S(1));
-        for (int pct : { 25, 50, 75 }) {
-            const int tx = l + static_cast<int>(std::lround(pct / 100.0 * (r - l)));
-            canvas.round_fill(tx - tick_half, cy + S(6), tx + tick_half, cy + S(9), tick_half,
-                              blend_color(theme.bg, theme.text2, 0.45));
-        }
-
-        canvas.round_fill(l, cy - half, r, cy + half, half, theme.track);
-        if (mid > l)
-            canvas.round_fill(l, cy - half, mid, cy + half, half, theme.accent);
-        const bool hot = dragging_volume || hover == TransportControl::VolumeTrack;
-        const int outer = hot ? S(8) : S(7);
-        const int inner = S(3);
-        canvas.fill_circle(mid, cy, outer, theme.accent);
-        canvas.fill_circle(mid, cy, inner, theme.bg);
+        const RECT track{ l, cy - half, r, cy + half };
+        paint_slider(canvas, theme, track, vol / 100.0, true,
+                     dragging_volume || hover == TransportControl::VolumeTrack, true);
     }
 
     // Keep the top edge crisp even where a halo approaches it.
@@ -460,9 +467,7 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const SIZE ts = canvas.text_size(fonts.small_strong, label);
         const int pill_h = S(22);
         const int pill_w = std::max(S(40), static_cast<int>(ts.cx) + S(16));
-        const int l = rc_volume_line_.left;
-        const int r = rc_volume_line_.right;
-        const int thumb_x = l + static_cast<int>(std::lround(vol / 100.0 * (r - l)));
+        const int thumb_x = slider_x_for_fraction(rc_volume_line_, vol / 100.0);
         int px = thumb_x - pill_w / 2;
         const int min_x = bounds_.left + S(8);
         const int max_x = std::max(min_x, static_cast<int>(bounds_.right) - S(8) - pill_w);

@@ -33,6 +33,11 @@ std::wstring path_stem(const std::wstring& path)
 
 } // namespace
 
+std::wstring track_path_stem(const std::wstring& path)
+{
+    return path_stem(path);
+}
+
 std::wstring track_display_title(const Track& track)
 {
     if (!is_blank(track.title)) {
@@ -49,7 +54,7 @@ std::wstring track_display_artist(const Track& track)
     if (!is_blank(track.album_artist)) {
         return track.album_artist;
     }
-    return L"Unknown Artist";
+    return kUnknownArtist;
 }
 
 std::wstring track_display_album(const Track& track)
@@ -57,5 +62,5 @@ std::wstring track_display_album(const Track& track)
     if (!is_blank(track.album)) {
         return track.album;
     }
-    return L"Unknown Album";
+    return kUnknownAlbum;
 }

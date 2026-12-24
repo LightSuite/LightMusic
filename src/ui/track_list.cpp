@@ -6,6 +6,11 @@
 #include <cwchar>
 #include <cwctype>
 
+#include "format.h"
+#include "row_paint.h"
+#include "scrollbar.h"
+#include "text_fold.h"
+
 namespace {
 
 const std::wstring kColumnLabels[COL_COUNT] = {
@@ -16,6 +21,23 @@ const std::wstring kExplorerLabels[kExplorerColumnCount] = {
     L"Name", L"Title", L"Artist", L"Album", L"Duration", L"Format", L"Bitrate", L"Size"
 };
 
+const std::wstring kRadioLabels[COL_COUNT] = {
+    L"#", L"Station", L"", L"", L"", L"Format", L"", L"", L""
+};
+
+static const std::wstring& track_list_column_label_w(int column, bool explorer, bool radio)
+{
+    static const std::wstring empty;
+    if (explorer) {
+        if (column < 0 || column >= kExplorerColumnCount)
+            return empty;
+        return kExplorerLabels[column];
+    }
+    if (column < 0 || column >= COL_COUNT)
+        return empty;
+    return radio ? kRadioLabels[column] : kColumnLabels[column];
+}
+
 const bool kColumnRight[COL_COUNT] = {
     true, false, false, false, true, false, true, true, false
 };
@@ -24,86 +46,10 @@ const bool kExplorerRight[kExplorerColumnCount] = {
     false, false, false, false, true, false, true, true
 };
 
-bool equal_ci(const std::wstring& a, const std::wstring& b)
-{
-    if (a.size() != b.size())
-        return false;
-    for (size_t i = 0; i < a.size(); ++i) {
-        if (std::towlower(a[i]) != std::towlower(b[i]))
-            return false;
-    }
-    return true;
-}
-
 // Fixed logical widths for the non-flexible columns; #, Duration, Format,
 // Bitrate and Size stay readable while Title/Artist/Album/Path share the rest.
 const int kFixedLogical[COL_COUNT] = { 40, 0, 0, 0, 58, 56, 72, 72, 0 };
 const int kFlexWeight[COL_COUNT] = { 0, 30, 22, 20, 0, 0, 0, 0, 28 };
-
-void format_duration_buf(double seconds, wchar_t* out, size_t size)
-{
-    long total = static_cast<long>(std::llround(seconds > 0.0 ? seconds : 0.0));
-    const long h = total / 3600;
-    const long m = (total % 3600) / 60;
-    const long s = total % 60;
-    if (h > 0)
-        swprintf(out, size, L"%ld:%02ld:%02ld", h, m, s);
-    else
-        swprintf(out, size, L"%ld:%02ld", m, s);
-}
-
-void format_bitrate_buf(uint32_t kbps, wchar_t* out, size_t size)
-{
-    if (kbps == 0) {
-        if (size)
-            out[0] = L'\0';
-        return;
-    }
-    swprintf(out, size, L"%u kbps", static_cast<unsigned>(kbps));
-}
-
-void format_size_buf(uint64_t bytes, wchar_t* out, size_t size)
-{
-    if (bytes < 1024) {
-        swprintf(out, size, L"%llu B", static_cast<unsigned long long>(bytes));
-    } else if (bytes < 1024ull * 1024ull) {
-        swprintf(out, size, L"%.1f KB", static_cast<double>(bytes) / 1024.0);
-    } else if (bytes < 1024ull * 1024ull * 1024ull) {
-        swprintf(out, size, L"%.1f MB", static_cast<double>(bytes) / (1024.0 * 1024.0));
-    } else {
-        swprintf(out, size, L"%.2f GB", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
-    }
-}
-
-void format_ext_buf(const Track& track, wchar_t* out, size_t size)
-{
-    std::wstring_view ext(track.format_ext);
-    if (ext.empty()) {
-        const size_t slash = track.path.find_last_of(L"\\/");
-        const size_t dot = track.path.find_last_of(L'.');
-        if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
-            ext = std::wstring_view(track.path).substr(dot + 1);
-    }
-    size_t n = std::min(ext.size(), size - 1);
-    for (size_t i = 0; i < n; ++i) {
-        wchar_t ch = ext[i];
-        if (ch >= L'a' && ch <= L'z')
-            ch = static_cast<wchar_t>(ch - L'a' + L'A');
-        out[i] = ch;
-    }
-    out[n] = L'\0';
-}
-
-void fill_fallback_title(const Track& track, std::wstring& scratch)
-{
-    const size_t slash = track.path.find_last_of(L"\\/");
-    const size_t start = slash == std::wstring::npos ? 0 : slash + 1;
-    const size_t dot = track.path.find_last_of(L'.');
-    size_t end = track.path.size();
-    if (dot != std::wstring::npos && dot > start)
-        end = dot;
-    scratch.assign(track.path, start, end - start);
-}
 
 } // namespace
 
@@ -318,7 +264,7 @@ std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
     };
 
     for (int c = 0; c < ncols; ++c) {
-        const wchar_t* label = exp ? kExplorerLabels[c].c_str() : kColumnLabels[c].c_str();
+        const wchar_t* label = track_list_column_label_w(c, exp, radio_mode_).c_str();
         const bool sortable = exp || track_sort_column_for_ui(c) >= 0;
         grow_text(c, fonts_.column, label, header_extra + (sortable ? MulDiv(12, dpi_, 96) : 0));
     }
@@ -341,40 +287,34 @@ std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
             if (!track)
                 continue;
             grow_text(0, fonts_.body_strong, entry.name, 0);
-            std::wstring fallback;
-            fill_fallback_title(*track, fallback);
-            if (!track->title.empty() && !equal_ci(track->title, fallback))
+            const std::wstring fallback = track_path_stem(track->path);
+            if (!track->title.empty() && !text_fold_equals(track->title, fallback))
                 grow_text(1, fonts_.body, track->title, 0);
-            grow_text(2, fonts_.body, track->artist, 0);
-            grow_text(3, fonts_.body, track->album, 0);
+            grow_text(2, fonts_.body, track_display_artist(*track), 0);
+            grow_text(3, fonts_.body, track_display_album(*track), 0);
             format_duration_buf(track->duration_sec, buf, 64);
             grow_text(4, fonts_.time, buf, 0);
-            format_ext_buf(*track, buf, 64);
+            format_extension_upper_buf(track->format_ext, track->path, buf, 64);
             grow_text(5, fonts_.small_strong, buf, 0);
             format_bitrate_buf(track->bitrate_kbps, buf, 64);
             grow_text(6, fonts_.small, buf, 0);
-            format_size_buf(track->file_size, buf, 64);
+            format_file_size_buf(track->file_size, buf, 64);
             grow_text(7, fonts_.small, buf, 0);
             continue;
         }
         const Track& track = model.row_track(r);
         swprintf(buf, 64, L"%d", model.row_number(r));
         grow_text(COL_NUMBER, fonts_.small, buf, 0);
-        std::wstring title = track.title;
-        if (title.empty())
-            fill_fallback_title(track, title);
-        grow_text(COL_TITLE, fonts_.body_strong, title, 0);
-        grow_text(COL_ARTIST, fonts_.body,
-                  track.artist.empty() ? std::wstring(L"Unknown Artist") : track.artist, 0);
-        grow_text(COL_ALBUM, fonts_.body,
-                  track.album.empty() ? std::wstring(L"Unknown Album") : track.album, 0);
+        grow_text(COL_TITLE, fonts_.body_strong, track_display_title(track), 0);
+        grow_text(COL_ARTIST, fonts_.body, track_display_artist(track), 0);
+        grow_text(COL_ALBUM, fonts_.body, track_display_album(track), 0);
         format_duration_buf(track.duration_sec, buf, 64);
         grow_text(COL_DURATION, fonts_.time, buf, 0);
-        format_ext_buf(track, buf, 64);
+        format_extension_upper_buf(track.format_ext, track.path, buf, 64);
         grow_text(COL_FORMAT, fonts_.small_strong, buf, 0);
         format_bitrate_buf(track.bitrate_kbps, buf, 64);
         grow_text(COL_BITRATE, fonts_.small, buf, 0);
-        format_size_buf(track.file_size, buf, 64);
+        format_file_size_buf(track.file_size, buf, 64);
         grow_text(COL_SIZE, fonts_.small, buf, 0);
         grow_text(COL_PATH, fonts_.small, track.path, 0);
     }
@@ -469,8 +409,19 @@ void TrackList::set_explorer_mode(bool on)
     relayout();
 }
 
+void TrackList::set_radio_mode(bool on)
+{
+    if (radio_mode_ == on)
+        return;
+    radio_mode_ = on;
+    relayout();
+}
+
 bool TrackList::column_visible(int column) const
 {
+    if (radio_mode_) {
+        return column == COL_NUMBER || column == COL_TITLE || column == COL_FORMAT;
+    }
     if (explorer_mode_) {
         if (column < 0 || column >= kExplorerColumnCount)
             return false;
@@ -573,7 +524,7 @@ void TrackList::relayout()
         if (!have_fonts)
             return scaled;
         int need = 0;
-        const wchar_t* label = exp ? kExplorerLabels[i].c_str() : kColumnLabels[i].c_str();
+        const wchar_t* label = track_list_column_label_w(i, exp, radio_mode_).c_str();
         need = static_cast<int>(text_measure(fonts_.column, label).cx);
         if (const wchar_t* sample = sample_for(i)) {
             need = std::max(need, static_cast<int>(text_measure(fonts_.body, sample).cx));
@@ -927,13 +878,15 @@ TrackListHit TrackList::hit_test(POINT pt, size_t row_count) const
 
     const int gutter_left = bounds_.right - gutter_;
     if (pt.x >= gutter_left) {
-        if (!need_scrollbar(row_count))
-            return hit;
-        const RECT thumb = scrollbar_thumb_rect(row_count);
-        if (pt.y >= thumb.top && pt.y < thumb.bottom) {
+        const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+        const scrollbar::Metrics metrics =
+            scrollbar::row_metrics(total_rows(row_count), visible_rows(), first_row_);
+        int grab_offset = 0;
+        const scrollbar::Hit sb = scrollbar::hit_test(layout, metrics, pt, &grab_offset);
+        if (sb == scrollbar::Hit::Thumb) {
             hit.kind = TrackListHit::Scrollbar;
-            hit.row = pt.y - thumb.top;
-        } else if (pt.y >= rows.top && pt.y < rows.bottom) {
+            hit.row = grab_offset;
+        } else if (sb == scrollbar::Hit::Track) {
             hit.kind = TrackListHit::ScrollTrack;
             hit.row = pt.y;
         }
@@ -950,41 +903,26 @@ TrackListHit TrackList::hit_test(POINT pt, size_t row_count) const
 
 bool TrackList::need_scrollbar(size_t row_count) const
 {
-    return total_rows(row_count) > visible_rows();
+    return scrollbar::need_scrollbar(
+        scrollbar::row_metrics(total_rows(row_count), visible_rows(), first_row_));
 }
 
 RECT TrackList::scrollbar_thumb_rect(size_t row_count) const
 {
     const RECT rows = rows_rect();
-    const int view_h = std::max<int>(0, rows.bottom - rows.top);
-    const int count = std::max(1, total_rows(row_count));
-    const int vis = visible_rows();
-    const int min_h = MulDiv(kMinThumbLogical, dpi_, 96);
-    int thumb_h = std::max(min_h, static_cast<int>(static_cast<long long>(view_h) *
-                                                   std::min(vis, count) / count));
-    thumb_h = std::min(thumb_h, view_h);
-    const int max_first = std::max(0, count - vis);
-    int top = rows.top;
-    if (max_first > 0 && view_h > thumb_h) {
-        const int first = std::clamp(first_row_, 0, max_first);
-        top += static_cast<int>(static_cast<long long>(view_h - thumb_h) * first / max_first);
-    }
-    const int width = MulDiv(4, dpi_, 96);
-    const int right = bounds_.right - MulDiv(4, dpi_, 96);
-    return RECT{ right - width, top, right, top + thumb_h };
+    const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics metrics =
+        scrollbar::row_metrics(total_rows(row_count), visible_rows(), first_row_);
+    return scrollbar::thumb_rect(layout, metrics);
 }
 
 int TrackList::scroll_from_thumb_top(int thumb_top, size_t row_count) const
 {
     const RECT rows = rows_rect();
-    const RECT thumb = scrollbar_thumb_rect(row_count);
-    const int travel = (rows.bottom - rows.top) - (thumb.bottom - thumb.top);
-    const int count = total_rows(row_count);
-    const int max_first = std::max(0, count - visible_rows());
-    if (travel <= 0 || max_first <= 0)
-        return 0;
-    const double frac = std::clamp(static_cast<double>(thumb_top - rows.top) / travel, 0.0, 1.0);
-    return static_cast<int>(std::lround(frac * max_first));
+    const scrollbar::Layout layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics metrics =
+        scrollbar::row_metrics(total_rows(row_count), visible_rows(), first_row_);
+    return scrollbar::scroll_from_thumb_top(layout, metrics, thumb_top);
 }
 
 void TrackList::set_scrollbar_active(bool hot, bool dragging)
@@ -1043,7 +981,8 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             continue;
         const bool sorted = (c == sorted_ui);
         const COLORREF color = sorted ? theme.text : theme.text2;
-        const std::wstring& label = exp ? kExplorerLabels[c] : kColumnLabels[c];
+        const std::wstring& label =
+            track_list_column_label_w(c, exp, radio_mode_);
         const bool right_aligned = exp ? kExplorerRight[c] : kColumnRight[c];
         const SIZE label_size = canvas.text_size(fonts.column, label);
         const int chev_w = canvas.s(12);
@@ -1096,43 +1035,15 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     const int content_left = rows.left + canvas.s(4);
     const int content_right = rows.right - gutter_ - canvas.s(4);
 
-    auto paint_section_header = [&](int y0, int y1, const std::wstring& label) {
-        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y1 - canvas.s(1),
-                         style_header_bg(theme));
-        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y0 + canvas.s(2),
-                         theme.border);
-        canvas.fill_rect(content_left + canvas.s(6), y0 + canvas.s(7),
-                         content_left + canvas.s(8), y1 - canvas.s(7), theme.accent);
-        RECT lr{ content_left + canvas.s(14), y0, content_right - canvas.s(8), y1 };
-        canvas.text(fonts.small_strong, label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
-    };
-
     auto paint_row_bg = [&](int r, int y0, int y1, bool is_sel, bool is_focused,
                             bool is_current, bool is_hover) {
-        COLORREF fill = theme.card;
-        bool has_fill = false;
-        if (is_sel) {
-            fill = is_focused ? style_selected_focus_card(theme) : style_selected_card(theme);
-            has_fill = true;
-        } else if (is_current) {
-            fill = style_current_row(theme);
-            has_fill = true;
-        } else if (is_hover) {
-            fill = style_hover_card(theme);
-            has_fill = true;
-        } else if ((r & 1) != 0) {
-            fill = style_alt_row(theme);
-            has_fill = true;
-        }
-        if (has_fill) {
-            canvas.round_fill(content_left, y0 + canvas.s(1), content_right, y1 - canvas.s(1),
-                              canvas.s(6), fill);
-        }
-        if (is_current) {
-            canvas.fill_rect(content_left + canvas.s(3), y0 + canvas.s(6),
-                             content_left + canvas.s(3) + canvas.s(2), y1 - canvas.s(6),
-                             theme.accent);
-        }
+        RowPaintState state;
+        state.selected = is_sel;
+        state.focused = is_focused;
+        state.current = is_current;
+        state.hover = is_hover;
+        state.alternate = (r & 1) != 0;
+        paint_row_background(canvas, theme, content_left, y0, content_right, y1, state);
     };
 
     if (exp && explorer) {
@@ -1152,7 +1063,8 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             if (!display_rows_.empty()) {
                 const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
                 if (dr.header) {
-                    paint_section_header(y0, y1, dr.label);
+                    paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
+                                         dr.label);
                     continue;
                 }
                 r = dr.row;
@@ -1207,28 +1119,28 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                     break;
                 case 1:
                     if (!track->title.empty()) {
-                        fill_fallback_title(*track, scratch_title);
-                        if (!equal_ci(track->title, scratch_title))
+                        scratch_title = track_path_stem(track->path);
+                        if (!text_fold_equals(track->title, scratch_title))
                             canvas.text(fonts.body, track->title, tr, DT_LEFT | DT_END_ELLIPSIS,
                                         theme.text2);
                     }
                     break;
                 case 2:
                     if (!track->artist.empty())
-                        canvas.text(fonts.body, track->artist, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                    theme.text2);
+                        canvas.text(fonts.body, track_display_artist(*track), tr,
+                                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
                     break;
                 case 3:
                     if (!track->album.empty())
-                        canvas.text(fonts.body, track->album, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                    theme.text2);
+                        canvas.text(fonts.body, track_display_album(*track), tr,
+                                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
                     break;
                 case 4:
                     format_duration_buf(track->duration_sec, buf_duration, 32);
                     canvas.text(fonts.time, buf_duration, tr, DT_RIGHT, theme.text2);
                     break;
                 case 5:
-                    format_ext_buf(*track, buf_ext, 16);
+                    format_extension_upper_buf(track->format_ext, track->path, buf_ext, 16);
                     canvas.text(fonts.small_strong, buf_ext, tr, DT_LEFT, theme.text2);
                     break;
                 case 6:
@@ -1236,7 +1148,7 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                     canvas.text(fonts.small, buf_bitrate, tr, DT_RIGHT, theme.text2);
                     break;
                 case 7:
-                    format_size_buf(track->file_size, buf_size, 32);
+                    format_file_size_buf(track->file_size, buf_size, 32);
                     canvas.text(fonts.small, buf_size, tr, DT_RIGHT, theme.text2);
                     break;
                 default:
@@ -1260,7 +1172,8 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
             if (dr.header) {
-                paint_section_header(y0, y1, dr.label);
+                paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
+                                     dr.label);
                 continue;
             }
             r = dr.row;
@@ -1269,9 +1182,13 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const bool is_focused = is_sel && r == focus_;
         const bool is_current = model.row_is_current(static_cast<size_t>(r));
         const bool is_hover = (r == hover_) && !marquee_active_;
+        const bool dimmed = model.row_is_dimmed(static_cast<size_t>(r));
         paint_row_bg(r, y0, y1, is_sel, is_focused, is_current, is_hover);
 
         const Track& track = model.row_track(static_cast<size_t>(r));
+        auto row_color = [&](COLORREF color) {
+            return dimmed ? style_disabled(theme) : color;
+        };
 
         for (int c = 0; c < COL_COUNT; ++c) {
             if (!column_visible(c))
@@ -1296,68 +1213,63 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                         for (int i = 0; i < 3; ++i) {
                             canvas.round_fill(x0 + i * (bar + gap), bottom - h[i],
                                               x0 + i * (bar + gap) + bar, bottom, canvas.s(1),
-                                              theme.accent);
+                                              row_color(theme.accent));
                         }
                     } else {
                         RECT gr{ col.left, y0, col.right, y1 };
-                        canvas.text(fonts.icons, glyph::kPlay, gr, DT_CENTER, theme.accent);
+                        canvas.text(fonts.icons, glyph::kPlay, gr, DT_CENTER,
+                                    row_color(theme.accent));
                     }
                 } else {
                     swprintf(buf_number, 24, L"%d", model.row_number(static_cast<size_t>(r)));
-                    canvas.text(fonts.small, buf_number, tr, DT_RIGHT, theme.text2);
+                    canvas.text(fonts.small, buf_number, tr, DT_RIGHT, row_color(theme.text2));
                 }
                 break;
             }
             case COL_TITLE: {
-                const std::wstring* title = &track.title;
-                if (title->empty()) {
-                    fill_fallback_title(track, scratch_title);
-                    title = &scratch_title;
-                }
-                canvas.text(is_current ? fonts.body_strong : fonts.body, *title, tr,
-                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                scratch_title = track_display_title(track);
+                canvas.text(is_current ? fonts.body_strong : fonts.body, scratch_title, tr,
+                            DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text));
                 break;
             }
             case COL_ARTIST: {
                 if (track.artist.empty())
-                    canvas.text(fonts.body, L"Unknown Artist", tr, DT_LEFT | DT_END_ELLIPSIS,
-                                theme.text2);
+                    canvas.text(fonts.body, track_display_artist(track), tr,
+                                DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text2));
                 else
                     canvas.text(fonts.body, track.artist, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                is_current ? theme.text : blend_color(theme.text, theme.text2, 0.35));
+                                row_color(is_current ? theme.text
+                                                     : blend_color(theme.text, theme.text2, 0.35)));
                 break;
             }
             case COL_ALBUM: {
-                if (track.album.empty())
-                    canvas.text(fonts.body, L"Unknown Album", tr, DT_LEFT | DT_END_ELLIPSIS,
-                                theme.text2);
-                else
-                    canvas.text(fonts.body, track.album, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                theme.text2);
+                canvas.text(fonts.body, track_display_album(track), tr,
+                            DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text2));
                 break;
             }
             case COL_DURATION: {
                 format_duration_buf(track.duration_sec, buf_duration, 32);
-                canvas.text(fonts.time, buf_duration, tr, DT_RIGHT, theme.text2);
+                canvas.text(fonts.time, buf_duration, tr, DT_RIGHT, row_color(theme.text2));
                 break;
             }
             case COL_FORMAT: {
-                format_ext_buf(track, buf_ext, 16);
-                canvas.text(fonts.small_strong, buf_ext, tr, DT_LEFT, theme.text2);
+                format_extension_upper_buf(track.format_ext, track.path, buf_ext, 16);
+                canvas.text(fonts.small_strong, buf_ext, tr, DT_LEFT, row_color(theme.text2));
                 break;
             }
             case COL_BITRATE: {
                 format_bitrate_buf(track.bitrate_kbps, buf_bitrate, 32);
-                canvas.text(fonts.small, buf_bitrate, tr, DT_RIGHT, theme.text2);
+                canvas.text(fonts.small, buf_bitrate, tr, DT_RIGHT, row_color(theme.text2));
                 break;
             }
             case COL_SIZE: {
-                format_size_buf(track.file_size, buf_size, 32);
-                canvas.text(fonts.small, buf_size, tr, DT_RIGHT, theme.text2);
+                format_file_size_buf(track.file_size, buf_size, 32);
+                canvas.text(fonts.small, buf_size, tr, DT_RIGHT, row_color(theme.text2));
                 break;
             }
             case COL_PATH: {
-                canvas.text(fonts.small, track.path, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                canvas.text(fonts.small, track.path, tr, DT_LEFT | DT_END_ELLIPSIS,
+                            row_color(theme.text2));
                 break;
             }
             default:
@@ -1368,16 +1280,10 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     }
 
     // Scrollbar thumb.
-    if (need_scrollbar(model.row_count())) {
-        const RECT thumb = scrollbar_thumb_rect(model.row_count());
-        COLORREF thumb_color = theme.track;
-        if (scrollbar_drag_)
-            thumb_color = theme.accent;
-        else if (scrollbar_hot_)
-            thumb_color = blend_color(theme.track, theme.text, 0.35);
-        canvas.round_fill(thumb.left, thumb.top, thumb.right, thumb.bottom, canvas.s(2),
-                          thumb_color);
-    }
+    const scrollbar::Layout sb_layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
+    const scrollbar::Metrics sb_metrics =
+        scrollbar::row_metrics(total_rows(model.row_count()), visible_rows(), first_row_);
+    scrollbar::paint(canvas, theme, sb_layout, sb_metrics, scrollbar_hot_, scrollbar_drag_);
 
     // Rubber-band selection marquee, clipped to the rows area. Border only:
     // rows inside the marquee already draw their single selection tint, so a
@@ -1397,3 +1303,4 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         }
     }
 }
+

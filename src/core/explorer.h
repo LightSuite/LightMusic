@@ -15,6 +15,24 @@ struct ExplorerEntry {
     uint32_t track_index = 0; // index into the library tracks when !is_folder
 };
 
+// Canonical path helpers shared by library, explorer, grouping and UI:
+// separators '\' and '/' are equivalent, trailing separators are ignored
+// (drive/UNC roots stay intact), and case folding is locale-independent.
+
+// Trims trailing separators while keeping roots such as "F:\" intact.
+std::wstring path_trimmed_dir(const std::wstring& path);
+
+// Last path component of the trimmed path ("F:\A\B\" -> "B"); returns the
+// trimmed path itself for drive/UNC roots and empty input for empty input.
+std::wstring path_display_name(const std::wstring& path);
+
+// Folded comparison key: trimmed, normalized separators ('/' -> '\') and
+// case-folded. Use for equality/sort of full paths.
+std::wstring path_fold_key(const std::wstring& path);
+
+// Case- and separator-insensitive equality of two full paths.
+bool path_equals(const std::wstring& a, const std::wstring& b);
+
 // Case-insensitive Windows path prefix check with separator boundary.
 bool path_is_within_folder(const std::wstring& path, const std::wstring& folder_path);
 

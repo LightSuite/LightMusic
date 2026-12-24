@@ -3,13 +3,14 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <utility>
 #include <vector>
 
-#include <commctrl.h>
-
+#include "dialog_chrome.h"
 #include "format.h"
 #include "gfx.h"
 #include "text.h"
+#include "themed_edit.h"
 #include "ui_style.h"
 
 namespace {
@@ -20,9 +21,7 @@ constexpr int kEditId = 1001;
 struct PromptState {
     HWND hwnd = nullptr;
     HWND edit = nullptr;
-    HBRUSH edit_brush = nullptr;
-    HFONT edit_font = nullptr;
-    int edit_line_h = 16;
+    ThemedEdit edit_helper;
     Theme theme;
     UiFonts fonts;
     int dpi = 96;
@@ -36,8 +35,7 @@ struct PromptState {
     int hover_button = 0; // 1 = OK, 2 = Cancel, 3 = Close
     int pressed_button = 0;
     bool tracking = false;
-    RECT rc_caption{};
-    RECT rc_close{};
+    DialogChrome chrome;
     RECT rc_label{};
     RECT rc_edit_frame{};
     RECT rc_edit{};
@@ -45,14 +43,9 @@ struct PromptState {
     RECT rc_cancel{};
 };
 
-bool point_in(const RECT& r, POINT pt)
-{
-    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-}
-
 int button_at(const PromptState* state, POINT pt)
 {
-    if (point_in(state->rc_close, pt))
+    if (dialog_chrome_hit_test(state->chrome, pt) == DialogChromeHit::Close)
         return 3;
     if (!state->confirm_mode && point_in(state->rc_edit_frame, pt))
         return 0;
@@ -61,21 +54,6 @@ int button_at(const PromptState* state, POINT pt)
     if (point_in(state->rc_cancel, pt))
         return 2;
     return 0;
-}
-
-int line_height_for(HFONT font)
-{
-    if (!font)
-        return 16;
-    HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc)
-        return 16;
-    HGDIOBJ old = SelectObject(dc, font);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    return tm.tmHeight;
 }
 
 // Greedy word wrap for confirmation messages (DirectWrite here is NO_WRAP).
@@ -144,8 +122,15 @@ void layout_prompt(PromptState* state)
     // Custom caption strip (borderless window): title left, close right,
     // drag by empty caption area (see WM_NCHITTEST).
     const int caption_h = S(38);
-    state->rc_caption = { 0, 0, w, caption_h };
-    state->rc_close = { std::max(0, w - S(46)), 0, w, caption_h };
+    DialogChromeSpec chrome_spec;
+    chrome_spec.caption_h = caption_h;
+    chrome_spec.button_w = S(46);
+    chrome_spec.show_minimize = false;
+    chrome_spec.show_close = true;
+    chrome_spec.title_left = S(20);
+    chrome_spec.title_right_gap = S(6);
+    chrome_spec.divider = false;
+    state->chrome = layout_dialog_chrome(chrome_spec, w);
 
     int y = caption_h + S(14);
     if (state->confirm_mode) {
@@ -172,7 +157,7 @@ void layout_prompt(PromptState* state)
         const RECT& f = state->rc_edit_frame;
         const int inset_x = S(8);
         const int frame_h = static_cast<int>(f.bottom - f.top);
-        const int eh = std::min(frame_h - S(4), state->edit_line_h + S(2));
+        const int eh = std::min(frame_h - S(4), state->edit_helper.line_height() + S(2));
         const int ew = std::max(1, static_cast<int>(f.right - f.left) - 2 * inset_x);
         const int ex = f.left + inset_x;
         const int ey = f.top + (frame_h - eh) / 2;
@@ -217,37 +202,6 @@ void prompt_cancel(PromptState* state)
         PostMessageW(state->hwnd, WM_CLOSE, 0, 0);
 }
 
-LRESULT CALLBACK edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
-                                    UINT_PTR id, DWORD_PTR ref)
-{
-    PromptState* state = reinterpret_cast<PromptState*>(ref);
-    if (msg == WM_KEYDOWN && state) {
-        if (wparam == VK_RETURN) {
-            prompt_try_confirm(state);
-            return 0;
-        }
-        if (wparam == VK_ESCAPE) {
-            prompt_cancel(state);
-            return 0;
-        }
-    } else if (msg == WM_CHAR) {
-        // Swallow the translated Enter/Esc characters so the edit does not beep.
-        if (wparam == L'\r' || wparam == L'\n' || wparam == 27)
-            return 0;
-    } else if (msg == WM_ERASEBKGND && state && state->edit_brush) {
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        FillRect(reinterpret_cast<HDC>(wparam), &rc, state->edit_brush);
-        return 1;
-    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
-        if (state && state->hwnd)
-            InvalidateRect(state->hwnd, nullptr, FALSE);
-    } else if (msg == WM_NCDESTROY) {
-        RemoveWindowSubclass(hwnd, edit_subclass_proc, id);
-    }
-    return DefSubclassProc(hwnd, msg, wparam, lparam);
-}
-
 void paint_prompt(PromptState* state, HDC dc)
 {
     RECT cr{};
@@ -264,25 +218,10 @@ void paint_prompt(PromptState* state, HDC dc)
     canvas.ring(0, 0, w, h, S(12), 1, theme.border, theme.bg);
 
     // Caption: title left, close button right (red hover, Win11 style).
-    {
-        RECT tr = state->rc_caption;
-        tr.left += S(20);
-        tr.right -= S(52);
-        if (tr.right > tr.left)
-            canvas.text(state->fonts.body_strong, state->title, tr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
-        const bool hot = state->hover_button == 3;
-        const bool down = state->pressed_button == 3 && hot;
-        if (down) {
-            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
-                             state->rc_close.bottom, style_press_fill(theme));
-        } else if (hot) {
-            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
-                             state->rc_close.bottom, theme.bad);
-        }
-        canvas.text(state->fonts.icons, L"\uE8BB", state->rc_close, DT_CENTER,
-                    hot ? RGB(255, 255, 255) : theme.text2);
-    }
+    paint_dialog_chrome(canvas, theme, state->fonts.body_strong, state->fonts.icons,
+                        state->chrome, state->title, nullptr,
+                        state->hover_button == 3 ? DialogChromeHit::Close : DialogChromeHit::None,
+                        state->pressed_button == 3 ? DialogChromeHit::Close : DialogChromeHit::None);
 
     if (state->confirm_mode) {
         int line_y = state->rc_label.top;
@@ -296,33 +235,17 @@ void paint_prompt(PromptState* state, HDC dc)
         canvas.text(state->fonts.body_strong, state->label, state->rc_label,
                     DT_LEFT | DT_END_ELLIPSIS, theme.text);
         const bool focused = GetFocus() == state->edit;
-        const int ring = focused ? std::max(1, S(2)) : 1;
-        canvas.ring(state->rc_edit_frame.left, state->rc_edit_frame.top,
-                    state->rc_edit_frame.right, state->rc_edit_frame.bottom, S(4), ring,
-                    focused ? theme.accent : theme.border, theme.control);
+        paint_edit_frame(canvas, theme, state->rc_edit_frame, focused, S(4));
     }
 
     // OK button (accent primary).
-    {
-        const bool hot = state->hover_button == 1;
-        const bool down = state->pressed_button == 1 && hot;
-        const COLORREF fill = down ? style_accent_pressed(theme)
-                                   : (hot ? style_accent_hover(theme) : theme.accent);
-        canvas.round_fill(state->rc_ok.left, state->rc_ok.top, state->rc_ok.right,
-                          state->rc_ok.bottom, S(4), fill);
-        canvas.text(state->fonts.button, state->ok_label, state->rc_ok, DT_CENTER,
-                    theme.on_accent);
-    }
+    paint_primary_button(canvas, theme, state->fonts.button, state->rc_ok, state->ok_label,
+                         state->hover_button == 1,
+                         state->pressed_button == 1 && state->hover_button == 1, S(4));
     // Cancel button (neutral).
-    {
-        const bool hot = state->hover_button == 2;
-        const bool down = state->pressed_button == 2 && hot;
-        const COLORREF fill = down ? style_press_fill(theme)
-                                   : (hot ? style_hover_fill(theme) : theme.control);
-        canvas.boxed(state->rc_cancel.left, state->rc_cancel.top, state->rc_cancel.right,
-                     state->rc_cancel.bottom, S(4), fill, theme.border);
-        canvas.text(state->fonts.button, L"Cancel", state->rc_cancel, DT_CENTER, theme.text);
-    }
+    paint_neutral_button(canvas, theme, state->fonts.button, state->rc_cancel, L"Cancel",
+                         state->hover_button == 2,
+                         state->pressed_button == 2 && state->hover_button == 2, S(4));
     canvas.end(0, 0);
 }
 
@@ -341,15 +264,8 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     switch (msg) {
-    case WM_NCHITTEST: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        ScreenToClient(hwnd, &pt);
-        if (point_in(state->rc_close, pt))
-            return HTCLIENT;
-        if (point_in(state->rc_caption, pt))
-            return HTCAPTION;
-        return HTCLIENT;
-    }
+    case WM_NCHITTEST:
+        return dialog_chrome_nchittest(state->chrome, hwnd, lparam);
 
     case WM_SIZE:
         layout_prompt(state);
@@ -369,10 +285,7 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_CTLCOLOREDIT: {
         HDC dc = reinterpret_cast<HDC>(wparam);
-        SetBkColor(dc, state->theme.control);
-        SetTextColor(dc, state->theme.text);
-        SetBkMode(dc, OPAQUE);
-        return reinterpret_cast<LRESULT>(state->edit_brush);
+        return state->edit_helper.handle_ctlcolor(dc, state->theme, true);
     }
 
     case WM_MOUSEMOVE: {
@@ -451,11 +364,6 @@ LRESULT CALLBACK prompt_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
 
-    case WM_COMMAND:
-        if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)
-            InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-
     case WM_CLOSE:
         DestroyWindow(hwnd);
         return 0;
@@ -517,13 +425,12 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
     }
     state.ok_label = ok_label.empty() ? L"OK" : ok_label;
     state.out = out_text;
-    state.edit_brush = CreateSolidBrush(theme.control);
-    const int font_px = std::max(9, static_cast<int>(std::lround(state.fonts.body.pixel_size)));
-    state.edit_font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                  DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                  CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                  state.fonts.body.face.c_str());
-    state.edit_line_h = line_height_for(state.edit_font);
+    ThemedEditCallbacks edit_callbacks;
+    edit_callbacks.on_enter = [&state]() { prompt_try_confirm(&state); };
+    edit_callbacks.on_escape = [&state]() { prompt_cancel(&state); };
+    state.edit_helper.set_callbacks(std::move(edit_callbacks));
+    state.edit_helper.set_theme(theme);
+    state.edit_helper.set_font(state.fonts.body);
 
     // Borderless popup with a custom caption (drawn in paint_prompt); the
     // system frame would render as a pre-Windows-11 dialog.
@@ -565,13 +472,8 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
 
     HWND hwnd = CreateWindowExW(exstyle, kPromptClass, title.c_str(), style, x, y, w, h, owner,
                                 nullptr, instance, &state);
-    if (!hwnd) {
-        if (state.edit_brush)
-            DeleteObject(state.edit_brush);
-        if (state.edit_font)
-            DeleteObject(state.edit_font);
+    if (!hwnd)
         return false;
-    }
     state.hwnd = hwnd;
     apply_window_theme(hwnd, theme);
     if (HRGN rgn = CreateRoundRectRgn(0, 0, w + 1, h + 1, MulDiv(24, dpi, 96),
@@ -580,17 +482,10 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
     }
 
     if (!confirm_mode)
-        state.edit = CreateWindowExW(0, L"EDIT", initial.c_str(),
-                                 WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT,
-                                 0, 0, 10, 10, hwnd,
-                                 reinterpret_cast<HMENU>(static_cast<INT_PTR>(kEditId)), instance,
-                                 nullptr);
+        state.edit =
+            state.edit_helper.create(hwnd, kEditId, initial, static_cast<int>(max_chars));
     if (state.edit) {
-        SendMessageW(state.edit, WM_SETFONT, reinterpret_cast<WPARAM>(state.edit_font), TRUE);
-        SendMessageW(state.edit, EM_LIMITTEXT, static_cast<WPARAM>(max_chars), 0);
         SendMessageW(state.edit, EM_SETSEL, 0, -1);
-        SetWindowSubclass(state.edit, edit_subclass_proc, 1,
-                          reinterpret_cast<DWORD_PTR>(&state));
         SetFocus(state.edit);
     }
     layout_prompt(&state);
@@ -624,10 +519,6 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
         EnableWindow(owner, TRUE);
         SetForegroundWindow(owner);
     }
-    if (state.edit_brush)
-        DeleteObject(state.edit_brush);
-    if (state.edit_font)
-        DeleteObject(state.edit_font);
     return state.confirmed;
 }
 

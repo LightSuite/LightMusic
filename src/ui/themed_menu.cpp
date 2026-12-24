@@ -80,9 +80,15 @@ void destroy_themed_menu(HMENU menu)
             delete reinterpret_cast<MenuItemData*>(item.dwItemData);
         }
     }
-    // The background brush belongs to the caller-owned MENUINFO copy; the
-    // system does not delete it, but DestroyMenu releases the association.
+    MENUINFO info{};
+    info.cbSize = sizeof(info);
+    info.fMask = MIM_BACKGROUND;
+    HBRUSH brush = nullptr;
+    if (GetMenuInfo(menu, &info))
+        brush = info.hbrBack;
     DestroyMenu(menu);
+    if (brush)
+        DeleteObject(brush);
 }
 
 int show_themed_menu(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi, POINT screen_pt,
@@ -164,9 +170,8 @@ bool themed_menu_handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                                   std::max(CS(2), h - CS(2)), CS(6), style_hover_fill(theme));
             }
             const COLORREF fg = disabled ? style_disabled(theme) : theme.text;
-            const COLORREF fg2 = disabled ? style_disabled(theme) : theme.text2;
             if ((dis->itemState & ODS_CHECKED) != 0) {
-                canvas.text(fonts.icons_small, L"\uE73E", RECT{ 0, 0, CS(36), h }, DT_CENTER,
+                canvas.text(fonts.icons_small, glyph::kCheck, RECT{ 0, 0, CS(36), h }, DT_CENTER,
                             theme.accent);
             }
             // Windows draws the native submenu arrow for items with MIIM_SUBMENU;
@@ -174,7 +179,6 @@ bool themed_menu_handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             const int text_right = std::max(CS(36), w - (data->has_submenu ? CS(36) : CS(12)));
             canvas.text(fonts.body, data->text, RECT{ CS(36), 0, text_right, h },
                         DT_LEFT | DT_END_ELLIPSIS, fg);
-            (void)fg2;
         }
         canvas.end(dis->rcItem.left, dis->rcItem.top);
         return true;

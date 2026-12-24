@@ -8,126 +8,12 @@
 #include <string_view>
 #include <utility>
 
+#include "utf8.h"
+
 namespace {
 
 constexpr size_t kFieldCount = 19;
 constexpr size_t kStringFieldCount = 7;
-
-void append_codepoint_utf8(std::string& out, uint32_t cp)
-{
-    if (cp < 0x80) {
-        out.push_back(static_cast<char>(cp));
-    } else if (cp < 0x800) {
-        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else if (cp < 0x10000) {
-        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    } else {
-        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
-        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
-    }
-}
-
-void append_codepoint_utf16(std::wstring& out, uint32_t cp)
-{
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-        cp = 0xFFFD;
-    }
-    if (cp < 0x10000) {
-        out.push_back(static_cast<wchar_t>(cp));
-    } else {
-        cp -= 0x10000;
-        out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-        out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
-    }
-}
-
-std::string wide_to_utf8(const std::wstring& value)
-{
-    std::string out;
-    out.reserve(value.size());
-    size_t i = 0;
-    while (i < value.size()) {
-        uint32_t cp = static_cast<uint32_t>(value[i++]);
-        if (cp >= 0xD800 && cp <= 0xDBFF) {
-            if (i < value.size()) {
-                uint32_t lo = static_cast<uint32_t>(value[i]);
-                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                    cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
-                    ++i;
-                } else {
-                    cp = 0xFFFD;
-                }
-            } else {
-                cp = 0xFFFD;
-            }
-        } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
-            cp = 0xFFFD;
-        }
-        append_codepoint_utf8(out, cp);
-    }
-    return out;
-}
-
-std::wstring utf8_to_wide(std::string_view value)
-{
-    std::wstring out;
-    out.reserve(value.size());
-    size_t i = 0;
-    const size_t n = value.size();
-    while (i < n) {
-        uint8_t c = static_cast<uint8_t>(value[i]);
-        if (c < 0x80) {
-            out.push_back(static_cast<wchar_t>(c));
-            ++i;
-            continue;
-        }
-        size_t need = 0;
-        uint32_t cp = 0;
-        if ((c & 0xE0) == 0xC0) {
-            need = 1;
-            cp = c & 0x1F;
-        } else if ((c & 0xF0) == 0xE0) {
-            need = 2;
-            cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
-            need = 3;
-            cp = c & 0x07;
-        }
-        bool ok = need != 0 && i + need < n;
-        if (ok) {
-            for (size_t k = 1; k <= need; ++k) {
-                uint8_t cc = static_cast<uint8_t>(value[i + k]);
-                if ((cc & 0xC0) != 0x80) {
-                    ok = false;
-                    break;
-                }
-                cp = (cp << 6) | (cc & 0x3F);
-            }
-            if (ok) {
-                if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
-                    (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
-                    ok = false;
-                }
-                if (cp >= 0xD800 && cp <= 0xDFFF) {
-                    ok = false;
-                }
-            }
-        }
-        if (!ok) {
-            out.push_back(static_cast<wchar_t>(0xFFFD));
-            ++i;
-            continue;
-        }
-        append_codepoint_utf16(out, cp);
-        i += need + 1;
-    }
-    return out;
-}
 
 void append_escaped(std::string& out, const std::wstring& value)
 {

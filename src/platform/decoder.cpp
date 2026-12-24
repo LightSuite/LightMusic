@@ -1,5 +1,7 @@
 #include "platform/decoder.h"
 
+#include <cwchar>
+#include <cwctype>
 #include <string>
 #include <utility>
 
@@ -49,12 +51,40 @@ std::wstring pick_error(const std::wstring& preferred, const std::wstring& secon
     return L"Failed to open file";
 }
 
+bool is_stream_url(const std::wstring& path)
+{
+    auto starts = [&path](const wchar_t* prefix) {
+        const size_t n = wcslen(prefix);
+        if (path.size() < n)
+            return false;
+        for (size_t i = 0; i < n; ++i) {
+            if (std::towlower(path[i]) != prefix[i])
+                return false;
+        }
+        return true;
+    };
+    return starts(L"http://") || starts(L"https://");
+}
+
 } // namespace
 
 std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::wstring& error)
 {
     error.clear();
-    if (path.empty() || !file_exists(path)) {
+    if (path.empty()) {
+        error = L"Failed to open file";
+        return nullptr;
+    }
+    if (is_stream_url(path)) {
+        // Media Foundation's HTTP source handles Icecast/Shoutcast direct
+        // streams (MP3/AAC/AAC+) and sniffs the codec from the response.
+        std::wstring e_mf;
+        if (auto d = try_open(make_mf_decoder, path, e_mf))
+            return d;
+        error = pick_error(e_mf, std::wstring());
+        return nullptr;
+    }
+    if (!file_exists(path)) {
         error = L"Failed to open file";
         return nullptr;
     }

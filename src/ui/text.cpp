@@ -224,7 +224,9 @@ public:
     {
         if (!disabled)
             return E_POINTER;
-        *disabled = FALSE;
+        /* Fractional glyph positioning: snapping every glyph origin to the
+           pixel grid makes small text look stair-stepped/pixelated. */
+        *disabled = TRUE;
         return S_OK;
     }
 
@@ -375,8 +377,8 @@ IDWriteBitmapRenderTarget* text_create_render_target(HDC reference_dc, int width
     if (SUCCEEDED(target->QueryInterface(IID_IDWriteBitmapRenderTarget1,
                                          reinterpret_cast<void**>(&target1))) &&
         target1) {
-        /* Modern grayscale smoothing matches Windows 11 UI text and avoids
-           subpixel colour fringes that make small labels look harsh. */
+        /* Grayscale smoothing: ClearType subpixel fringes look rainbow-heavy
+           in screenshots and over the coloured fills this UI draws text on. */
         target1->SetTextAntialiasMode(DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target1->Release();
     }

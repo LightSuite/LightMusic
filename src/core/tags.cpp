@@ -18,6 +18,7 @@
 
 #include "format.h"
 #include "scan.h"
+#include "utf8.h"
 
 namespace {
 
@@ -201,121 +202,6 @@ private:
 // Text decoding helpers
 // ---------------------------------------------------------------------------
 
-void append_codepoint(std::wstring& out, uint32_t cp)
-{
-    if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-        cp = 0xFFFD;
-    }
-    if (cp < 0x10000) {
-        out.push_back(static_cast<wchar_t>(cp));
-    } else {
-        cp -= 0x10000;
-        out.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-        out.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
-    }
-}
-
-bool utf8_is_valid(const uint8_t* p, size_t n)
-{
-    size_t i = 0;
-    while (i < n) {
-        const uint8_t c = p[i];
-        if (c < 0x80) {
-            ++i;
-            continue;
-        }
-        size_t need = 0;
-        uint32_t cp = 0;
-        if ((c & 0xE0) == 0xC0) {
-            need = 1;
-            cp = c & 0x1F;
-        } else if ((c & 0xF0) == 0xE0) {
-            need = 2;
-            cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
-            need = 3;
-            cp = c & 0x07;
-        } else {
-            return false;
-        }
-        if (i + need >= n) {
-            return false;
-        }
-        for (size_t k = 1; k <= need; ++k) {
-            if ((p[i + k] & 0xC0) != 0x80) {
-                return false;
-            }
-            cp = (cp << 6) | (p[i + k] & 0x3F);
-        }
-        if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
-            (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
-            return false;
-        }
-        if (cp >= 0xD800 && cp <= 0xDFFF) {
-            return false;
-        }
-        i += need + 1;
-    }
-    return true;
-}
-
-std::wstring decode_utf8(const uint8_t* p, size_t n)
-{
-    std::wstring out;
-    out.reserve(n);
-    size_t i = 0;
-    while (i < n) {
-        const uint8_t c = p[i];
-        if (c == 0) {
-            break;
-        }
-        if (c < 0x80) {
-            out.push_back(static_cast<wchar_t>(c));
-            ++i;
-            continue;
-        }
-        size_t need = 0;
-        uint32_t cp = 0;
-        if ((c & 0xE0) == 0xC0) {
-            need = 1;
-            cp = c & 0x1F;
-        } else if ((c & 0xF0) == 0xE0) {
-            need = 2;
-            cp = c & 0x0F;
-        } else if ((c & 0xF8) == 0xF0) {
-            need = 3;
-            cp = c & 0x07;
-        }
-        bool ok = need != 0 && i + need < n;
-        if (ok) {
-            for (size_t k = 1; k <= need; ++k) {
-                if ((p[i + k] & 0xC0) != 0x80) {
-                    ok = false;
-                    break;
-                }
-                cp = (cp << 6) | (p[i + k] & 0x3F);
-            }
-        }
-        if (ok) {
-            if ((need == 1 && cp < 0x80) || (need == 2 && cp < 0x800) ||
-                (need == 3 && (cp < 0x10000 || cp > 0x10FFFF))) {
-                ok = false;
-            }
-            if (cp >= 0xD800 && cp <= 0xDFFF) {
-                ok = false;
-            }
-        }
-        if (!ok) {
-            out.push_back(static_cast<wchar_t>(0xFFFD));
-            ++i;
-            continue;
-        }
-        append_codepoint(out, cp);
-        i += need + 1;
-    }
-    return out;
-}
-
 std::wstring decode_latin1(const uint8_t* p, size_t n)
 {
     std::wstring out;
@@ -325,38 +211,6 @@ std::wstring decode_latin1(const uint8_t* p, size_t n)
             break;
         }
         out.push_back(static_cast<wchar_t>(p[i]));
-    }
-    return out;
-}
-
-std::wstring decode_utf16(const uint8_t* p, size_t n, bool big_endian, bool stop_at_nul = true)
-{
-    std::wstring out;
-    const size_t units = n / 2;
-    out.reserve(units);
-    size_t i = 0;
-    while (i < units) {
-        const uint16_t u = big_endian ? rd16be(p + i * 2) : rd16le(p + i * 2);
-        ++i;
-        if (u == 0 && stop_at_nul) {
-            break;
-        }
-        if (u >= 0xD800 && u <= 0xDBFF) {
-            if (i < units) {
-                const uint16_t lo = big_endian ? rd16be(p + i * 2) : rd16le(p + i * 2);
-                if (lo >= 0xDC00 && lo <= 0xDFFF) {
-                    out.push_back(static_cast<wchar_t>(u));
-                    out.push_back(static_cast<wchar_t>(lo));
-                    ++i;
-                    continue;
-                }
-            }
-            out.push_back(static_cast<wchar_t>(0xFFFD));
-        } else if (u >= 0xDC00 && u <= 0xDFFF) {
-            out.push_back(static_cast<wchar_t>(0xFFFD));
-        } else {
-            out.push_back(static_cast<wchar_t>(u));
-        }
     }
     return out;
 }
@@ -392,7 +246,7 @@ std::wstring decode_generic_text(const uint8_t* p, size_t n)
     if (!ascii && !utf8_is_valid(p, n)) {
         return sanitize_text(decode_latin1(p, n));
     }
-    return sanitize_text(decode_utf8(p, n));
+    return sanitize_text(utf8_to_wide(p, n, true));
 }
 
 uint32_t parse_leading_uint(const std::wstring& text)
@@ -500,17 +354,17 @@ std::wstring decode_id3_text(const uint8_t* p, size_t n)
         return sanitize_text(decode_latin1(data, len));
     case 1: {
         if (len >= 2 && data[0] == 0xFF && data[1] == 0xFE) {
-            return sanitize_text(decode_utf16(data + 2, len - 2, false));
+            return sanitize_text(utf16_to_wide(data + 2, len - 2, false));
         }
         if (len >= 2 && data[0] == 0xFE && data[1] == 0xFF) {
-            return sanitize_text(decode_utf16(data + 2, len - 2, true));
+            return sanitize_text(utf16_to_wide(data + 2, len - 2, true));
         }
-        return sanitize_text(decode_utf16(data, len, false));
+        return sanitize_text(utf16_to_wide(data, len, false));
     }
     case 2:
-        return sanitize_text(decode_utf16(data, len, true));
+        return sanitize_text(utf16_to_wide(data, len, true));
     case 3:
-        return sanitize_text(decode_utf8(data, len));
+        return sanitize_text(utf8_to_wide(data, len, true));
     default:
         return sanitize_text(decode_latin1(data, len));
     }
@@ -740,7 +594,7 @@ void parse_vorbis_comment_block(const uint8_t* d, size_t n, size_t pos, Track& o
             if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c - 'A' + 'a');
             key.push_back(static_cast<char>(c));
         }
-        const std::wstring value = sanitize_text(decode_utf8(entry + eq + 1, len - eq - 1));
+        const std::wstring value = sanitize_text(utf8_to_wide(entry + eq + 1, len - eq - 1, true));
         apply_comment_field(key, value, out);
     }
 }
@@ -1526,10 +1380,10 @@ std::wstring decode_mp4_text(const uint8_t* p, size_t n, uint32_t data_type)
         return std::wstring();
     }
     if (data_type == 2) {
-        return sanitize_text(decode_utf16(p, n, true));
+        return sanitize_text(utf16_to_wide(p, n, true));
     }
     if (data_type == 1) {
-        return sanitize_text(decode_utf8(p, n));
+        return sanitize_text(utf8_to_wide(p, n, true));
     }
     return decode_generic_text(p, n);
 }
@@ -1580,7 +1434,7 @@ void mp4_parse_ilst(const Source& src, const Atom& ilst, Track& out)
                 if (atom_type_is(child, "name")) {
                     const size_t len = static_cast<size_t>(std::min<uint64_t>(child.size - child.header, 4096));
                     const std::vector<uint8_t> raw = src.read_vec(child.payload(), len);
-                    name = to_lower_ascii(sanitize_text(decode_utf8(raw.data(), raw.size())));
+                    name = to_lower_ascii(sanitize_text(utf8_to_wide(raw.data(), raw.size(), true)));
                 } else if (atom_type_is(child, "data")) {
                     const uint64_t dlen = child.size - child.header;
                     if (dlen >= 8) {
@@ -1919,7 +1773,7 @@ void parse_asf_file(const Source& src, Track& out)
                         return std::wstring();
                     }
                     const size_t n = std::min<size_t>(len, b.size() - p);
-                    std::wstring text = sanitize_text(decode_utf16(b.data() + p, n, false, false));
+                    std::wstring text = sanitize_text(utf16_to_wide(b.data() + p, n, false, false));
                     p += n;
                     return text;
                 };
@@ -1948,7 +1802,7 @@ void parse_asf_file(const Source& src, Track& out)
                     if (name_len > b.size() - p) {
                         break;
                     }
-                    const std::wstring name = to_lower_ascii(sanitize_text(decode_utf16(&b[p], name_len, false, false)));
+                    const std::wstring name = to_lower_ascii(sanitize_text(utf16_to_wide(&b[p], name_len, false, false)));
                     p += name_len;
                     if (p + 4 > b.size()) {
                         break;
@@ -1961,22 +1815,22 @@ void parse_asf_file(const Source& src, Track& out)
                     }
                     const uint8_t* value = &b[p];
                     if (name == L"wm/albumtitle") {
-                        if (out.album.empty()) out.album = sanitize_text(decode_utf16(value, value_len, false, false));
+                        if (out.album.empty()) out.album = sanitize_text(utf16_to_wide(value, value_len, false, false));
                     } else if (name == L"wm/albumartist") {
-                        if (out.album_artist.empty()) out.album_artist = sanitize_text(decode_utf16(value, value_len, false, false));
+                        if (out.album_artist.empty()) out.album_artist = sanitize_text(utf16_to_wide(value, value_len, false, false));
                     } else if (name == L"wm/genre") {
-                        if (out.genre.empty()) out.genre = sanitize_text(decode_utf16(value, value_len, false, false));
+                        if (out.genre.empty()) out.genre = sanitize_text(utf16_to_wide(value, value_len, false, false));
                     } else if (name == L"wm/year") {
-                        if (out.year == 0) out.year = parse_year(sanitize_text(decode_utf16(value, value_len, false, false)));
+                        if (out.year == 0) out.year = parse_year(sanitize_text(utf16_to_wide(value, value_len, false, false)));
                     } else if (name == L"replaygain_track_gain" || name == L"replaygain_album_gain") {
                         apply_replaygain_value(
-                            name, sanitize_text(decode_utf16(value, value_len, false, false)), out);
+                            name, sanitize_text(utf16_to_wide(value, value_len, false, false)), out);
                     } else if (name == L"wm/tracknumber") {
                         if (out.track_no == 0) {
                             if (value_type == 3 && value_len >= 4) {
                                 out.track_no = rd32le(value);
                             } else {
-                                out.track_no = parse_leading_uint(sanitize_text(decode_utf16(value, value_len, false, false)));
+                                out.track_no = parse_leading_uint(sanitize_text(utf16_to_wide(value, value_len, false, false)));
                             }
                         }
                     }

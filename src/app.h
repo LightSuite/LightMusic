@@ -6,6 +6,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -20,6 +21,7 @@
 #include "main_window.h"
 #include "playlist.h"
 #include "playlist_store.h"
+#include "radio_catalog.h"
 #include "player.h"
 #include "settings.h"
 #include "smart_views.h"
@@ -44,7 +46,7 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
-enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre };
+enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, Radio };
 
 inline bool view_mode_is_smart(ViewMode mode)
 {
@@ -77,6 +79,7 @@ public:
     const Track& row_track(size_t row) const override;
     bool row_is_current(size_t row) const override;
     bool row_is_queue() const override;
+    bool row_is_dimmed(size_t row) const override;
     int row_number(size_t row) const override;
 
     // QueueRowModel: play queue rows shown in the right playlist sidebar.
@@ -101,6 +104,8 @@ public:
     const std::wstring& explorer_root_name() const { return explorer_root_name_; }
     int explorer_sort_column() const { return explorer_sort_column_; }
     bool explorer_sort_desc() const { return explorer_sort_desc_; }
+    int radio_sort_column() const { return radio_sort_column_; }
+    bool radio_sort_desc() const { return radio_sort_desc_; }
     const std::vector<ExplorerEntry>& explorer_entries() const { return explorer_entries_; }
     size_t explorer_folder_count() const;
     size_t explorer_file_count() const;
@@ -142,6 +147,17 @@ public:
     void set_filter(const std::wstring& text);
     void clear_filter();
     void toggle_sort(int ui_column);
+    void open_radio_all();
+    void open_user_radios();
+    bool add_user_radio(const std::wstring& name, const std::wstring& url,
+                        std::wstring* error_out = nullptr);
+    void remove_user_radio(const std::wstring& url);
+    void play_radio_station(const Track& station);
+    bool radio_active() const { return radio_active_; }
+    bool radio_failed(const std::wstring& url) const;
+    bool radio_user_view() const { return radio_view_user_; }
+    size_t radio_default_count() const { return radio_default_tracks_.size(); }
+    size_t radio_user_count() const { return radio_user_tracks_.size(); }
     void set_visible_columns(uint32_t mask);
     void set_library_column_widths(std::vector<int> widths);
     void set_explorer_column_widths(std::vector<int> widths);
@@ -265,6 +281,25 @@ public:
     void on_taskbar_command(int id);
 
 private:
+    struct ViewStateSpec {
+        ViewMode mode = ViewMode::AllTracks;
+        std::wstring title;
+        int64_t source_root_id = -1;
+        std::wstring source_folder_prefix;
+        int saved_playlist_index = -1;
+        SmartGroupKind smart_kind = SmartGroupKind::Artist;
+        std::wstring smart_name;
+        std::wstring smart_artist;
+        std::vector<Track> playlist_tracks;
+        bool load_playlist_tracks = false;
+        bool reset_library_view = true;
+        bool reset_explorer_view = true;
+    };
+    void switch_view(ViewStateSpec spec);
+    void build_radio_catalog_tracks();
+    void rebuild_user_radio_tracks();
+    void mark_radio_failed(const std::wstring& url);
+    void clear_radio_failed(const std::wstring& url);
     void recompute_view();
     const std::vector<Track>& active_tracks() const;
     std::shared_ptr<const std::vector<Track>> active_snapshot() const;
@@ -324,6 +359,12 @@ private:
 
     ViewMode view_mode_ = ViewMode::AllTracks;
     std::wstring filter_text_;
+    std::vector<Track> radio_default_tracks_;
+    std::vector<Track> radio_user_tracks_;
+    bool radio_view_user_ = false;
+    bool radio_active_ = false;
+    Track radio_track_;
+    std::unordered_set<std::wstring> radio_failed_urls_;
     int64_t source_root_id_ = -1;
     std::wstring source_folder_prefix_;
     std::wstring view_title_ = L"All Tracks";
@@ -349,6 +390,8 @@ private:
     std::wstring explorer_root_name_;
     int explorer_sort_column_ = 0; // 0 Name, 1 Title, 2 Artist, 3 Album, 4 Duration, 5 Format, 6 Bitrate, 7 Size
     bool explorer_sort_desc_ = false;
+    int radio_sort_column_ = 0; // 0 Station, 4 Format
+    bool radio_sort_desc_ = false;
     std::vector<ExplorerEntry> explorer_entries_;
 
     std::thread scan_thread_;
@@ -359,12 +402,13 @@ private:
     std::atomic<uint64_t> scan_done_generation_{ 0 };
     std::vector<Track> scan_output_;
 
-    int tick_counter_ = 0;
-    int session_save_ticks_ = 0;
+    uint64_t last_lightapo_poll_ms_ = 0;
+    uint64_t last_session_save_ms_ = 0;
+    uint64_t last_taskbar_init_ms_ = 0;
     std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
-    int volume_before_mute_ = 80;
+    int volume_before_mute_ = kVolumeDefault;
     std::wstring status_error_;
     std::wstring last_player_error_;
     uint64_t last_player_error_seq_ = 0;

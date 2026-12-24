@@ -86,6 +86,14 @@ Theme load_theme(int theme_mode)
     return theme;
 }
 
+void apply_rounded_corners(HWND hwnd)
+{
+    if (!hwnd)
+        return;
+    /* 33 = DWMWA_WINDOW_CORNER_PREFERENCE (Win11); 2 = rounded corners. */
+    dwm_set(hwnd, 33, 2);
+}
+
 void apply_window_theme(HWND hwnd, const Theme& theme)
 {
     if (!hwnd)
@@ -93,8 +101,6 @@ void apply_window_theme(HWND hwnd, const Theme& theme)
     const DWORD dark = theme.dark ? 1u : 0u;
     /* 20 = DWMWA_USE_IMMERSIVE_DARK_MODE (Win10 1809+). */
     dwm_set(hwnd, 20, dark);
-    /* 33 = DWMWA_WINDOW_CORNER_PREFERENCE (Win11); 2 = rounded corners. */
-    dwm_set(hwnd, 33, 2);
     /* 34/35/36 = DWMWA_BORDER_COLOR / DWMWA_CAPTION_COLOR / DWMWA_TEXT_COLOR (Win11). */
     dwm_set(hwnd, 34, static_cast<DWORD>(theme.border));
     dwm_set(hwnd, 35, static_cast<DWORD>(theme.bg));

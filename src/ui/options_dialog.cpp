@@ -7,14 +7,15 @@
 #include <string>
 #include <vector>
 
-#include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #include "app_icon.h"
+#include "dialog_chrome.h"
 #include "gfx.h"
 #include "shell_integration.h"
 #include "text.h"
+#include "themed_edit.h"
 
 namespace {
 
@@ -97,9 +98,7 @@ constexpr int kEditW = 56;
 struct OptionsState {
     HWND hwnd = nullptr;
     HWND edits[4] = { nullptr, nullptr, nullptr, nullptr }; // fade, rg default, preamp analyse, preamp tags
-    HBRUSH edit_brush = nullptr;
-    HFONT edit_font = nullptr;
-    int edit_line_h = 16;
+    ThemedEdit edit_helper;
     double font_factor = 1.0;
     Theme theme;
     UiFonts fonts;
@@ -118,22 +117,14 @@ struct OptionsState {
     std::vector<RECT> separators;
     int hover_row = R_NONE;
     int pressed_row = R_NONE;
-    int caption_hover = 0;   // 1 = minimize, 2 = close
-    int caption_pressed = 0;
+    DialogChrome chrome;
+    DialogChromeHit chrome_hover = DialogChromeHit::None;
+    DialogChromeHit chrome_pressed = DialogChromeHit::None;
     bool tracking = false;
     RECT rc_assoc_desc{};
     RECT rc_hint{};
-    RECT rc_caption{};
-    RECT rc_icon{};
-    RECT rc_min{};
-    RECT rc_close{};
     HICON caption_icon = nullptr;
 };
-
-bool point_in(const RECT& r, POINT pt)
-{
-    return pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom;
-}
 
 int S_of(const OptionsState* state, int v)
 {
@@ -145,21 +136,6 @@ int S_of(const OptionsState* state, int v)
 int D_of(const OptionsState* state, int v)
 {
     return MulDiv(v, state->dpi, 96);
-}
-
-int line_height_for(HFONT font)
-{
-    if (!font)
-        return 16;
-    HDC dc = CreateCompatibleDC(nullptr);
-    if (!dc)
-        return 16;
-    HGDIOBJ old = SelectObject(dc, font);
-    TEXTMETRICW tm{};
-    GetTextMetricsW(dc, &tm);
-    SelectObject(dc, old);
-    DeleteDC(dc);
-    return tm.tmHeight;
 }
 
 int edit_index_for_row(int row_id)
@@ -291,14 +267,17 @@ void layout_dialog(OptionsState* state)
     // Custom caption: themed app icon, title, minimize and close buttons with
     // native Windows 11 caption-bar proportions (DPI-scaled, zoom-independent).
     const int caption_h = D_of(state, kCaptionH);
-    const int button_w = D_of(state, kCaptionButtonW);
-    const int icon_sz = D_of(state, 16);
-    const int icon_left = D_of(state, 12);
-    state->rc_caption = { 0, 0, w, caption_h };
-    state->rc_close = { std::max(0, w - button_w), 0, w, caption_h };
-    state->rc_min = { std::max(0, w - 2 * button_w), 0, std::max(0, w - button_w), caption_h };
-    state->rc_icon = { icon_left, (caption_h - icon_sz) / 2, icon_left + icon_sz,
-                       (caption_h + icon_sz) / 2 };
+    DialogChromeSpec chrome_spec;
+    chrome_spec.caption_h = caption_h;
+    chrome_spec.button_w = D_of(state, kCaptionButtonW);
+    chrome_spec.show_minimize = true;
+    chrome_spec.show_close = true;
+    chrome_spec.icon_size = D_of(state, 16);
+    chrome_spec.icon_left = D_of(state, 12);
+    chrome_spec.icon_title_gap = S(8);
+    chrome_spec.title_right_gap = S(8);
+    chrome_spec.divider = true;
+    state->chrome = layout_dialog_chrome(chrome_spec, w);
 
     const int content_w = w - 2 * S(kPad);
     const int col_w = (content_w - S(kColGap)) / 2;
@@ -509,22 +488,13 @@ void layout_dialog(OptionsState* state)
         const RECT& f = row.edit_frame;
         const int inset_x = S(8);
         const int frame_h = static_cast<int>(f.bottom - f.top);
-        const int eh = std::min(frame_h - S(4), state->edit_line_h + S(2));
+        const int eh = std::min(frame_h - S(4), state->edit_helper.line_height() + S(2));
         const int ew = std::max(1, static_cast<int>(f.right - f.left) - 2 * inset_x);
         const int ex = f.left + inset_x;
         const int ey = f.top + (frame_h - eh) / 2;
         MoveWindow(edit, ex, ey, ew, std::max(1, eh), FALSE);
         EnableWindow(edit, row.enabled ? TRUE : FALSE);
     }
-}
-
-int caption_button_at(const OptionsState* state, POINT pt)
-{
-    if (point_in(state->rc_close, pt))
-        return 2;
-    if (point_in(state->rc_min, pt))
-        return 1;
-    return 0;
 }
 
 int row_at_point(const OptionsState* state, POINT pt)
@@ -606,20 +576,7 @@ void notify_changed(OptionsState* state)
 
 void refresh_edit_font(OptionsState* state)
 {
-    if (state->edit_font) {
-        DeleteObject(state->edit_font);
-        state->edit_font = nullptr;
-    }
-    const int font_px = std::max(9, static_cast<int>(std::lround(state->fonts.body.pixel_size)));
-    state->edit_font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
-                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
-                                   state->fonts.body.face.c_str());
-    state->edit_line_h = line_height_for(state->edit_font);
-    for (HWND edit : state->edits) {
-        if (edit)
-            SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(state->edit_font), TRUE);
-    }
+    state->edit_helper.set_font(state->fonts.body);
 }
 
 void resize_window_for_scale(OptionsState* state)
@@ -654,16 +611,12 @@ void resize_window_for_scale(OptionsState* state)
 
 int snap_zoom(int zoom)
 {
-    zoom = std::clamp(zoom, 70, 130);
-    const int snapped = static_cast<int>(std::lround(static_cast<double>(zoom) / 5.0)) * 5;
-    return std::clamp(snapped, 70, 130);
+    return snap_step(zoom, 5, 70, 130);
 }
 
 int zoom_from_track_x(const RECT& track, int x)
 {
-    const int width = std::max(1, static_cast<int>(track.right - track.left));
-    const double frac = std::clamp(
-        static_cast<double>(x - track.left) / static_cast<double>(width), 0.0, 1.0);
+    const double frac = slider_fraction_at(x, track);
     return snap_zoom(70 + static_cast<int>(std::lround(frac * 60.0)));
 }
 
@@ -704,10 +657,9 @@ void apply_visual_state(OptionsState* state, bool fonts_changed)
     refresh_edit_font(state);
     state->theme = load_theme(state->working.theme_mode);
     refresh_caption_icon(state);
-    if (state->edit_brush)
-        DeleteObject(state->edit_brush);
-    state->edit_brush = CreateSolidBrush(state->theme.control);
+    state->edit_helper.set_theme(state->theme);
     apply_window_theme(state->hwnd, state->theme);
+    apply_rounded_corners(state->hwnd);
     layout_dialog(state);
     InvalidateRect(state->hwnd, nullptr, TRUE);
     for (HWND edit : state->edits) {
@@ -733,19 +685,6 @@ void set_zoom_live(OptionsState* state, int zoom)
 
 // ---- Painting ---------------------------------------------------------------
 
-void draw_switch(Canvas& canvas, const RECT& rect, bool on, bool enabled, const Theme& theme)
-{
-    const COLORREF track = on && enabled ? theme.accent : theme.track;
-    const COLORREF border = on && enabled ? theme.accent : theme.border;
-    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, (rect.bottom - rect.top) / 2, track,
-                 border);
-    const int cy = (rect.top + rect.bottom) / 2;
-    const int knob_r = (rect.bottom - rect.top) * 3 / 10;
-    const int cx = on && enabled ? rect.right - (rect.bottom - rect.top) / 2
-                                 : rect.left + (rect.bottom - rect.top) / 2;
-    canvas.fill_circle(cx, cy, knob_r, RGB(255, 255, 255));
-}
-
 void paint_dialog(OptionsState* state, HDC dc)
 {
     RECT cr{};
@@ -763,48 +702,9 @@ void paint_dialog(OptionsState* state, HDC dc)
     canvas.ring(0, 0, w, h, S(8), 1, theme.border, theme.bg);
 
     // Custom caption: app icon left, title, minimize/close buttons right.
-    {
-        canvas.fill_rect(0, 0, w, state->rc_caption.bottom - 1, theme.bg);
-        canvas.fill_rect(0, state->rc_caption.bottom - 1, w, state->rc_caption.bottom,
-                         theme.border);
-        if (state->caption_icon) {
-            canvas.sync_gdi();
-            DrawIconEx(canvas.dc(), state->rc_icon.left - canvas.origin_x(),
-                       state->rc_icon.top - canvas.origin_y(), state->caption_icon,
-                       state->rc_icon.right - state->rc_icon.left,
-                       state->rc_icon.bottom - state->rc_icon.top, 0, nullptr, DI_NORMAL);
-            GdiFlush();
-        }
-        RECT tr{ state->rc_icon.right + S(8), 0, state->rc_min.left - S(8),
-                 state->rc_caption.bottom };
-        if (tr.right > tr.left)
-            canvas.text(state->caption_font, L"Options", tr, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-
-        const bool min_hot = state->caption_hover == 1;
-        const bool min_down = state->caption_pressed == 1 && min_hot;
-        if (min_down) {
-            canvas.fill_rect(state->rc_min.left, state->rc_min.top, state->rc_min.right,
-                             state->rc_min.bottom, style_press_fill(theme));
-        } else if (min_hot) {
-            canvas.fill_rect(state->rc_min.left, state->rc_min.top, state->rc_min.right,
-                             state->rc_min.bottom, style_hover_fill(theme));
-        }
-        canvas.text(state->fonts.icons_small, L"\uE921", state->rc_min, DT_CENTER,
-                    min_hot ? theme.text : theme.text2);
-
-        const bool close_hot = state->caption_hover == 2;
-        const bool close_down = state->caption_pressed == 2 && close_hot;
-        if (close_down) {
-            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
-                             state->rc_close.bottom, style_press_fill(theme));
-        } else if (close_hot) {
-            canvas.fill_rect(state->rc_close.left, state->rc_close.top, state->rc_close.right,
-                             state->rc_close.bottom, theme.bad);
-        }
-        canvas.text(state->fonts.icons_small, L"\uE8BB", state->rc_close, DT_CENTER,
-                    close_hot ? RGB(255, 255, 255) : theme.text2);
-    }
+    paint_dialog_chrome(canvas, theme, state->caption_font, state->fonts.icons_small,
+                        state->chrome, L"Options", state->caption_icon, state->chrome_hover,
+                        state->chrome_pressed);
 
     // Cards and section headers.
     for (const Card& card : state->cards) {
@@ -846,18 +746,8 @@ void paint_dialog(OptionsState* state, HDC dc)
             const int zoom = std::clamp(state->working.zoom_percent, 70, 130);
             canvas.text(state->fonts.body, std::to_wstring(zoom) + L"%", row.value_rect, DT_RIGHT,
                         theme.text);
-            const RECT& track = row.slider_track;
-            const int cy = (track.top + track.bottom) / 2;
-            const int l = track.left;
-            const int r = track.right;
             const double frac = static_cast<double>(zoom - 70) / 60.0;
-            const int mid = l + static_cast<int>(std::lround(frac * (r - l)));
-            const int half = std::max(1, S(2));
-            canvas.round_fill(l, cy - half, r, cy + half, half, theme.track);
-            if (mid > l)
-                canvas.round_fill(l, cy - half, mid, cy + half, half, theme.accent);
-            canvas.fill_circle(mid, cy, S(7), theme.accent);
-            canvas.fill_circle(mid, cy, S(3), theme.bg);
+            paint_slider(canvas, theme, row.slider_track, frac, true, false, false);
             continue;
         }
 
@@ -887,15 +777,9 @@ void paint_dialog(OptionsState* state, HDC dc)
             const int sz = S(16);
             const int cy = (row.hit.top + row.hit.bottom) / 2;
             const int cx = row.hit.left + S(4);
-            if (row_checked(state, row.id)) {
-                canvas.round_fill(cx, cy - sz / 2, cx + sz, cy + sz / 2, S(4), theme.accent);
-                canvas.text(state->fonts.icons_small, L"\uE73E",
-                            RECT{ cx, cy - sz / 2, cx + sz, cy + sz / 2 }, DT_CENTER,
-                            theme.on_accent);
-            } else {
-                canvas.boxed(cx, cy - sz / 2, cx + sz, cy + sz / 2, S(4), theme.control,
-                             theme.border);
-            }
+            const RECT box{ cx, cy - sz / 2, cx + sz, cy + sz / 2 };
+            paint_checkbox(canvas, theme, state->fonts.icons_small, box,
+                           row_checked(state, row.id), S(4));
             canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text);
             continue;
@@ -907,16 +791,13 @@ void paint_dialog(OptionsState* state, HDC dc)
                         theme.text2);
         }
         if (row.switch_rect.right > row.switch_rect.left) {
-            draw_switch(canvas, row.switch_rect, row_checked(state, row.id), enabled, theme);
+            paint_switch(canvas, theme, row.switch_rect, row_checked(state, row.id), enabled);
         }
         if (row.edit_frame.right > row.edit_frame.left) {
             const int edit_index = edit_index_for_row(row.id);
             const bool focused = edit_index >= 0 && state->edits[edit_index] &&
                                  GetFocus() == state->edits[edit_index];
-            const int thickness = focused ? std::max(1, S(2)) : 1;
-            canvas.ring(row.edit_frame.left, row.edit_frame.top, row.edit_frame.right,
-                        row.edit_frame.bottom, S(4), thickness,
-                        focused ? theme.accent : theme.border, theme.control);
+            paint_edit_frame(canvas, theme, row.edit_frame, focused, S(4));
             const wchar_t* suffix = row.id == R_FADE_EN ? L"sec" : L"dB";
             canvas.text(state->fonts.small, suffix, row.suffix_rect, DT_RIGHT,
                         enabled ? theme.text2 : style_disabled(theme));
@@ -947,48 +828,6 @@ int read_edit_int(HWND edit, int fallback)
     return end == buf ? fallback : static_cast<int>(value);
 }
 
-LRESULT CALLBACK edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
-                                    UINT_PTR id, DWORD_PTR ref)
-{
-    auto* state = reinterpret_cast<OptionsState*>(ref);
-    if (msg == WM_KEYDOWN && state) {
-        if (wparam == VK_RETURN) {
-            // Enter takes the field value and drops focus from the edit so the
-            // blinking caret stops and the value shows as committed.
-            if (commit_edits(state, true))
-                notify_changed(state);
-            if (state->hwnd) {
-                SetFocus(state->hwnd);
-                InvalidateRect(state->hwnd, nullptr, FALSE);
-                UpdateWindow(state->hwnd);
-            }
-            return 0;
-        }
-        if (wparam == VK_ESCAPE) {
-            const bool changed = commit_edits(state, true);
-            if (changed)
-                notify_changed(state);
-            PostMessageW(state->hwnd, WM_CLOSE, 0, 0);
-            return 0;
-        }
-    } else if (msg == WM_CHAR && (wparam == L'\r' || wparam == L'\n' || wparam == 27)) {
-        return 0;
-    } else if (msg == WM_ERASEBKGND && state && state->edit_brush) {
-        // Visual-styles EDIT ignores WM_CTLCOLOREDIT brushes (stays white in
-        // dark theme); erase with the theme brush ourselves.
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        FillRect(reinterpret_cast<HDC>(wparam), &rc, state->edit_brush);
-        return 1;
-    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
-        if (state && state->hwnd)
-            InvalidateRect(state->hwnd, nullptr, FALSE);
-    } else if (msg == WM_NCDESTROY) {
-        RemoveWindowSubclass(hwnd, edit_subclass_proc, id);
-    }
-    return DefSubclassProc(hwnd, msg, wparam, lparam);
-}
-
 void request_close(OptionsState* state)
 {
     if (state->hwnd)
@@ -1010,15 +849,8 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return DefWindowProcW(hwnd, msg, wparam, lparam);
 
     switch (msg) {
-    case WM_NCHITTEST: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        ScreenToClient(hwnd, &pt);
-        if (caption_button_at(state, pt))
-            return HTCLIENT;
-        if (point_in(state->rc_caption, pt))
-            return HTCAPTION;
-        return HTCLIENT;
-    }
+    case WM_NCHITTEST:
+        return dialog_chrome_nchittest(state->chrome, hwnd, lparam);
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
         if (info) {
@@ -1057,25 +889,13 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_CTLCOLOREDIT:
     case WM_CTLCOLORSTATIC: {
         HDC dc = reinterpret_cast<HDC>(wparam);
-        SetBkColor(dc, state->theme.control);
-        SetTextColor(dc, msg == WM_CTLCOLOREDIT ? state->theme.text
-                                                : style_disabled(state->theme));
-        SetBkMode(dc, OPAQUE);
-        return reinterpret_cast<LRESULT>(state->edit_brush);
+        return state->edit_helper.handle_ctlcolor(dc, state->theme, msg == WM_CTLCOLOREDIT);
     }
     case WM_COMMAND: {
         const int id = LOWORD(wparam);
         const int code = HIWORD(wparam);
-        if (id >= 2000 && id < 2004) {
-            if (code == EN_CHANGE && !state->suppress_edit_events) {
-                if (commit_edits(state, false))
-                    notify_changed(state);
-            } else if (code == EN_KILLFOCUS) {
-                if (commit_edits(state, true))
-                    notify_changed(state);
-                InvalidateRect(hwnd, nullptr, FALSE);
-            }
-        }
+        if (id >= 2000 && id < 2004)
+            state->edit_helper.handle_command(code);
         return 0;
     }
     case WM_MOUSEMOVE: {
@@ -1087,10 +907,11 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             return 0;
         }
         bool repaint = false;
-        const int cap = state->caption_pressed == 0 ? caption_button_at(state, pt)
-                                                    : state->caption_pressed;
-        if (cap != state->caption_hover) {
-            state->caption_hover = cap;
+        const DialogChromeHit cap = state->chrome_pressed == DialogChromeHit::None
+                                        ? dialog_chrome_hit_test(state->chrome, pt)
+                                        : state->chrome_pressed;
+        if (cap != state->chrome_hover) {
+            state->chrome_hover = cap;
             repaint = true;
         }
         const int hot =
@@ -1113,20 +934,20 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSELEAVE:
         state->tracking = false;
-        if (state->pressed_row == R_NONE && state->caption_pressed == 0 &&
-            (state->hover_row != R_NONE || state->caption_hover != 0)) {
+        if (state->pressed_row == R_NONE && state->chrome_pressed == DialogChromeHit::None &&
+            (state->hover_row != R_NONE || state->chrome_hover != DialogChromeHit::None)) {
             state->hover_row = R_NONE;
-            state->caption_hover = 0;
+            state->chrome_hover = DialogChromeHit::None;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        const int cap = caption_button_at(state, pt);
-        if (cap != 0) {
+        const DialogChromeHit cap = dialog_chrome_hit_test(state->chrome, pt);
+        if (cap != DialogChromeHit::None) {
             SetFocus(hwnd);
-            state->caption_pressed = cap;
-            state->caption_hover = cap;
+            state->chrome_pressed = cap;
+            state->chrome_hover = cap;
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -1172,18 +993,18 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_LBUTTONUP: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        if (state->caption_pressed != 0) {
-            const int pressed = state->caption_pressed;
-            state->caption_pressed = 0;
+        if (state->chrome_pressed != DialogChromeHit::None) {
+            const DialogChromeHit pressed = state->chrome_pressed;
+            state->chrome_pressed = DialogChromeHit::None;
             if (GetCapture() == hwnd)
                 ReleaseCapture();
-            if (caption_button_at(state, pt) == pressed) {
-                if (pressed == 1)
+            if (dialog_chrome_hit_test(state->chrome, pt) == pressed) {
+                if (pressed == DialogChromeHit::Minimize)
                     ShowWindow(hwnd, SW_MINIMIZE);
                 else
                     request_close(state);
             }
-            state->caption_hover = caption_button_at(state, pt);
+            state->chrome_hover = dialog_chrome_hit_test(state->chrome, pt);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -1244,8 +1065,8 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        if (state->caption_pressed != 0) {
-            state->caption_pressed = 0;
+        if (state->chrome_pressed != DialogChromeHit::None) {
+            state->chrome_pressed = DialogChromeHit::None;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         if (state->pressed_row != R_NONE) {
@@ -1328,7 +1149,37 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     state.shortcut_start = shell_integration::shortcut_is_current(true);
     state.shortcut_desktop = shell_integration::shortcut_is_current(false);
     sync_shortcut_settings(&state);
-    state.edit_brush = CreateSolidBrush(theme.control);
+    state.edit_helper.set_theme(theme);
+    state.edit_helper.set_callbacks(ThemedEditCallbacks{
+        // Enter takes the field value and drops focus from the edit so the
+        // blinking caret stops and the value shows as committed.
+        [&state]() {
+            if (commit_edits(&state, true))
+                notify_changed(&state);
+            if (state.hwnd) {
+                SetFocus(state.hwnd);
+                InvalidateRect(state.hwnd, nullptr, FALSE);
+                UpdateWindow(state.hwnd);
+            }
+        },
+        [&state]() {
+            const bool changed = commit_edits(&state, true);
+            if (changed)
+                notify_changed(&state);
+            if (state.hwnd)
+                PostMessageW(state.hwnd, WM_CLOSE, 0, 0);
+        },
+        [&state]() {
+            if (!state.suppress_edit_events && commit_edits(&state, false))
+                notify_changed(&state);
+        },
+        [&state]() {
+            if (commit_edits(&state, true))
+                notify_changed(&state);
+            if (state.hwnd)
+                InvalidateRect(state.hwnd, nullptr, FALSE);
+        },
+    });
     refresh_edit_font(&state);
     refresh_caption_icon(&state);
 
@@ -1364,27 +1215,15 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     if (!hwnd) {
         if (state.caption_icon)
             DestroyIcon(state.caption_icon);
-        if (state.edit_brush)
-            DeleteObject(state.edit_brush);
-        if (state.edit_font)
-            DeleteObject(state.edit_font);
         return;
     }
     state.hwnd = hwnd;
     apply_window_theme(hwnd, theme);
+    apply_rounded_corners(hwnd);
 
     auto make_edit = [&](int index, const std::wstring& value) {
-        state.edits[index] = CreateWindowExW(
-            0, L"EDIT", value.c_str(),
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_LEFT, 0, 0, 10, 10, hwnd,
-            reinterpret_cast<HMENU>(static_cast<INT_PTR>(2000 + index)), instance, nullptr);
-        HWND edit = state.edits[index];
-        if (edit) {
-            SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(state.edit_font), TRUE);
-            SetWindowSubclass(edit, edit_subclass_proc, 1,
-                              reinterpret_cast<DWORD_PTR>(&state));
-        }
-        return edit;
+        state.edits[index] = state.edit_helper.create(hwnd, 2000 + index, value);
+        return state.edits[index];
     };
     make_edit(0, format_int(state.working.fade_seconds));
     make_edit(1, format_double(state.working.replaygain_default_db));
@@ -1421,8 +1260,4 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
         DestroyWindow(hwnd);
     if (state.caption_icon)
         DestroyIcon(state.caption_icon);
-    if (state.edit_brush)
-        DeleteObject(state.edit_brush);
-    if (state.edit_font)
-        DeleteObject(state.edit_font);
 }
