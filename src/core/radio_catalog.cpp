@@ -22,7 +22,6 @@ const std::vector<RadioCategory>& build_catalog()
             {
                 RadioStation{ L"80s-1", L"80s 80s Main", L"https://regiocast.streamabc.net/regc-80s80smweb2517500-mp3-192-1672667", L"mp3" },
                 RadioStation{ L"80s-2", L"Rhythm 80s HQ", L"https://stream.mybroadbandradio.com/80srhythmhq", L"mp3" },
-                RadioStation{ L"80s-3", L"My Radio 80s", L"https://s22.myradiostream.com/:7728/listen.mp3", L"mp3" },
                 RadioStation{ L"80s-4", L"80s Event", L"https://regiocast.streamabc.net/regc-80s80sevent026349418-mp3-192-6884259", L"mp3" },
                 RadioStation{ L"80s-5", L"80s Dance Mix", L"https://regiocast.streamabc.net/regc-80s80sdm4383853-mp3-192-4947593", L"mp3" },
                 RadioStation{ L"80s-6", L"80s Deutsch", L"https://regiocast.streamabc.net/regc-80s80sdeutsch9246502-mp3-192-4601709", L"mp3" },
@@ -44,7 +43,7 @@ const std::vector<RadioCategory>& build_catalog()
             },
         },
         RadioCategory{
-            L"test-iheart", L"Solo iHeart", L"Música 24/7 de iHeartRadio",
+            L"test-iheart", L"iHeart", L"24/7 iHeartRadio streams",
             {
                 RadioStation{ L"test-ih-1", L"Z100 New York", L"https://stream.revma.ihrhls.com/zc1469", L"aac" },
                 RadioStation{ L"test-ih-10", L"Smells Like the 90s", L"https://stream.revma.ihrhls.com/zc6437", L"aac" },
@@ -56,7 +55,7 @@ const std::vector<RadioCategory>& build_catalog()
             },
         },
         RadioCategory{
-            L"test-181", L"Solo 181.fm", L"Música 24/7 de 181.FM",
+            L"test-181", L"181.fm", L"24/7 181.fm streams",
             {
                 RadioStation{ L"test-181-1", L"181 The Beat HipHop", L"https://listen.181fm.com/181-beat_128k.mp3", L"mp3" },
                 RadioStation{ L"test-181-2", L"181 Highway Rock", L"https://listen.181fm.com/181-highway_128k.mp3", L"mp3" },
@@ -72,18 +71,18 @@ const std::vector<RadioCategory>& build_catalog()
                 RadioStation{ L"test-181-12", L"181 Chilled Out", L"https://listen.181fm.com/181-chilled_128k.mp3", L"mp3" },
                 RadioStation{ L"test-181-13", L"181 Super 70s", L"https://listen.181fm.com/181-70s_128k.mp3", L"mp3" },
                 RadioStation{ L"test-181-14", L"181 90s Country", L"https://listen.181fm.com/181-90scountry_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-15", L"181 Old School HipHop", L"http://listen.181fm.com/181-oldschool_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-16", L"181 Awesome 80s", L"http://listen.181fm.com/181-awesome80s_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-17", L"181 HardRock", L"http://listen.181fm.com/181-hardrock_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-18", L"181 90s Alternative", L"http://listen.181fm.com/181-90salt_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-19", L"181 Eagle Classic", L"http://listen.181fm.com/181-eagle_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-20", L"181 Power Top 40", L"http://listen.181fm.com/181-power_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-21", L"181 90s Dance", L"http://listen.181fm.com/181-90sdance_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-22", L"181 Star 90s", L"http://listen.181fm.com/181-star90s_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-23", L"181 Lite 80s", L"http://listen.181fm.com/181-lite80s_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-24", L"181 Lite 90s", L"http://listen.181fm.com/181-lite90s_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-25", L"181 Rock 181", L"http://listen.181fm.com/181-rock_128k.mp3", L"mp3" },
-                RadioStation{ L"test-181-26", L"181 Energy 93 Euro EDM", L"http://listen.181fm.com/181-energy93_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-15", L"181 Old School HipHop", L"https://listen.181fm.com/181-oldschool_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-16", L"181 Awesome 80s", L"https://listen.181fm.com/181-awesome80s_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-17", L"181 HardRock", L"https://listen.181fm.com/181-hardrock_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-18", L"181 90s Alternative", L"https://listen.181fm.com/181-90salt_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-19", L"181 Eagle Classic", L"https://listen.181fm.com/181-eagle_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-20", L"181 Power Top 40", L"https://listen.181fm.com/181-power_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-21", L"181 90s Dance", L"https://listen.181fm.com/181-90sdance_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-22", L"181 Star 90s", L"https://listen.181fm.com/181-star90s_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-23", L"181 Lite 80s", L"https://listen.181fm.com/181-lite80s_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-24", L"181 Lite 90s", L"https://listen.181fm.com/181-lite90s_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-25", L"181 Rock 181", L"https://listen.181fm.com/181-rock_128k.mp3", L"mp3" },
+                RadioStation{ L"test-181-26", L"181 Energy 93 Euro EDM", L"https://listen.181fm.com/181-energy93_128k.mp3", L"mp3" },
             },
         },
         RadioCategory{
@@ -126,7 +125,6 @@ const std::vector<RadioCategory>& build_catalog()
             {
                 RadioStation{ L"jng-1", L"Future Drum Radio", L"https://futuredr.radioca.st/stream?type=http&nocache=3338", L"mp3" },
                 RadioStation{ L"jng-3", L"Zeno Jungle", L"https://stream.zeno.fm/c15bu3wqgy8uv", L"mp3" },
-                RadioStation{ L"jng-4", L"Jungle Stream", L"http://213.141.131.10:8000/jungle", L"mp3" },
             },
         },
         RadioCategory{

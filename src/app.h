@@ -317,6 +317,7 @@ private:
     void update_current_row();
     void after_queue_changed();
     bool play_current();
+    void cancel_pending_playback();
     void save_session_now();
     void preload_next();
     const Track* next_queue_track() const;
@@ -408,6 +409,11 @@ private:
     std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
+    bool pending_play_ = false;
+    bool pending_play_radio_ = false;
+    std::wstring pending_play_path_;
+    std::wstring pending_restore_path_;
+    double pending_restore_sec_ = 0.0;
     int volume_before_mute_ = kVolumeDefault;
     std::wstring status_error_;
     std::wstring last_player_error_;

@@ -15,7 +15,7 @@ if ($running) {
 }
 
 $cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-Isrc','-Isrc/core','-Isrc/platform','-Isrc/ui','-Ithird_party','-Ithird_party\ogg\include','-Ithird_party\opus\include','-Ithird_party\opusfile\include')
-$ldlibs = @('-lmfplat','-lmfreadwrite','-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs')
+$ldlibs = @('-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs')
 $thirdPartyLibs = @('build\third_party\libopusfile.a','build\third_party\libopus.a','build\third_party\libogg.a')
 
 $objDir = 'build\obj'
@@ -178,7 +178,7 @@ $exe = 'build\LightMusic.exe'
 if (Test-NeedsLink $exe $guiObjects (@($stbObj, 'build\LightMusic.res') + $thirdPartyLibs)) {
     Write-Host '  LINK build\LightMusic.exe'
     & g++ @cxxflags -municode -mwindows "-specs=$root\scripts\no-default-manifest.specs" `
-        -static-libgcc -static-libstdc++ -o $exe $guiObjects $stbObj 'build\LightMusic.res' @thirdPartyLibs $ldlibs
+        -static -static-libgcc -static-libstdc++ -o $exe $guiObjects $stbObj 'build\LightMusic.res' @thirdPartyLibs @ldlibs
     if ($LASTEXITCODE -ne 0) { exit 1 }
 } else {
     Write-Host 'app up to date'
@@ -187,7 +187,7 @@ if (Test-NeedsLink $exe $guiObjects (@($stbObj, 'build\LightMusic.res') + $third
 $testExe = 'build\LightMusic-tests.exe'
 if (Test-NeedsLink $testExe $testObjects (@($stbObj) + $thirdPartyLibs)) {
     Write-Host '  LINK build\LightMusic-tests.exe'
-    & g++ @cxxflags -static-libgcc -static-libstdc++ -o $testExe $testObjects $stbObj @thirdPartyLibs $ldlibs
+    & g++ @cxxflags -static -static-libgcc -static-libstdc++ -o $testExe $testObjects $stbObj @thirdPartyLibs $ldlibs
     if ($LASTEXITCODE -ne 0) { exit 1 }
 } else {
     Write-Host 'tests up to date'

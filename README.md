@@ -42,6 +42,8 @@ Native C++17 / Win32 portable player with WASAPI shared-mode playback, staticall
 
 Get `LightMusic-v*-win64.zip` from [Releases](https://github.com/LightSuite/LightMusic/releases/latest), unzip and run `LightMusic.exe`. No installer or admin rights. Data lives in `%APPDATA%\LightMusic`.
 
+Windows 10/11 N and KN editions need the Media Feature Pack for MP3, AAC, WMA, FLAC, ALAC, MP2 and radio playback. WAV, Ogg, Opus and AIFF work without it, and LightMusic launches either way.
+
 ## Usage
 
 - **Add Folder** adds a library root; **Rescan** refreshes metadata.

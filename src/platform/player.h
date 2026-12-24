@@ -44,6 +44,11 @@ public:
     // Starts playing a file immediately. On failure returns false, fills error
     // and returns to Stopped.
     bool play_file(const std::wstring& path, std::wstring& error);
+    // Queues a file open on a dedicated thread and returns immediately. Only
+    // the latest posted request wins; poll take_async_play_result().
+    void play_file_async(const std::wstring& path);
+    // Returns true exactly once for the newest completed async open.
+    bool take_async_play_result(std::wstring& path, bool& ok, std::wstring& error);
     void pause();
     void resume();
     void stop();
@@ -68,6 +73,10 @@ public:
     bool active() const;
 
 private:
+    bool play_file_sync(const std::wstring& path, std::wstring& error, uint64_t async_gen,
+                        bool from_async);
+    void async_open_loop();
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

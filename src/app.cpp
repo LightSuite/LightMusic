@@ -634,6 +634,7 @@ void App::shutdown()
         save_settings_now();
         save_session_now();
         stop_scan_thread();
+        cancel_pending_playback();
         player_.stop();
         taskbar_buttons_.shutdown();
         if (main_window_.hwnd()) {
@@ -661,6 +662,7 @@ void App::request_quit()
     save_settings_now();
     save_session_now();
     stop_scan_thread();
+    cancel_pending_playback();
     player_.stop();
     taskbar_buttons_.shutdown();
     if (main_window_.hwnd())
@@ -1521,6 +1523,7 @@ void App::remove_user_radio(const std::wstring& url)
     rebuild_user_radio_tracks();
     if (radio_active_ && path_fold_key(radio_track_.path) == key) {
         radio_active_ = false;
+        cancel_pending_playback();
         player_.stop();
         player_.set_next_file(std::wstring());
         status_error_.clear();
@@ -1542,16 +1545,12 @@ void App::play_radio_station(const Track& station)
     radio_track_ = station;
     status_error_.clear();
     last_player_error_.clear();
-    std::wstring error;
-    const bool ok = player_.play_file(station.path, error);
-    if (!ok) {
-        status_error_ = error.empty() ? L"Radio station unavailable." : error;
-        mark_radio_failed(station.path);
-    } else {
-        clear_radio_failed(station.path);
-        apply_audio_settings();
-        was_active_ = true;
-    }
+    pending_play_ = true;
+    pending_play_radio_ = true;
+    pending_play_path_ = station.path;
+    pending_restore_path_.clear();
+    pending_restore_sec_ = 0.0;
+    player_.play_file_async(station.path);
     update_current_row();
     main_window_.on_playback_changed();
 }
@@ -2520,6 +2519,7 @@ bool App::play_current()
 {
     const Track* track = queue_.current();
     if (!track) {
+        cancel_pending_playback();
         player_.stop();
         status_error_.clear();
         update_current_row();
@@ -2527,28 +2527,24 @@ bool App::play_current()
     }
     status_error_.clear();
     last_player_error_.clear();
-    std::wstring error;
-    if (!player_.play_file(track->path, error)) {
-        status_error_ = error.empty() ? L"Unable to play this track." : error;
-        player_.stop();
-        player_.set_next_file(std::wstring());
-        update_current_row();
-        main_window_.on_playback_changed();
-        return false;
-    }
-    apply_audio_settings();
-    if (!restore_position_path_.empty()) {
-        if (restore_position_path_ == track->path && restore_position_sec_ > 0.0)
-            player_.seek(restore_position_sec_);
-        restore_position_path_.clear();
-        restore_position_sec_ = 0.0;
-    }
-    preload_next();
+    pending_play_ = true;
+    pending_play_radio_ = false;
+    pending_play_path_ = track->path;
+    pending_restore_path_ = restore_position_path_;
+    pending_restore_sec_ = restore_position_sec_;
+    player_.play_file_async(track->path);
     update_current_row();
-    was_active_ = true;
     main_window_.on_playback_changed();
-    save_session_now();
     return true;
+}
+
+void App::cancel_pending_playback()
+{
+    pending_play_ = false;
+    pending_play_radio_ = false;
+    pending_play_path_.clear();
+    pending_restore_path_.clear();
+    pending_restore_sec_ = 0.0;
 }
 
 void App::save_session_now()
@@ -2955,8 +2951,10 @@ void App::clear_queue()
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
     if (!was_radio) {
+        const bool had_pending = pending_play_;
+        cancel_pending_playback();
         status_error_.clear();
-        if (player_.info_fast().state != PlayerState::Stopped)
+        if (had_pending || player_.info_fast().state != PlayerState::Stopped)
             stop_playback();
     }
     update_current_row();
@@ -3006,6 +3004,7 @@ void App::advance_and_play(bool natural_end)
         play_current();
         return;
     }
+    cancel_pending_playback();
     player_.stop();
     player_.set_next_file(std::wstring());
     status_error_.clear();
@@ -3017,6 +3016,7 @@ void App::advance_and_play(bool natural_end)
 void App::next_track()
 {
     if (radio_active_) {
+        cancel_pending_playback();
         player_.stop();
         radio_active_ = false;
         status_error_.clear();
@@ -3030,6 +3030,7 @@ void App::next_track()
 void App::prev_track()
 {
     if (radio_active_) {
+        cancel_pending_playback();
         player_.stop();
         radio_active_ = false;
         status_error_.clear();
@@ -3052,6 +3053,7 @@ void App::stop_playback()
 {
     const bool was_radio = radio_active_;
     radio_active_ = false;
+    cancel_pending_playback();
     player_.stop();
     player_.set_next_file(std::wstring());
     status_error_.clear();
@@ -3405,6 +3407,59 @@ void App::on_timer()
         return;
     const uint64_t now_ms = GetTickCount64();
 
+    {
+        std::wstring done_path;
+        std::wstring done_error;
+        bool done_ok = false;
+        if (player_.take_async_play_result(done_path, done_ok, done_error)) {
+            if (pending_play_ && done_path == pending_play_path_) {
+                const bool is_radio = pending_play_radio_;
+                const std::wstring restore_path = pending_restore_path_;
+                const double restore_sec = pending_restore_sec_;
+                pending_play_ = false;
+                pending_play_radio_ = false;
+                pending_play_path_.clear();
+                pending_restore_path_.clear();
+                pending_restore_sec_ = 0.0;
+                if (!done_ok) {
+                    if (is_radio) {
+                        status_error_ =
+                            done_error.empty() ? L"Radio station unavailable." : done_error;
+                        mark_radio_failed(done_path);
+                    } else {
+                        status_error_ =
+                            done_error.empty() ? L"Unable to play this track." : done_error;
+                        player_.stop();
+                        player_.set_next_file(std::wstring());
+                    }
+                    update_current_row();
+                    main_window_.on_playback_changed();
+                } else if (is_radio) {
+                    clear_radio_failed(done_path);
+                    apply_audio_settings();
+                    if (player_.info_fast().state != PlayerState::Stopped)
+                        was_active_ = true;
+                    update_current_row();
+                    main_window_.on_playback_changed();
+                } else {
+                    apply_audio_settings();
+                    if (!restore_path.empty()) {
+                        if (restore_path == done_path && restore_sec > 0.0)
+                            player_.seek(restore_sec);
+                        restore_position_path_.clear();
+                        restore_position_sec_ = 0.0;
+                    }
+                    preload_next();
+                    if (player_.info_fast().state != PlayerState::Stopped)
+                        was_active_ = true;
+                    update_current_row();
+                    main_window_.on_playback_changed();
+                    save_session_now();
+                }
+            }
+        }
+    }
+
     if (player_.take_track_finished()) {
         if (radio_active_) {
             mark_radio_failed(radio_track_.path);
@@ -3430,13 +3485,13 @@ void App::on_timer()
             }
         }
     }
-    if (info.state == PlayerState::Stopped && was_active_) {
+    if (info.state == PlayerState::Stopped && was_active_ && !pending_play_) {
         was_active_ = false;
         player_.set_next_file(std::wstring());
         if (radio_active_)
             mark_radio_failed(radio_track_.path);
         main_window_.on_playback_changed();
-    } else if (info.state != PlayerState::Stopped) {
+    } else if (info.state != PlayerState::Stopped && !pending_play_) {
         was_active_ = true;
     }
 

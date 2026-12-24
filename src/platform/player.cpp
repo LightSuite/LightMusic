@@ -99,6 +99,7 @@ struct Player::Impl {
     mutable std::mutex m_;
     std::condition_variable cv_;
     std::thread worker_;
+    std::thread async_thread_;
     bool quit_ = false;
 
     PlayerState state_ = PlayerState::Stopped;
@@ -116,6 +117,15 @@ struct Player::Impl {
     float track_gain_ = 1.0f;
     int fade_ms_ = 0;
     std::wstring next_file_;
+
+    // Async open request (latest wins) and result, under m_.
+    bool async_has_req_ = false;
+    uint64_t async_req_gen_ = 0;
+    std::wstring async_req_path_;
+    bool async_result_ready_ = false;
+    std::wstring async_result_path_;
+    bool async_result_ok_ = false;
+    std::wstring async_result_error_;
 
     // Play request / response handshake.
     std::mutex play_call_m_;
@@ -1028,6 +1038,7 @@ struct Player::Impl {
 Player::Player() : impl_(new Impl())
 {
     impl_->start();
+    impl_->async_thread_ = std::thread([this]() { async_open_loop(); });
 }
 
 Player::~Player()
@@ -1035,19 +1046,32 @@ Player::~Player()
     {
         std::lock_guard<std::mutex> lk(impl_->m_);
         impl_->quit_ = true;
+        impl_->async_has_req_ = false;
     }
     impl_->cv_.notify_all();
     if (impl_->worker_.joinable())
         impl_->worker_.join();
+    if (impl_->async_thread_.joinable())
+        impl_->async_thread_.join();
 }
 
 bool Player::play_file(const std::wstring& path, std::wstring& error)
+{
+    return play_file_sync(path, error, 0, false);
+}
+
+bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint64_t async_gen,
+                            bool from_async)
 {
     error.clear();
     std::lock_guard<std::mutex> call_lock(impl_->play_call_m_);
     std::unique_lock<std::mutex> lk(impl_->m_);
     if (impl_->quit_) {
         error = L"Player is shutting down";
+        return false;
+    }
+    if (from_async && async_gen != impl_->async_req_gen_) {
+        error = L"Open request superseded";
         return false;
     }
     impl_->req_play_path_ = path;
@@ -1058,9 +1082,10 @@ bool Player::play_file(const std::wstring& path, std::wstring& error)
     impl_->req_stop_ = false;
     impl_->req_seek_ = false;
     impl_->cv_.notify_all();
-    bool done = impl_->cv_.wait_for(lk, std::chrono::seconds(15), [this]() { return impl_->play_done_; });
-    if (!done) {
-        error = L"Timed out opening audio file";
+    impl_->cv_.wait_for(lk, std::chrono::seconds(15),
+                        [this]() { return impl_->play_done_ || impl_->quit_; });
+    if (!impl_->play_done_) {
+        error = impl_->quit_ ? L"Player is shutting down" : L"Timed out opening audio file";
         return false;
     }
     if (!impl_->play_ok_) {
@@ -1068,6 +1093,58 @@ bool Player::play_file(const std::wstring& path, std::wstring& error)
         return false;
     }
     return true;
+}
+
+void Player::play_file_async(const std::wstring& path)
+{
+    std::lock_guard<std::mutex> lk(impl_->m_);
+    if (impl_->quit_)
+        return;
+    impl_->async_req_path_ = path;
+    ++impl_->async_req_gen_;
+    impl_->async_has_req_ = true;
+    impl_->async_result_ready_ = false;
+    impl_->cv_.notify_all();
+}
+
+bool Player::take_async_play_result(std::wstring& path, bool& ok, std::wstring& error)
+{
+    std::lock_guard<std::mutex> lk(impl_->m_);
+    if (!impl_->async_result_ready_)
+        return false;
+    path = impl_->async_result_path_;
+    ok = impl_->async_result_ok_;
+    error = impl_->async_result_error_;
+    impl_->async_result_ready_ = false;
+    return true;
+}
+
+void Player::async_open_loop()
+{
+    for (;;) {
+        std::wstring path;
+        uint64_t gen = 0;
+        {
+            std::unique_lock<std::mutex> lk(impl_->m_);
+            impl_->cv_.wait(lk, [this]() { return impl_->quit_ || impl_->async_has_req_; });
+            if (impl_->quit_)
+                return;
+            path = impl_->async_req_path_;
+            gen = impl_->async_req_gen_;
+            impl_->async_has_req_ = false;
+        }
+        std::wstring error;
+        const bool ok = play_file_sync(path, error, gen, true);
+        std::lock_guard<std::mutex> lk(impl_->m_);
+        if (impl_->quit_)
+            return;
+        if (gen == impl_->async_req_gen_) {
+            impl_->async_result_ready_ = true;
+            impl_->async_result_path_ = path;
+            impl_->async_result_ok_ = ok;
+            impl_->async_result_error_ = error;
+        }
+    }
 }
 
 void Player::pause()
@@ -1089,6 +1166,9 @@ void Player::stop()
     std::unique_lock<std::mutex> lk(impl_->m_);
     if (impl_->quit_)
         return;
+    impl_->async_has_req_ = false;
+    ++impl_->async_req_gen_;
+    impl_->async_result_ready_ = false;
     impl_->req_stop_ = true;
     impl_->cv_.notify_all();
     impl_->cv_.wait_for(lk, std::chrono::seconds(2), [this]() {

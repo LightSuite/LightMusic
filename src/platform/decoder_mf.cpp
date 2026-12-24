@@ -19,11 +19,51 @@
 
 namespace {
 
+using MFStartupFn = HRESULT(STDAPICALLTYPE*)(ULONG, DWORD);
+using MFCreateMediaTypeFn = HRESULT(STDAPICALLTYPE*)(IMFMediaType**);
+using MFCreateSourceReaderFromURLFn = HRESULT(STDAPICALLTYPE*)(LPCWSTR, IMFAttributes*,
+                                                              IMFSourceReader**);
+
+// Media Foundation is loaded at runtime so the app launches on Windows N/KN
+// editions without the optional Media Feature Pack.
+struct MfApi {
+    HMODULE plat = nullptr;
+    HMODULE readwrite = nullptr;
+    MFStartupFn startup = nullptr;
+    MFCreateMediaTypeFn create_media_type = nullptr;
+    MFCreateSourceReaderFromURLFn create_source_reader_from_url = nullptr;
+};
+
+MfApi& mf_api()
+{
+    static MfApi api;
+    return api;
+}
+
 HRESULT ensure_mf_started()
 {
     static std::once_flag once;
     static HRESULT hr = E_FAIL;
-    std::call_once(once, []() { hr = MFStartup(MF_VERSION, MFSTARTUP_FULL); });
+    std::call_once(once, []() {
+        MfApi& api = mf_api();
+        api.plat = LoadLibraryW(L"MFPlat.dll");
+        if (!api.plat)
+            return;
+        api.startup = reinterpret_cast<MFStartupFn>(
+            reinterpret_cast<void*>(GetProcAddress(api.plat, "MFStartup")));
+        api.create_media_type = reinterpret_cast<MFCreateMediaTypeFn>(
+            reinterpret_cast<void*>(GetProcAddress(api.plat, "MFCreateMediaType")));
+        if (!api.startup || !api.create_media_type)
+            return;
+        api.readwrite = LoadLibraryW(L"MFReadWrite.dll");
+        if (!api.readwrite)
+            return;
+        api.create_source_reader_from_url = reinterpret_cast<MFCreateSourceReaderFromURLFn>(
+            reinterpret_cast<void*>(GetProcAddress(api.readwrite, "MFCreateSourceReaderFromURL")));
+        if (!api.create_source_reader_from_url)
+            return;
+        hr = api.startup(MF_VERSION, MFSTARTUP_FULL);
+    });
     return hr;
 }
 
@@ -40,7 +80,7 @@ public:
             return false;
         }
         IMFSourceReader* reader = nullptr;
-        HRESULT hr = MFCreateSourceReaderFromURL(path.c_str(), nullptr, &reader);
+        HRESULT hr = mf_api().create_source_reader_from_url(path.c_str(), nullptr, &reader);
         if (FAILED(hr) || !reader) {
             error = L"Failed to open file";
             return false;
@@ -201,7 +241,7 @@ private:
     HRESULT request_output(REFGUID subtype, UINT32 bits)
     {
         IMFMediaType* type = nullptr;
-        HRESULT hr = MFCreateMediaType(&type);
+        HRESULT hr = mf_api().create_media_type(&type);
         if (FAILED(hr) || !type)
             return hr;
         type->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio);

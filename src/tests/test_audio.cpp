@@ -539,6 +539,23 @@ void run_audio_tests()
         CHECK(info.error == perr);
         CHECK(!player.take_track_finished());
 
+        // Async open reports completion exactly once.
+        player.play_file_async(missing_mp3);
+        bool async_done = false;
+        std::wstring async_path;
+        std::wstring async_err;
+        bool async_ok = true;
+        for (int i = 0; i < 500 && !async_done; ++i) {
+            async_done = player.take_async_play_result(async_path, async_ok, async_err);
+            if (!async_done)
+                Sleep(10);
+        }
+        CHECK(async_done);
+        CHECK(async_path == missing_mp3);
+        CHECK(!async_ok);
+        CHECK(!async_err.empty());
+        CHECK(!player.take_async_play_result(async_path, async_ok, async_err));
+
         player.set_volume(0.35f);
         CHECK(std::fabs(player.volume() - 0.35f) < 1e-4f);
         player.set_volume(2.0f);
