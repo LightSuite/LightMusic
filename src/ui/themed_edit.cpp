@@ -96,6 +96,17 @@ HWND ThemedEdit::create(HWND parent, int id, const std::wstring& text, int max_c
                                 nullptr);
     if (!edit)
         return nullptr;
+    // Classic (unthemed) EDIT painting honours WM_CTLCOLOREDIT for both the
+    // background brush and colours, and paints background+text in one pass.
+    // Themed EDIT ignores the brush (needs an extra erase pass that flickers
+    // on every typed character / caret blink).
+    if (HMODULE uxtheme = LoadLibraryW(L"uxtheme.dll")) {
+        using SetWindowThemeFn = HRESULT(WINAPI*)(HWND, LPCWSTR, LPCWSTR);
+        auto set_window_theme = reinterpret_cast<SetWindowThemeFn>(
+            reinterpret_cast<void*>(GetProcAddress(uxtheme, "SetWindowTheme")));
+        if (set_window_theme)
+            set_window_theme(edit, L"", L"");
+    }
     if (font_)
         SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
     if (max_chars >= 0)
@@ -149,13 +160,6 @@ LRESULT CALLBACK ThemedEdit::subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, L
         // Swallow the translated Enter/Esc characters so the edit does not beep.
         if (wparam == L'\r' || wparam == L'\n' || wparam == 27)
             return 0;
-    } else if (msg == WM_ERASEBKGND && self && self->brush_) {
-        // Visual-styles EDIT ignores WM_CTLCOLOREDIT brushes (stays white in
-        // dark theme); erase with the theme brush ourselves.
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        FillRect(reinterpret_cast<HDC>(wparam), &rc, self->brush_);
-        return 1;
     } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
         if (HWND parent = GetParent(hwnd))
             InvalidateRect(parent, nullptr, FALSE);

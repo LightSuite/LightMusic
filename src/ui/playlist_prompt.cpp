@@ -438,7 +438,7 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
 
     // Borderless popup with a custom caption (drawn in paint_prompt); the
     // system frame would render as a pre-Windows-11 dialog.
-    const DWORD style = WS_POPUP;
+    const DWORD style = WS_POPUP | WS_CLIPCHILDREN;
     const DWORD exstyle = 0;
     const int height_logical =
         confirm_mode
