@@ -75,6 +75,25 @@ not acceptable behavior.
 4. Wheel over sliders adjusts the hovered control (volume/seek) and lists scroll
    with the standard direction; dragging up/right increases values.
 
+## Shell and Release Invocation (hard)
+- Never invoke `scripts\build.bat` or `scripts\release-local.ps1` through
+  `cmd /c ""quoted path""` (double-quoted paths make `cmd` wait on inherited
+  stdin and hang forever; this blocked two release runs). Call the scripts
+  directly.
+- Never pipe these scripts through a buffering cmdlet (`Select-Object -Last`,
+  `Out-String`, `ConvertTo-Json`); the shell shows `No output yet` while the
+  script is actually alive and progress is lost.
+- Long packaging runs run detached with `Start-Process` and
+  `-RedirectStandardOutput`/`-RedirectStandardError` to log files; never leave
+  inherited stdin attached.
+- Packaging scripts must log every step with a timestamp (`Log-Step`) and keep
+  the full build output in a log file, so a stuck phase is identifiable without
+  attaching a debugger.
+- A hung process tree is killed wholesale: enumerate descendants via
+  `Get-CimInstance Win32_Process` + `ParentProcessId` and `Stop-Process -Force`
+  the whole tree (never leave orphaned helper processes), then report what was
+  killed and what artifacts survived.
+
 ## Data, Settings and Persistence (hard)
 
 - `AppSettings` in `src/core/settings.*` is the only persisted state:

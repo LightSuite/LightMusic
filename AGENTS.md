@@ -142,6 +142,16 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - Performance: virtual track list (only visible rows painted), background
   scan, cached metadata, UI thread never blocks on I/O or playback.
 - Keep binary small and dependency-free; use native Win32/DirectWrite/GDI+.
+- Shell invocation hard rules (a hung `cmd /c ""...""` blocked a release twice):
+  never pipe a batch/packaging script through a buffering cmdlet
+  (`Select-Object -Last`, `Out-String`, ...). Invoke `scripts\build.bat` and
+  `scripts\release-local.ps1` directly (no `cmd /c` quoting of quoted paths);
+  long/packaging runs go detached with `Start-Process -RedirectStandardOutput`
+  to a log file, never with inherited stdin. Scripts must log each step with a
+  timestamp (`Log-Step`) so a stuck phase is identifiable without gdb. If a
+  process hangs, enumerate and kill the full descendant tree
+  (`Get-CimInstance Win32_Process` + `ParentProcessId`), then report what was
+  killed and left behind.
 - Before finishing any UI change, capture and inspect a screenshot (light and
   dark if practical): alignment, gutters and text hierarchy.
 - Never commit, push, tag or publish releases unless the user explicitly asks.
