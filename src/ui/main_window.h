@@ -235,7 +235,6 @@ private:
     bool toolbar_icon_dark_ = false;
     int themed_small_px_ = 0;
     int themed_big_px_ = 0;
-    ULONG shell_change_id_ = 0;
 
     TrackList track_list_;
     SourceSidebar sidebar_;

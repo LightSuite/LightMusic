@@ -22,10 +22,3 @@ HICON create_themed_app_icon(const Theme& theme, int size_px);
 // independent of the system accent. In-app surfaces keep using the live theme.
 Theme fixed_blue_icon_theme();
 
-// Writes the icon recoloured for `theme` as a multi-size .ico file
-// (PNG-compressed entries) at `path`, replacing any previous file. Shell
-// shortcuts (Start Menu, Desktop, pinned taskbar) point their icon location
-// at this file; the app passes fixed_blue_icon_theme() so those surfaces
-// always show the same blue artwork. The exe file icon itself stays the
-// fixed shipped artwork. Returns false on failure.
-bool write_themed_icon_file(const wchar_t* path, const Theme& theme);

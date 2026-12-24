@@ -626,7 +626,6 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     main_window_.on_view_changed(false, true);
 
     apply_tray_visibility();
-    update_shortcut_icon_file();
     if (settings_.shortcut_start_menu)
         shell_integration::apply_shortcut(true, true);
     if (settings_.shortcut_desktop)
@@ -760,19 +759,6 @@ void App::update_tray_icon()
 {
     if (HICON icon = main_window_.tray_icon())
         tray_.update_icon(icon);
-}
-
-void App::update_shortcut_icon_file()
-{
-    const std::wstring icon_path = shell_integration::themed_icon_file_path();
-    if (icon_path.empty())
-        return;
-    // The shell icon is fixed. Avoid PNG/ICO encoding on every launch once
-    // the file exists; a distinct filename above invalidates prior blue files.
-    if (GetFileAttributesW(icon_path.c_str()) == INVALID_FILE_ATTRIBUTES &&
-        !write_themed_icon_file(icon_path.c_str(), fixed_blue_icon_theme()))
-        return;
-    shell_integration::refresh_shortcut_icons();
 }
 
 float App::replaygain_linear_gain(const Track& track)

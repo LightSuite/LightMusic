@@ -1,10 +1,6 @@
 #include "main_window.h"
 #include "app_icon.h"
-#include "shell_integration.h"
 #include "themed_menu.h"
-#include <knownfolders.h>
-#include <shlobj.h>
-#include <shobjidl.h>
 
 #include <algorithm>
 #include <cmath>
@@ -127,13 +123,6 @@ std::wstring prefixed_dir(const std::wstring& dir)
 UINT taskbar_created_message()
 {
     static const UINT message = RegisterWindowMessageW(L"TaskbarCreated");
-    return message;
-}
-
-// Message posted by SHChangeNotifyRegister for watched shell folders.
-UINT shell_change_message()
-{
-    static const UINT message = RegisterWindowMessageW(L"LightMusic.ShellChange");
     return message;
 }
 
@@ -263,31 +252,6 @@ void MainWindow::create(App* app, HINSTANCE instance)
     layout();
     apply_themed_icons(app_->theme());
     init_artwork_ready_callback();
-
-    // Watch the pinned-taskbar folder: Explorer creates the pin shortcut
-    // (with an empty icon location, so the exe's violet artwork) when the
-    // user pins the running app. Repoint it at the fixed blue .ico as soon
-    // as the shell reports the creation; event-driven, no polling.
-    {
-        PWSTR appdata = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, KF_FLAG_DEFAULT, nullptr,
-                                           &appdata)) &&
-            appdata) {
-            const std::wstring pinned =
-                std::wstring(appdata) +
-                L"\\Microsoft\\Internet Explorer\\Quick Launch\\User Pinned\\Taskbar";
-            CoTaskMemFree(appdata);
-            PIDLIST_ABSOLUTE pidl = nullptr;
-            if (SUCCEEDED(SHParseDisplayName(pinned.c_str(), nullptr, &pidl, 0, nullptr)) && pidl) {
-                const SHChangeNotifyEntry entry{pidl, TRUE};
-                shell_change_id_ = SHChangeNotifyRegister(
-                    hwnd_, SHCNRF_ShellLevel | SHCNRF_InterruptLevel | SHCNRF_NewDelivery,
-                    SHCNE_CREATE | SHCNE_RENAMEITEM | SHCNE_UPDATEITEM, shell_change_message(),
-                    1, &entry);
-                CoTaskMemFree(pidl);
-            }
-        }
-    }
 }
 
 void MainWindow::apply_themed_icons(const Theme& theme)
@@ -353,10 +317,6 @@ void MainWindow::apply_themed_icons(const Theme& theme)
 
 void MainWindow::destroy()
 {
-    if (shell_change_id_) {
-        SHChangeNotifyDeregister(shell_change_id_);
-        shell_change_id_ = 0;
-    }
     if (hwnd_ && IsWindow(hwnd_))
         DestroyWindow(hwnd_);
     hwnd_ = nullptr;
@@ -4278,19 +4238,6 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     if (msg == taskbar_created_message()) {
         if (app_)
             app_->on_taskbar_created();
-        return 0;
-    }
-    if (msg == shell_change_message()) {
-        ITEMIDLIST** pidls = nullptr;
-        LONG event_id = 0;
-        HANDLE lock = SHChangeNotification_Lock(reinterpret_cast<HANDLE>(wparam),
-                                                static_cast<DWORD>(lparam), &pidls, &event_id);
-        if (lock) {
-            SHChangeNotification_Unlock(lock);
-            if (event_id == SHCNE_CREATE || event_id == SHCNE_RENAMEITEM ||
-                event_id == SHCNE_UPDATEITEM)
-                shell_integration::refresh_shortcut_icons();
-        }
         return 0;
     }
 

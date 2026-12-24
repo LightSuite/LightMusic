@@ -294,9 +294,6 @@ public:
     // Pushes volume curve/fade/ReplayGain settings into the player.
     void apply_audio_settings();
     void update_tray_icon();
-    // Regenerates the accent-themed .ico in the data dir and repoints shell
-    // shortcut icons (Start Menu/Desktop/pinned taskbar) at it.
-    void update_shortcut_icon_file();
     void on_window_moved_or_resized();
     void save_window_state();
     void show_main();

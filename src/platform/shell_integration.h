@@ -33,16 +33,4 @@ bool shortcut_is_current(bool start_menu);
 // resulting state; removal only deletes a shortcut that points at us.
 bool apply_shortcut(bool start_menu, bool on);
 
-// Path of the themed .ico the app keeps in its data dir (accent-coloured
-// artwork regenerated on theme changes). Shortcuts created here point their
-// icon location at it when the file exists, so Start Menu/Desktop/taskbar
-// pin icons follow the system accent instead of the exe's fixed artwork.
-std::wstring themed_icon_file_path();
-
-// Repoints the icon location of existing shortcuts that target this exe
-// (Start Menu, Desktop and the pinned taskbar shortcut) at the themed .ico
-// and notifies the shell, so a pinned button follows theme changes too.
-// No-op when the themed .ico does not exist.
-void refresh_shortcut_icons();
-
 } // namespace shell_integration
