@@ -15,7 +15,7 @@ if ($running) {
 }
 
 $cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-Isrc','-Isrc/core','-Isrc/platform','-Isrc/ui','-Ithird_party','-Ithird_party\ogg\include','-Ithird_party\opus\include','-Ithird_party\opusfile\include')
-$ldlibs = @('-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs')
+$ldlibs = @('-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs','-lwinhttp')
 $thirdPartyLibs = @('build\third_party\libopusfile.a','build\third_party\libopus.a','build\third_party\libogg.a')
 
 $objDir = 'build\obj'

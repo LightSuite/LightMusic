@@ -104,6 +104,34 @@ std::wstring app_data_dir()
     return dir;
 }
 
+std::wstring local_app_data_dir()
+{
+    std::wstring base;
+    PWSTR known = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_DEFAULT, nullptr, &known)) &&
+        known) {
+        base = known;
+        CoTaskMemFree(known);
+    }
+    if (base.empty()) {
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
+        if (n > 1) {
+            std::wstring value(n, L'\0');
+            DWORD m = GetEnvironmentVariableW(L"LOCALAPPDATA", &value[0], n);
+            if (m > 0 && m < n) {
+                value.resize(m);
+                base = value;
+            }
+        }
+    }
+    if (base.empty())
+        return std::wstring();
+    std::wstring dir = join_path(base, L"LightMusic");
+    if (!ensure_dir(dir))
+        return std::wstring();
+    return dir;
+}
+
 std::wstring file_name_of(const std::wstring& path)
 {
     size_t pos = path.find_last_of(L"\\/");

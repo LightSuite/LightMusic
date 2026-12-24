@@ -31,3 +31,5 @@ void run_playlist_tests();
 void run_smart_views_tests();
 void run_artwork_tests();
 void run_audio_tests();
+void run_youtube_tests();
+void run_radio_search_tests();

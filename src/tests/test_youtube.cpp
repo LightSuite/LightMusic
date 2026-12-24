@@ -1,0 +1,187 @@
+#include "test_util.h"
+
+#include <string>
+#include <vector>
+
+#include "youtube.h"
+
+namespace {
+
+void test_youtube_urls()
+{
+    YouTubeUrlInfo info =
+        parse_youtube_url(L"https://www.youtube.com/playlist?list=PL123abcDEF");
+    CHECK(info.valid);
+    CHECK(info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"PL123abcDEF"));
+    CHECK_EQ(info.playlist_id, std::wstring(L"PL123abcDEF"));
+    CHECK_EQ(info.canonical_url, std::wstring(L"https://www.youtube.com/playlist?list=PL123abcDEF"));
+
+    info = parse_youtube_url(L"https://music.youtube.com/playlist?list=OLAK5uy_abc-123&si=x");
+    CHECK(info.valid);
+    CHECK(info.is_playlist);
+    CHECK_EQ(info.playlist_id, std::wstring(L"OLAK5uy_abc-123"));
+
+    info = parse_youtube_url(L"youtube.com/playlist?list=PLabc123");
+    CHECK(info.valid);
+    CHECK(info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"PLabc123"));
+
+    info = parse_youtube_url(L"https://www.youtube.com/watch?v=dQw4w9WgXcQ");
+    CHECK(info.valid);
+    CHECK(!info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"dQw4w9WgXcQ"));
+    CHECK_EQ(info.playlist_id, std::wstring(L"v_dQw4w9WgXcQ"));
+    CHECK_EQ(info.canonical_url, std::wstring(L"https://www.youtube.com/watch?v=dQw4w9WgXcQ"));
+
+    info = parse_youtube_url(L"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PLabc123&index=2");
+    CHECK(info.valid);
+    CHECK(info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"PLabc123"));
+
+    info = parse_youtube_url(L"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ");
+    CHECK(info.valid);
+    CHECK(!info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"dQw4w9WgXcQ"));
+
+    info = parse_youtube_url(L"https://youtu.be/dQw4w9WgXcQ?t=10");
+    CHECK(info.valid);
+    CHECK(!info.is_playlist);
+    CHECK_EQ(info.id, std::wstring(L"dQw4w9WgXcQ"));
+
+    info = parse_youtube_url(L"https://www.youtube.com/shorts/dQw4w9WgXcQ");
+    CHECK(info.valid);
+    CHECK_EQ(info.id, std::wstring(L"dQw4w9WgXcQ"));
+
+    CHECK(!parse_youtube_url(L"").valid);
+    CHECK(!parse_youtube_url(L"not a url").valid);
+    CHECK(!parse_youtube_url(L"https://example.com/playlist?list=PLabc123").valid);
+    CHECK(!parse_youtube_url(L"https://notyoutube.com/playlist?list=PLabc123").valid);
+    CHECK(!parse_youtube_url(L"https://www.youtube.com/playlist?list=bad list!").valid);
+    CHECK(!parse_youtube_url(L"https://www.youtube.com/").valid);
+    CHECK(!parse_youtube_url(L"https://www.youtube.com/watch?v=short").valid);
+}
+
+void test_youtube_tracks()
+{
+    CHECK(is_youtube_track_path(youtube_track_path(L"dQw4w9WgXcQ")));
+    CHECK(!is_youtube_track_path(L"C:\\music\\song.mp3"));
+    CHECK_EQ(youtube_track_path(L"abc123XYZ_-"), std::wstring(L"youtube:abc123XYZ_-"));
+    CHECK_EQ(youtube_video_id_from_path(L"youtube:abc123XYZ_-"),
+             std::wstring(L"abc123XYZ_-"));
+    CHECK_EQ(youtube_video_id_from_path(L"C:\\song.mp3"), std::wstring());
+
+    YouTubeEntry entry;
+    entry.id = L"dQw4w9WgXcQ";
+    entry.title = L"Never Gonna Give You Up";
+    entry.channel = L"Rick Astley";
+    entry.duration_sec = 213.5;
+    const Track track = youtube_entry_to_track(entry, L"80s Mix");
+    CHECK_EQ(track.path, std::wstring(L"youtube:dQw4w9WgXcQ"));
+    CHECK_EQ(track.title, std::wstring(L"Never Gonna Give You Up"));
+    CHECK_EQ(track.artist, std::wstring(L"Rick Astley"));
+    CHECK_EQ(track.album, std::wstring(L"80s Mix"));
+    CHECK_EQ(track.format_ext, std::wstring(L"m4a"));
+    CHECK_EQ(track.duration_sec, 213.5);
+}
+
+void test_youtube_listing()
+{
+    const std::wstring output =
+        L"E\tfOT0BUpITw8\t\"BELLAKEO (Video Oficial) - Peso Pluma, Anitta\"\t\"Peso Pluma\"\t235\r\n"
+        L"E\tNFvDHYMzj9U\t\"Arc\\u00e1ngel - FN8 \\\"Live\\\"\"\t\"Arcangel\"\tNA\n"
+        L"E\tfOT0BUpITw8\tDuplicate entry\tSomeone\t100\n"
+        L"E\t9bZkp7q19f0M\t\"NA\"\t\"NA\"\tNA\n"
+        L"E\tbad id\tBad\tBad\t10\n"
+        L"P\t\"Popular Music Videos\"\n";
+    std::wstring title;
+    std::vector<YouTubeEntry> entries;
+    CHECK(parse_youtube_listing(output, title, entries));
+    CHECK_EQ(title, std::wstring(L"Popular Music Videos"));
+    CHECK_EQ(entries.size(), size_t{2});
+    CHECK_EQ(entries[0].id, std::wstring(L"fOT0BUpITw8"));
+    CHECK_EQ(entries[0].channel, std::wstring(L"Peso Pluma"));
+    CHECK_EQ(entries[0].duration_sec, 235.0);
+    CHECK_EQ(entries[1].title, std::wstring(L"Arc\u00E1ngel - FN8 \"Live\""));
+    CHECK_EQ(entries[1].duration_sec, 0.0);
+
+    // Missing playlist title falls back to the first entry; empty output fails.
+    CHECK(parse_youtube_listing(L"E\tabcdefghijk\tSolo Track\tChannel\t12\n", title, entries));
+    CHECK_EQ(title, std::wstring(L"Solo Track"));
+    CHECK_EQ(entries.size(), size_t{1});
+    CHECK(!parse_youtube_listing(L"", title, entries));
+    CHECK(!parse_youtube_listing(L"P\tOnly title\n", title, entries));
+}
+
+void test_youtube_search()
+{
+    CHECK_EQ(youtube_playlist_search_url(L"80s rock"),
+             std::wstring(L"https://www.youtube.com/results?search_query=80s%20rock&sp=EgIQAw%3D%3D"));
+    CHECK_EQ(youtube_playlist_search_url(L"  a&b=c  "),
+             std::wstring(
+                 L"https://www.youtube.com/results?search_query=a%26b%3Dc&sp=EgIQAw%3D%3D"));
+    const std::wstring output =
+        L"S\tPLabc123\t\"80s Rock Hits\"\t\"Redlist Decades\"\n"
+        L"S\tPLabc123\t\"Duplicate\"\t\"Someone\"\n"
+        L"S\tbad id\t\"Bad\"\t\"Bad\"\n"
+        L"S\tPLdef456\t\"Arc\\u00e1ngel Mix\"\t\"NA\"\n";
+    std::vector<YouTubeSearchResult> results;
+    CHECK(parse_youtube_search_results(output, results));
+    CHECK_EQ(results.size(), size_t{2});
+    CHECK_EQ(results[0].id, std::wstring(L"PLabc123"));
+    CHECK_EQ(results[0].title, std::wstring(L"80s Rock Hits"));
+    CHECK_EQ(results[0].channel, std::wstring(L"Redlist Decades"));
+    CHECK_EQ(results[0].url, std::wstring(L"https://www.youtube.com/playlist?list=PLabc123"));
+    CHECK_EQ(results[1].title, std::wstring(L"Arc\u00E1ngel Mix"));
+    CHECK_EQ(results[1].channel, std::wstring());
+    CHECK(!parse_youtube_search_results(L"", results));
+    CHECK(results.empty());
+}
+
+void test_youtube_store()
+{
+    YouTubePlaylist playlist;
+    playlist.id = L"PL123abcDEF";
+    playlist.url = L"https://www.youtube.com/playlist?list=PL123abcDEF";
+    playlist.title = L"Mix \u00F1and\u00FA";
+    YouTubeEntry first;
+    first.id = L"dQw4w9WgXcQ";
+    first.title = L"Song\tOne";
+    first.channel = L"Artist One";
+    first.duration_sec = 213.0;
+    YouTubeEntry second;
+    second.id = L"fOT0BUpITw8";
+    second.title = L"Song Two";
+    second.channel = L"Artist Two";
+    second.duration_sec = 0.0;
+    playlist.entries = { first, second };
+
+    const std::string bytes = serialize_youtube_playlists({ playlist });
+    std::vector<YouTubePlaylist> parsed;
+    CHECK(parse_youtube_playlists(bytes, parsed));
+    CHECK_EQ(parsed.size(), size_t{1});
+    CHECK_EQ(parsed[0].id, playlist.id);
+    CHECK_EQ(parsed[0].url, playlist.url);
+    CHECK_EQ(parsed[0].title, playlist.title);
+    CHECK_EQ(parsed[0].entries.size(), size_t{2});
+    CHECK_EQ(parsed[0].entries[0].id, std::wstring(L"dQw4w9WgXcQ"));
+    CHECK_EQ(parsed[0].entries[0].title, std::wstring(L"Song One"));
+    CHECK_EQ(parsed[0].entries[1].id, std::wstring(L"fOT0BUpITw8"));
+    CHECK_EQ(parsed[0].entries[1].duration_sec, 0.0);
+
+    CHECK(!parse_youtube_playlists("not a store\n", parsed));
+    CHECK(parsed.empty());
+    CHECK(parse_youtube_playlists("LMYOUTUBE 1\n", parsed));
+    CHECK(parsed.empty());
+}
+
+} // namespace
+
+void run_youtube_tests()
+{
+    test_youtube_urls();
+    test_youtube_tracks();
+    test_youtube_listing();
+    test_youtube_search();
+    test_youtube_store();
+}

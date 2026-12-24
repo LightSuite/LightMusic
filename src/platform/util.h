@@ -9,6 +9,8 @@ int64_t unix_now();
 std::wstring exe_dir();
 // %APPDATA%\LightMusic (created on demand).
 std::wstring app_data_dir();
+// %LOCALAPPDATA%\LightMusic (created on demand); for download caches/tools.
+std::wstring local_app_data_dir();
 
 std::wstring file_name_of(const std::wstring& path);
 std::wstring stem_of(const std::wstring& path);
