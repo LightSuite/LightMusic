@@ -11,6 +11,27 @@
 #include "scrollbar.h"
 #include "sections.h"
 
+namespace {
+
+void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
+{
+    const int cx = (area.left + area.right) / 2;
+    const int cy = (area.top + area.bottom) / 2;
+    static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
+    const int bar = canvas.s(2);
+    const int gap = canvas.s(2);
+    const int total = bar * 3 + gap * 2;
+    const int x0 = cx - total / 2;
+    const int bottom = cy + canvas.s(6);
+    for (int i = 0; i < 3; ++i) {
+        const int h = canvas.s(kBarHeights[(phase + i * 3) % 8]);
+        canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom,
+                          canvas.s(1), theme.accent);
+    }
+}
+
+} // namespace
+
 void PlaylistSidebar::set_dpi(int dpi)
 {
     dpi_ = dpi > 0 ? dpi : 96;
@@ -398,6 +419,25 @@ RECT PlaylistSidebar::full_column_rect(int column) const
     return full_cols_[column];
 }
 
+RECT PlaylistSidebar::queue_row_rect(int queue_row) const
+{
+    const RECT rows = rows_rect();
+    if (queue_row < 0 || rows.bottom <= rows.top || row_h_ <= 0)
+        return RECT{};
+    const int di = display_rows_.empty() ? queue_row : display_index_for_queue(queue_row);
+    if (di < 0)
+        return RECT{};
+    const int vis = visible_rows();
+    if (vis <= 0)
+        return RECT{};
+    const int total = total_rows(synced_count_);
+    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
+    if (di < first || di >= first + vis)
+        return RECT{};
+    const int y0 = rows.top + (di - first) * row_h_;
+    return RECT{ rows.left, y0, rows.right, y0 + row_h_ };
+}
+
 void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
 {
     const size_t n = model.queue_size();
@@ -666,7 +706,8 @@ void PlaylistSidebar::set_scrollbar_active(bool hot, bool dragging)
 }
 
 void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
-                            const QueueRowModel& model, bool clear_hover, bool clear_pressed) const
+                            const QueueRowModel& model, bool clear_hover, bool clear_pressed,
+                            bool playing, int playing_phase) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
@@ -845,11 +886,18 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 return rr.right - rr.left > S(4);
             };
             if (col_visible(FCOL_NUMBER)) {
-                swprintf(buf_number, 24, L"%d", r + 1);
                 RECT nr = col_rect(FCOL_NUMBER);
-                nr.right -= S(10);
-                canvas.text(fonts.small, buf_number, nr, DT_RIGHT,
-                            is_current ? theme.accent : theme.text2);
+                if (is_current) {
+                    if (playing)
+                        paint_queue_bars(canvas, theme, nr, playing_phase);
+                    else
+                        canvas.text(fonts.icons_small, glyph::kPlaySolid, nr, DT_CENTER,
+                                    theme.accent);
+                } else {
+                    swprintf(buf_number, 24, L"%d", r + 1);
+                    nr.right -= S(10);
+                    canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+                }
             }
             if (col_visible(FCOL_TITLE)) {
                 RECT tr = col_rect(FCOL_TITLE);
@@ -887,10 +935,16 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         // Narrow sidebar: position, title + artist, duration.
         const int num_left = content_left + pad;
         const int num_w = S(24);
-        swprintf(buf_number, 24, L"%d", r + 1);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
-        canvas.text(fonts.small, buf_number, nr, DT_RIGHT,
-                    is_current ? theme.accent : theme.text2);
+        if (is_current) {
+            if (playing)
+                paint_queue_bars(canvas, theme, nr, playing_phase);
+            else
+                canvas.text(fonts.icons_small, glyph::kPlaySolid, nr, DT_CENTER, theme.accent);
+        } else {
+            swprintf(buf_number, 24, L"%d", r + 1);
+            canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+        }
 
         const int dur_w = S(40);
         const int dur_right = content_right - pad;

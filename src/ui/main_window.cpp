@@ -434,7 +434,27 @@ bool MainWindow::show_empty_action() const
     // A saved playlist stays empty on its own terms; never offer "Add Folder" there.
     return app_->explorer_mode() ||
            (app_->view_mode() != ViewMode::SavedPlaylist &&
-            app_->view_mode() != ViewMode::Radio);
+            app_->view_mode() != ViewMode::Radio &&
+            app_->view_mode() != ViewMode::RadioSearch &&
+            app_->view_mode() != ViewMode::YouTubePlaylist &&
+            app_->view_mode() != ViewMode::YouTubeSearch);
+}
+
+const std::wstring& MainWindow::search_box_text() const
+{
+    static const std::wstring empty;
+    if (!app_)
+        return empty;
+    if (app_->youtube_view_active())
+        return app_->youtube_query();
+    if (app_->radio_view_active())
+        return app_->radio_query();
+    return app_->filter_text();
+}
+
+bool MainWindow::fixed_columns_view() const
+{
+    return false;
 }
 
 void MainWindow::layout()
@@ -548,6 +568,7 @@ void MainWindow::layout()
     rc_btn_add_ = RECT{};
     rc_btn_rescan_ = RECT{};
     rc_btn_minimal_folders_ = RECT{};
+    rc_columns_ = RECT{};
     rc_search_ = RECT{};
     rc_search_clear_ = RECT{};
     int left_group_right = s(16);
@@ -563,6 +584,11 @@ void MainWindow::layout()
         const int bw = folders_sz.cx + s(16) + s(24) + s(6);
         rc_btn_minimal_folders_ = { s(16), btn_top, s(16) + bw, btn_top + btn_h };
         left_group_right = rc_btn_minimal_folders_.right;
+        const SIZE columns_sz = text_measure(fonts_.button, L"Columns");
+        const int cw = columns_sz.cx + s(24);
+        rc_columns_ = { left_group_right + s(8), btn_top, left_group_right + s(8) + cw,
+                        btn_top + btn_h };
+        left_group_right = rc_columns_.right;
     }
 
     // Right group order: Full|Minimal, LightAPO chip, Settings gear.
@@ -585,7 +611,7 @@ void MainWindow::layout()
         const int desired_w =
             std::clamp<int>(static_cast<int>(chip_sz.cx) + s(24), s(90), s(320));
         const int min_left =
-            minimal ? left_group_right + s(12)
+            minimal ? left_group_right + s(12) + s(80) + s(12)
                     : left_group_right + s(16) + s(120) + s(16);
         const int max_chip = group_right - gap - toggle_w - min_left;
         if (max_chip >= s(48))
@@ -601,11 +627,13 @@ void MainWindow::layout()
     if (chip_w > 0)
         rc_chip_ = { group_right - chip_w, cy - s(14), group_right, cy + s(14) };
 
-    if (!minimal) {
-        int search_right = toggle_left - s(16);
-        const int search_left = left_group_right + s(16);
-        if (search_right - search_left < s(120))
-            search_right = std::min(W - s(16), search_left + s(120));
+    {
+        const int search_gap = minimal ? s(12) : s(16);
+        const int min_search = minimal ? s(80) : s(120);
+        int search_right = toggle_left - search_gap;
+        const int search_left = left_group_right + search_gap;
+        if (search_right - search_left < min_search)
+            search_right = std::min(W - s(16), search_left + min_search);
         rc_search_ = { search_left, btn_top, std::max(search_left + s(80), search_right),
                        btn_top + btn_h };
         rc_search_clear_ = { rc_search_.right - s(28), cy - s(11), rc_search_.right - s(6),
@@ -629,14 +657,31 @@ void MainWindow::layout()
         playlist_.set_sort_state(app_->playlist_sort_column(), app_->playlist_sort_descending());
     if (!minimal || minimal_library_pane()) {
         layout_pane_header();
-        const bool radio_view = app_->view_mode() == ViewMode::Radio;
+        const bool radio_view = app_->view_mode() == ViewMode::Radio ||
+                                app_->view_mode() == ViewMode::RadioSearch;
+        const bool youtube_playlist_view = app_->view_mode() == ViewMode::YouTubePlaylist;
+        const bool youtube_search_view = app_->view_mode() == ViewMode::YouTubeSearch;
         track_list_.set_explorer_mode(app_->explorer_mode() && !radio_view);
         track_list_.set_radio_mode(radio_view);
-        track_list_.set_visible_columns(app_->settings().visible_columns);
-        track_list_.set_column_widths(
-            radio_view ? std::vector<int>{}
-                       : (app_->explorer_mode() ? app_->settings().explorer_column_widths
-                                                : app_->settings().library_column_widths));
+        track_list_.set_youtube_mode(youtube_playlist_view ? 1 : (youtube_search_view ? 2 : 0));
+        if (radio_view)
+            track_list_.set_visible_columns(app_->settings().radio_visible_columns);
+        else if (youtube_playlist_view)
+            track_list_.set_visible_columns(app_->settings().youtube_visible_columns);
+        else if (youtube_search_view)
+            track_list_.set_visible_columns(app_->settings().youtube_search_visible_columns);
+        else
+            track_list_.set_visible_columns(app_->settings().visible_columns);
+        if (radio_view)
+            track_list_.set_column_widths(app_->settings().radio_column_widths);
+        else if (youtube_playlist_view)
+            track_list_.set_column_widths(app_->settings().youtube_column_widths);
+        else if (youtube_search_view)
+            track_list_.set_column_widths(app_->settings().youtube_search_column_widths);
+        else
+            track_list_.set_column_widths(app_->explorer_mode()
+                                              ? app_->settings().explorer_column_widths
+                                              : app_->settings().library_column_widths);
         track_list_.set_sections(current_track_sections(), app_->row_count());
         track_list_.set_bounds(RECT{ rc_pane_.left, rc_pane_header_.bottom, rc_pane_.right,
                                      rc_pane_.bottom });
@@ -773,20 +818,33 @@ void MainWindow::layout_pane_header()
     const int bottom = rc_pane_header_.bottom;
     const int cy = (top + bottom) / 2;
 
-    // Segmented Library | Explorer toggle, right aligned in the pane header.
-    const auto scale = [this](int logical) { return s(logical); };
-    const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
-    const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
-    const int tog_h = segmented_control_height(scale, std::max<int>(lib_sz.cy, exp_sz.cy));
-    int lib_w = segmented_control_width(scale, lib_sz.cx, 64);
-    int exp_w = segmented_control_width(scale, exp_sz.cx, 72);
-    const int tog_right = rc_pane_header_.right - s(16);
-    rc_toggle_ = { tog_right - (lib_w + exp_w), cy - tog_h / 2, tog_right,
-                   cy - tog_h / 2 + tog_h };
-    rc_toggle_library_ = { rc_toggle_.left, rc_toggle_.top, rc_toggle_.left + lib_w,
-                           rc_toggle_.bottom };
-    rc_toggle_explorer_ = { rc_toggle_library_.right, rc_toggle_.top, rc_toggle_.right,
-                            rc_toggle_.bottom };
+    // Segmented Library | Explorer toggle, right aligned in the pane header
+    // for local library views only.
+    const ViewMode header_mode = app_->view_mode();
+    const bool local_view = header_mode != ViewMode::Radio &&
+                            header_mode != ViewMode::RadioSearch &&
+                            header_mode != ViewMode::YouTubePlaylist &&
+                            header_mode != ViewMode::YouTubeSearch;
+    if (local_view) {
+        const auto scale = [this](int logical) { return s(logical); };
+        const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
+        const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
+        const int tog_h = segmented_control_height(scale, std::max<int>(lib_sz.cy, exp_sz.cy));
+        int lib_w = segmented_control_width(scale, lib_sz.cx, 64);
+        int exp_w = segmented_control_width(scale, exp_sz.cx, 72);
+        const int tog_right = rc_pane_header_.right - s(16);
+        rc_toggle_ = { tog_right - (lib_w + exp_w), cy - tog_h / 2, tog_right,
+                       cy - tog_h / 2 + tog_h };
+        rc_toggle_library_ = { rc_toggle_.left, rc_toggle_.top, rc_toggle_.left + lib_w,
+                               rc_toggle_.bottom };
+        rc_toggle_explorer_ = { rc_toggle_library_.right, rc_toggle_.top, rc_toggle_.right,
+                                rc_toggle_.bottom };
+    } else {
+        rc_toggle_ = RECT{};
+        rc_toggle_library_ = RECT{};
+        rc_toggle_explorer_ = RECT{};
+    }
+    layout_header_actions();
 
     if (!app_->explorer_mode())
         return;
@@ -908,6 +966,10 @@ SidebarSelection MainWindow::current_sidebar_selection() const
     SidebarSelection sel;
     if (!app_)
         return sel;
+    if (app_->view_mode() == ViewMode::YouTubeSearch) {
+        sel.kind = SidebarSelection::YouTubeSearch;
+        return sel;
+    }
     if (app_->explorer_mode()) {
         if (app_->explorer_root().empty()) {
             sel.kind = SidebarSelection::None;
@@ -947,10 +1009,26 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         sel.smart_artist = app_->smart_view_artist();
         return sel;
     }
+    if (app_->view_mode() == ViewMode::RadioSearch) {
+        sel.kind = SidebarSelection::RadioSearch;
+        return sel;
+    }
     if (app_->view_mode() == ViewMode::Radio) {
         sel.kind = app_->radio_user_view() ? SidebarSelection::RadioUser
                                            : SidebarSelection::RadioDefault;
         return sel;
+    }
+    if (app_->view_mode() == ViewMode::YouTubePlaylist) {
+        if (app_->youtube_preview_active()) {
+            sel.kind = SidebarSelection::None;
+            return sel;
+        }
+        const int index = app_->active_youtube_playlist();
+        if (index >= 0) {
+            sel.kind = SidebarSelection::YouTubePlaylist;
+            sel.youtube = static_cast<size_t>(index);
+            return sel;
+        }
     }
     if (app_->view_mode() == ViewMode::SavedPlaylist) {
         const int index = app_->active_saved_playlist();
@@ -981,10 +1059,96 @@ SidebarSelection MainWindow::current_sidebar_selection() const
     return sel;
 }
 
+SidebarSelection MainWindow::current_playing_source() const
+{
+    SidebarSelection sel;
+    sel.kind = SidebarSelection::None;
+    if (!app_ || app_->player_state() == PlayerState::Stopped)
+        return sel;
+    if (app_->radio_active()) {
+        const Track* radio = app_->current_radio_track();
+        if (radio) {
+            const std::wstring key = path_fold_key(radio->path);
+            for (const UserRadio& item : app_->settings().user_radios) {
+                if (path_fold_key(item.url) == key) {
+                    sel.kind = SidebarSelection::RadioUser;
+                    return sel;
+                }
+            }
+            if (!app_->is_default_radio_url(radio->path)) {
+                for (const Track& hit : app_->radio_search_tracks()) {
+                    if (path_fold_key(hit.path) == key) {
+                        sel.kind = SidebarSelection::RadioSearch;
+                        return sel;
+                    }
+                }
+            }
+        }
+        sel.kind = SidebarSelection::RadioDefault;
+        return sel;
+    }
+    const int qi = app_->queue_current_index();
+    const Track* current = qi >= 0 ? app_->queue_track(static_cast<size_t>(qi)) : nullptr;
+    if (!current)
+        return sel;
+    if (is_youtube_track_path(current->path)) {
+        const std::wstring video = youtube_video_id_from_path(current->path);
+        const std::vector<YouTubePlaylist>& lists = app_->youtube_playlists();
+        for (size_t i = 0; i < lists.size(); ++i) {
+            for (const YouTubeEntry& entry : lists[i].entries) {
+                if (entry.id == video) {
+                    sel.kind = SidebarSelection::YouTubePlaylist;
+                    sel.youtube = i;
+                    return sel;
+                }
+            }
+        }
+        if (app_->youtube_preview_active()) {
+            for (const YouTubeEntry& entry : app_->youtube_preview_playlist().entries) {
+                if (entry.id == video) {
+                    sel.kind = SidebarSelection::YouTubeSearch;
+                    return sel;
+                }
+            }
+        }
+        return sel;
+    }
+    if (current->root_id >= 0) {
+        const size_t root = static_cast<size_t>(current->root_id);
+        if (root < app_->settings().library_roots.size() && root < sidebar_.root_count()) {
+            for (size_t child = 0; child < sidebar_.child_count(root); ++child) {
+                if (path_is_within_folder(current->path, sidebar_.child_path(root, child)) ||
+                    path_equals(current->path, sidebar_.child_path(root, child))) {
+                    sel.kind = SidebarSelection::Child;
+                    sel.root = root;
+                    sel.child = child;
+                    return sel;
+                }
+            }
+            sel.kind = SidebarSelection::Root;
+            sel.root = root;
+            return sel;
+        }
+    }
+    return sel;
+}
+
 void MainWindow::sync_sidebar()
 {
     if (!app_)
         return;
+    const ViewMode view_mode = app_->view_mode();
+    if (!has_last_sidebar_view_mode_ ||
+        static_cast<int>(view_mode) != last_sidebar_view_mode_) {
+        has_last_sidebar_view_mode_ = true;
+        last_sidebar_view_mode_ = static_cast<int>(view_mode);
+        SidebarTab wanted = SidebarTab::Local;
+        if (view_mode == ViewMode::Radio || view_mode == ViewMode::RadioSearch)
+            wanted = SidebarTab::Radio;
+        else if (view_mode == ViewMode::YouTubePlaylist || view_mode == ViewMode::YouTubeSearch)
+            wanted = SidebarTab::YouTube;
+        sidebar_.set_tab(wanted);
+    }
     sidebar_.set_roots(app_->settings().library_roots);
     sidebar_.set_counts(app_->library_count());
     std::vector<std::wstring> names;
@@ -1001,7 +1165,23 @@ void MainWindow::sync_sidebar()
                               app_->smart_groups(SmartGroupKind::Album),
                               app_->smart_groups(SmartGroupKind::Genre));
     sidebar_.set_radio_counts(app_->radio_default_count(), app_->radio_user_count());
+    {
+        const std::vector<YouTubePlaylist>& youtube = app_->youtube_playlists();
+        std::vector<std::wstring> yt_names;
+        std::vector<size_t> yt_counts;
+        yt_names.reserve(youtube.size());
+        yt_counts.reserve(youtube.size());
+        for (const YouTubePlaylist& playlist : youtube) {
+            yt_names.push_back(playlist.title);
+            yt_counts.push_back(playlist.entries.size());
+        }
+        sidebar_.set_youtube_playlists(yt_names, yt_counts);
+    }
     sidebar_.set_selection(current_sidebar_selection());
+    if (sidebar_.set_playing_source(current_playing_source()) && hwnd_ &&
+        rc_sidebar_.right > rc_sidebar_.left) {
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,6 +1390,7 @@ void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
     sync_sidebar();
     if (reset_scroll)
         sidebar_.ensure_visible();
+    refresh_header_actions();
     painted_current_row_ = app_->current_row();
     painted_playing_ = app_->player_state() == PlayerState::Playing;
     InvalidateRect(hwnd_, nullptr, FALSE);
@@ -1285,7 +1466,8 @@ void MainWindow::on_playback_changed()
         // Standard library views only draw a playing/current marker on the
         // current row, so track-change repaints stay scoped to the old and
         // new current rows instead of the whole list.
-        if (app_->view_mode() != ViewMode::Radio && !app_->explorer_mode()) {
+        if (app_->view_mode() != ViewMode::Radio &&
+            app_->view_mode() != ViewMode::RadioSearch && !app_->explorer_mode()) {
             const int cur = app_->current_row();
             const bool playing = app_->player_state() == PlayerState::Playing;
             if (cur != painted_current_row_ || playing != painted_playing_) {
@@ -1433,10 +1615,13 @@ void MainWindow::invalidate_for_control(int id)
     case ID_TOGGLE_FULL:
     case ID_TOGGLE_MINIMAL:
     case ID_MINIMAL_FOLDERS:
+    case ID_COLUMNS:
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         break;
     case ID_TOGGLE_LIBRARY:
     case ID_TOGGLE_EXPLORER:
+    case ID_HEADER_ACTION1:
+    case ID_HEADER_ACTION2:
     case ID_UP:
         InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
         break;
@@ -1562,8 +1747,16 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
         canvas.text(fonts_.button, L"Music Folders", tr, DT_LEFT, style_toggle_text(theme, on));
     }
 
-    // Search field (Full mode only).
-    if (!app_->minimal_mode()) {
+    // Minimal mode: column visibility selector for the visible table.
+    if (app_->minimal_mode() && rc_columns_.right > rc_columns_.left) {
+        const bool hot = hover_id_ == ID_COLUMNS;
+        const bool down = pressed_id_ == ID_COLUMNS && hot;
+        paint_neutral_button(canvas, theme, fonts_.button, rc_columns_, L"Columns", hot, down,
+                             S(ui_metrics::kRadiusControl));
+    }
+
+    // Search field (Full and Minimal modes).
+    if (rc_search_.right > rc_search_.left) {
         const bool focused = search_focused_;
         const COLORREF edge = focused ? theme.accent : theme.border;
         canvas.ring(rc_search_.left, rc_search_.top, rc_search_.right, rc_search_.bottom,
@@ -1575,13 +1768,20 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                     focused ? theme.accent : theme.text2);
         RECT tr{ rc_search_.left + S(38), rc_search_.top, rc_search_.right - S(34),
                  rc_search_.bottom };
-        const std::wstring& filter = app_->filter_text();
-        if (filter.empty())
-            canvas.text(fonts_.subtitle,
-                        app_->explorer_mode() ? L"Search current folder" : L"Search library", tr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-        else
+        const bool youtube_search = app_->youtube_view_active();
+        const bool radio_search = app_->radio_view_active();
+        const std::wstring& filter = search_box_text();
+        if (filter.empty()) {
+            const wchar_t* placeholder =
+                youtube_search ? L"Search YouTube playlists"
+                               : (radio_search ? L"Search radio stations"
+                                               : (app_->explorer_mode()
+                                                      ? L"Search current folder"
+                                                      : L"Search library"));
+            canvas.text(fonts_.subtitle, placeholder, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+        } else {
             canvas.text(fonts_.subtitle, filter, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+        }
 
         if (focused) {
             SIZE fs = filter.empty() ? SIZE{ 0, 0 } : canvas.text_size(fonts_.subtitle, filter);
@@ -1699,7 +1899,14 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
 {
     auto S = [&canvas](int v) { return canvas.s(v); };
     const int left = rc_pane_header_.left + S(16);
-    const int right_limit = rc_toggle_.left - S(12);
+    int toggle_left =
+        rc_toggle_.right > rc_toggle_.left ? static_cast<int>(rc_toggle_.left)
+                                            : static_cast<int>(rc_pane_header_.right) - S(16);
+    if (rc_header_action1_.right > rc_header_action1_.left)
+        toggle_left = std::min<int>(toggle_left, rc_header_action1_.left);
+    if (rc_header_action2_.right > rc_header_action2_.left)
+        toggle_left = std::min<int>(toggle_left, rc_header_action2_.left);
+    const int right_limit = toggle_left - S(12);
 
     if (app_->explorer_mode()) {
         // Up button.
@@ -1771,6 +1978,14 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
         app_->view_mode() == ViewMode::Radio
             ? format_number(app_->view_count()) +
                   (app_->view_count() == 1 ? L" station" : L" stations")
+        : app_->view_mode() == ViewMode::RadioSearch
+            ? format_number(app_->view_count()) +
+                  (app_->view_count() == 1 ? L" station" : L" stations") +
+                  L" \u00B7 Press Enter to search again"
+        : app_->view_mode() == ViewMode::YouTubeSearch
+            ? format_number(app_->view_count()) +
+                  (app_->view_count() == 1 ? L" playlist" : L" playlists") +
+                  L" \u00B7 Press Enter to search again"
             : format_number(app_->view_count()) + L" tracks \u00B7 " +
                   format_total_duration(app_->view_duration_sec());
     const SIZE ss = canvas.text_size(fonts_.subtitle, subtitle);
@@ -1781,11 +1996,104 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
         canvas.text(fonts_.subtitle, subtitle, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
         x += sw + S(12);
     }
+    if (app_->youtube_search_running() && x + S(170) < right_limit) {
+        RECT search{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
+        canvas.text(fonts_.small_strong, L"Searching YouTube...", search, DT_LEFT,
+                    theme.accent);
+        x += S(178);
+    }
+    if (app_->radio_search_running() && x + S(160) < right_limit) {
+        RECT search{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
+        canvas.text(fonts_.small_strong, L"Searching radio...", search, DT_LEFT, theme.accent);
+        x += S(168);
+    }
     if (app_->scanning() && x + S(72) < right_limit) {
         RECT scan{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
         canvas.text(fonts_.small_strong, L"Scanning...", scan, DT_LEFT, theme.accent);
     }
+    paint_header_actions(canvas, theme);
     paint_mode_toggle(canvas, theme);
+}
+
+void MainWindow::layout_header_actions()
+{
+    rc_header_action1_ = RECT{};
+    rc_header_action2_ = RECT{};
+    header_action1_label_.clear();
+    header_action2_label_.clear();
+    if (!app_)
+        return;
+    std::wstring action1;
+    std::wstring action2;
+    const ViewMode mode = app_->view_mode();
+    if (mode == ViewMode::YouTubePlaylist) {
+        if (app_->youtube_preview_active()) {
+            action1 = L"Save Playlist";
+        } else if (app_->active_youtube_playlist() >= 0) {
+            action1 = L"Rename...";
+            action2 = L"Delete";
+        }
+    } else if (mode == ViewMode::RadioSearch) {
+        const int focus = track_list_.focus_row();
+        const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+        if (track && !track->path.empty()) {
+            const std::wstring key = path_fold_key(track->path);
+            bool already_saved = app_->is_default_radio_url(track->path);
+            for (const UserRadio& radio : app_->settings().user_radios) {
+                if (path_fold_key(radio.url) == key) {
+                    already_saved = true;
+                    break;
+                }
+            }
+            if (!already_saved)
+                action1 = L"Save Station";
+        }
+    } else if (mode == ViewMode::Radio && app_->radio_user_view()) {
+        const int focus = track_list_.focus_row();
+        if (focus >= 0 && app_->visible_track(focus)) {
+            action1 = L"Rename...";
+            action2 = L"Delete";
+        }
+    }
+    if (action1.empty())
+        return;
+    const int cy = (rc_pane_header_.top + rc_pane_header_.bottom) / 2;
+    const int toggle_left =
+        rc_toggle_.right > rc_toggle_.left ? static_cast<int>(rc_toggle_.left)
+                                            : static_cast<int>(rc_pane_header_.right) - s(16);
+    int right = toggle_left - s(12);
+    auto place = [&](const std::wstring& label, RECT& out) {
+        const int w = static_cast<int>(text_measure(fonts_.button, label).cx) + s(24);
+        const int h = s(28);
+        out = { right - w, cy - h / 2, right, cy + h / 2 };
+        right = out.left - s(8);
+    };
+    if (!action2.empty())
+        place(action2, rc_header_action2_);
+    place(action1, rc_header_action1_);
+    header_action1_label_ = action1;
+    header_action2_label_ = action2;
+}
+
+void MainWindow::paint_header_actions(Canvas& canvas, const Theme& theme) const
+{
+    auto paint = [&](const RECT& rect, const std::wstring& label, int id) {
+        if (rect.right <= rect.left || label.empty())
+            return;
+        const bool hot = hover_id_ == id;
+        const bool down = hot && pressed_id_ == id;
+        paint_neutral_button(canvas, theme, fonts_.button, rect, label, hot, down,
+                             canvas.s(ui_metrics::kRadiusControl));
+    };
+    paint(rc_header_action1_, header_action1_label_, ID_HEADER_ACTION1);
+    paint(rc_header_action2_, header_action2_label_, ID_HEADER_ACTION2);
+}
+
+void MainWindow::refresh_header_actions()
+{
+    layout_pane_header();
+    if (hwnd_ && rc_pane_header_.right > rc_pane_header_.left)
+        InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
 }
 
 TrackListEmptyState MainWindow::compute_empty_state() const
@@ -1842,10 +2150,31 @@ TrackListEmptyState MainWindow::compute_empty_state() const
         return empty;
     }
     if (app_->view_mode() == ViewMode::Radio) {
-        if (!app_->filter_text().empty())
-            no_search_match();
-        else if (app_->radio_user_view() && app_->row_count() == 0)
+        if (app_->radio_user_view() && app_->row_count() == 0)
             set(L"No custom radios yet", L"Use + next to RADIO to add a station.");
+        return empty;
+    }
+    if (app_->view_mode() == ViewMode::YouTubePlaylist) {
+        set(L"No tracks in this playlist", L"Refresh it from the sidebar menu.");
+        return empty;
+    }
+    if (app_->view_mode() == ViewMode::YouTubeSearch) {
+        if (app_->youtube_search_running())
+            set(L"Searching YouTube playlists...", L"Looking for matching playlists.");
+        else if (!app_->youtube_search_has_query())
+            set(L"Search YouTube playlists",
+                L"Type a query in the search box and press Enter.");
+        else
+            set(L"No playlists found", L"Press Enter in the search box to search again.");
+        return empty;
+    }
+    if (app_->view_mode() == ViewMode::RadioSearch) {
+        if (app_->radio_search_running())
+            set(L"Searching radio stations...", L"Looking for matching stations.");
+        else if (!app_->radio_search_has_query())
+            set(L"Search radio stations", L"Type a query in the search box and press Enter.");
+        else
+            set(L"No stations found", L"Press Enter in the search box to search again.");
         return empty;
     }
     if (app_->view_mode() == ViewMode::SavedPlaylist) {
@@ -1941,12 +2270,28 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const PlayerState player_state = app_->player_state();
             const bool exp = app_->explorer_mode();
             const bool radio = app_->view_mode() == ViewMode::Radio;
+            const bool radio_search = app_->view_mode() == ViewMode::RadioSearch;
+            const bool youtube = app_->view_mode() == ViewMode::YouTubePlaylist;
+            const bool youtube_search = app_->view_mode() == ViewMode::YouTubeSearch;
             const int sort_column =
                 radio ? app_->radio_sort_column()
-                      : (exp ? app_->explorer_sort_column() : app_->settings().sort_column);
+                      : (radio_search ? -1
+                                      : (youtube
+                                             ? app_->youtube_sort_column()
+                                             : (youtube_search
+                                                    ? -1
+                                                    : (exp ? app_->explorer_sort_column()
+                                                           : app_->settings().sort_column))));
             const bool sort_desc =
                 radio ? app_->radio_sort_desc()
-                      : (exp ? app_->explorer_sort_desc() : app_->settings().sort_descending);
+                      : (radio_search ? false
+                                      : (youtube
+                                             ? app_->youtube_sort_desc()
+                                             : (youtube_search
+                                                    ? false
+                                                    : (exp ? app_->explorer_sort_desc()
+                                                           : app_->settings().sort_descending))));
+            track_list_.set_playing_phase(playing_phase_);
             track_list_.paint(canvas, theme, fonts_, *app_, sort_column, sort_desc,
                               hover_header_col_, player_state == PlayerState::Playing, empty,
                               app_);
@@ -1958,8 +2303,10 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     // Right playlist sidebar (full-width primary table in Minimal mode), then
     // left sidebar on top of the pane edge so its border stays crisp.
     if (playlist_visible() && hits(rc_playlist_)) {
+        const bool queue_playing = app_->player_state() == PlayerState::Playing;
         playlist_.paint(canvas, theme, fonts_, *app_, hover_id_ == ID_CLEAR_PLAYLIST,
-                        pressed_id_ == ID_CLEAR_PLAYLIST && hover_id_ == ID_CLEAR_PLAYLIST);
+                        pressed_id_ == ID_CLEAR_PLAYLIST && hover_id_ == ID_CLEAR_PLAYLIST,
+                        queue_playing, playing_phase_);
     }
     if (rc_sidebar_.right > rc_sidebar_.left && hits(rc_sidebar_)) {
         sidebar_.paint(canvas, theme, fonts_, hover_sidebar_);
@@ -2001,8 +2348,10 @@ int MainWindow::control_at(POINT pt) const
         return ID_RESCAN;
     if (point_in(rc_btn_minimal_folders_, pt))
         return ID_MINIMAL_FOLDERS;
+    if (point_in(rc_columns_, pt))
+        return ID_COLUMNS;
     if (point_in(rc_search_, pt)) {
-        if (!app_->filter_text().empty() && point_in(rc_search_clear_, pt))
+        if (!search_box_text().empty() && point_in(rc_search_clear_, pt))
             return ID_SEARCH_CLEAR;
         return ID_NONE;
     }
@@ -2018,6 +2367,10 @@ int MainWindow::control_at(POINT pt) const
         if (app_->explorer_can_go_up() && point_in(rc_up_, pt))
             return ID_UP;
     }
+    if (point_in(rc_header_action1_, pt))
+        return ID_HEADER_ACTION1;
+    if (point_in(rc_header_action2_, pt))
+        return ID_HEADER_ACTION2;
     if (point_in(rc_toggle_library_, pt))
         return ID_TOGGLE_LIBRARY;
     if (point_in(rc_toggle_explorer_, pt))
@@ -2054,7 +2407,15 @@ void MainWindow::activate_control(int id)
         break;
     case ID_SEARCH_CLEAR:
         set_search_focus(true);
-        app_->clear_filter();
+        if (app_->youtube_view_active()) {
+            app_->set_youtube_query(std::wstring());
+            on_filter_edited();
+        } else if (app_->radio_view_active()) {
+            app_->set_radio_query(std::wstring());
+            on_filter_edited();
+        } else {
+            app_->clear_filter();
+        }
         break;
     case ID_CHIP:
         app_->open_lightapo();
@@ -2062,12 +2423,97 @@ void MainWindow::activate_control(int id)
     case ID_OPTIONS:
         app_->show_options_dialog();
         break;
+    case ID_HEADER_ACTION1: {
+        const ViewMode mode = app_->view_mode();
+        if (mode == ViewMode::YouTubePlaylist) {
+            if (app_->youtube_preview_active()) {
+                app_->save_youtube_preview();
+            } else {
+                const int index = app_->active_youtube_playlist();
+                if (index >= 0 &&
+                    static_cast<size_t>(index) < app_->youtube_playlists().size()) {
+                    std::wstring name;
+                    if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name",
+                                    app_->youtube_playlists()[static_cast<size_t>(index)].title,
+                                    L"Save", name)) {
+                        app_->rename_youtube_playlist(index, name);
+                    }
+                }
+            }
+        } else if (mode == ViewMode::RadioSearch) {
+            const int focus = track_list_.focus_row();
+            const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+            if (track) {
+                std::wstring error;
+                if (!app_->add_user_radio(track->title, track->path, &error, track->format_ext,
+                                          false) &&
+                    !error.empty()) {
+                    app_->report_status_error(error);
+                }
+            }
+        } else if (mode == ViewMode::Radio && app_->radio_user_view()) {
+            const int focus = track_list_.focus_row();
+            const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+            if (track) {
+                std::wstring name;
+                if (prompt_text(hwnd_, app_->theme(), L"Rename Radio", L"Station name",
+                                track->title, L"Save", name)) {
+                    app_->rename_user_radio(track->path, name);
+                }
+            }
+        }
+        break;
+    }
+    case ID_HEADER_ACTION2: {
+        const ViewMode mode = app_->view_mode();
+        if (mode == ViewMode::YouTubePlaylist) {
+            const int index = app_->active_youtube_playlist();
+            if (index >= 0 && static_cast<size_t>(index) < app_->youtube_playlists().size()) {
+                const std::wstring title =
+                    app_->youtube_playlists()[static_cast<size_t>(index)].title;
+                if (confirm_dialog(hwnd_, app_->theme(), L"Delete Playlist",
+                                   L"Remove \"" + title + L"\" from YouTube?")) {
+                    app_->remove_youtube_playlist(index);
+                }
+            }
+        } else if (mode == ViewMode::Radio && app_->radio_user_view()) {
+            const int focus = track_list_.focus_row();
+            const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+            if (track &&
+                confirm_dialog(hwnd_, app_->theme(), L"Delete Radio",
+                               L"Remove \"" + track->title + L"\" from My Radios?")) {
+                app_->remove_user_radio(track->path);
+            }
+        }
+        break;
+    }
+    case ID_COLUMNS: {
+        POINT anchor{ rc_columns_.left, rc_columns_.bottom + s(4) };
+        ClientToScreen(hwnd_, &anchor);
+        if (app_->minimal_mode() && minimal_library_pane()) {
+            const ViewMode mode = app_->view_mode();
+            if (mode == ViewMode::YouTubePlaylist || mode == ViewMode::YouTubeSearch)
+                show_youtube_column_menu(anchor);
+            else if (mode == ViewMode::Radio || mode == ViewMode::RadioSearch)
+                show_radio_column_menu(anchor);
+            else
+                show_column_menu(anchor);
+        } else {
+            show_playlist_column_menu(anchor);
+        }
+        break;
+    }
     case ID_CLEAR_PLAYLIST:
         app_->clear_queue();
         break;
     case ID_TOGGLE_LIBRARY:
         if (app_->view_mode() == ViewMode::Radio || app_->radio_active()) {
             app_->open_radio_all();
+            break;
+        }
+        if (app_->view_mode() == ViewMode::YouTubePlaylist ||
+            app_->view_mode() == ViewMode::YouTubeSearch) {
+            app_->set_view_all();
             break;
         }
         if (app_->explorer_mode())
@@ -2189,6 +2635,7 @@ void MainWindow::update_hover(POINT pt)
     SidebarHit sh = sidebar_.hit_test(pt);
     if (sh.kind != hover_sidebar_.kind || sh.root != hover_sidebar_.root ||
         sh.child != hover_sidebar_.child || sh.playlist != hover_sidebar_.playlist ||
+        sh.youtube != hover_sidebar_.youtube ||
         sh.smart_kind != hover_sidebar_.smart_kind || sh.smart_index != hover_sidebar_.smart_index) {
         hover_sidebar_ = sh;
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
@@ -2242,7 +2689,7 @@ void MainWindow::update_hover(POINT pt)
         }
     }
     const int resize_target =
-        app_->view_mode() == ViewMode::Radio ? -1 : track_list_.column_resize_target_at(pt);
+        fixed_columns_view() ? -1 : track_list_.column_resize_target_at(pt);
     const int new_col =
         hit.kind == TrackListHit::Header && resize_target < 0 ? hit.column : -1;
     if (new_col != hover_header_col_) {
@@ -2611,6 +3058,46 @@ void MainWindow::on_mouse_down(POINT pt)
         case SidebarHit::RadioAdd:
             prompt_add_user_radio();
             return;
+        case SidebarHit::RadioSearchRow:
+            playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
+            app_->open_radio_search();
+            set_search_focus(true);
+            return;
+        case SidebarHit::TabLocal:
+        case SidebarHit::TabRadio:
+        case SidebarHit::TabYouTube: {
+            const SidebarTab tab = hit.kind == SidebarHit::TabRadio
+                                       ? SidebarTab::Radio
+                                       : (hit.kind == SidebarHit::TabYouTube ? SidebarTab::YouTube
+                                                                             : SidebarTab::Local);
+            sidebar_.set_tab(tab);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        }
+        case SidebarHit::YouTubeHeader:
+            sidebar_.toggle_section(SidebarSection::YouTube);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::YouTubeAdd:
+            prompt_add_youtube_playlist();
+            return;
+        case SidebarHit::YouTubeSearchRow:
+            playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
+            app_->open_youtube_search();
+            set_search_focus(true);
+            return;
+        case SidebarHit::YouTubePlaylist:
+            playlist_active_ = false;
+            if (reveal_in_minimal)
+                minimal_library_view_ = true;
+            app_->open_youtube_playlist(static_cast<int>(hit.youtube));
+            return;
         case SidebarHit::PlaylistsAdd: {
             POINT screen{ hit.rect.left, hit.rect.bottom + s(2) };
             ClientToScreen(hwnd_, &screen);
@@ -2626,7 +3113,7 @@ void MainWindow::on_mouse_down(POINT pt)
     if (point_in(track_list_.bounds(), pt)) {
         set_search_focus(false);
         playlist_active_ = false;
-        const int resize_col = app_->view_mode() == ViewMode::Radio
+        const int resize_col = fixed_columns_view()
                                    ? -1
                                    : track_list_.column_resize_target_at(pt);
         if (resize_col >= 0) {
@@ -3033,8 +3520,15 @@ void MainWindow::on_mouse_up(POINT pt)
         } else if (finished == DRAG_SPLITTER_RIGHT) {
             app_->set_playlist_sidebar_width(playlist_w_logical_);
         } else if (finished == DRAG_LIST_COLUMN) {
-            if (app_->view_mode() != ViewMode::Radio) {
-                if (app_->explorer_mode())
+            if (!fixed_columns_view()) {
+                if (app_->view_mode() == ViewMode::YouTubePlaylist)
+                    app_->set_youtube_column_widths(track_list_.column_widths());
+                else if (app_->view_mode() == ViewMode::YouTubeSearch)
+                    app_->set_youtube_search_column_widths(track_list_.column_widths());
+                else if (app_->view_mode() == ViewMode::Radio ||
+                         app_->view_mode() == ViewMode::RadioSearch)
+                    app_->set_radio_column_widths(track_list_.column_widths());
+                else if (app_->explorer_mode())
                     app_->set_explorer_column_widths(track_list_.column_widths());
                 else
                     app_->set_library_column_widths(track_list_.column_widths());
@@ -3102,6 +3596,7 @@ void MainWindow::select_row(int row, bool ensure_visible)
         track_list_.select_single(row, count, ensure_visible);
     capture_selection_paths();
     invalidate_list();
+    refresh_header_actions();
 }
 
 void MainWindow::move_selection(int delta, bool extend)
@@ -3127,6 +3622,7 @@ void MainWindow::move_selection(int delta, bool extend)
     }
     capture_selection_paths();
     invalidate_list();
+    refresh_header_actions();
 }
 
 void MainWindow::select_to(int row, bool extend)
@@ -3241,12 +3737,12 @@ void MainWindow::on_key_down(WPARAM vk)
             }
             return;
         }
-        if (app_->minimal_mode())
-            return; // library/search shortcuts are inactive in minimal mode
         if (vk == 'F') {
             set_search_focus(true);
             return;
         }
+        if (app_->minimal_mode())
+            return; // library shortcuts are inactive in minimal mode
         if (vk == 'O') {
             app_->add_folder_dialog();
             return;
@@ -3266,36 +3762,61 @@ void MainWindow::on_key_down(WPARAM vk)
         playlist_active_ = true;
 
     if (search_focused_) {
-        if (vk == VK_ESCAPE) {
-            if (!app_->filter_text().empty()) {
-                app_->clear_filter();
+        const bool youtube_search = app_->youtube_view_active();
+        const bool radio_search = app_->radio_view_active();
+        auto set_search_text = [&](const std::wstring& text) {
+            if (youtube_search) {
+                app_->set_youtube_query(text);
                 on_filter_edited();
+            } else if (radio_search) {
+                app_->set_radio_query(text);
+                on_filter_edited();
+            } else {
+                app_->set_filter(text);
+                if (app_->minimal_mode() && !minimal_library_pane() && !text.empty()) {
+                    minimal_folders_ = true;
+                    minimal_library_view_ = true;
+                    refresh_after_minimal_view_switch();
+                }
+                on_filter_edited();
+            }
+        };
+        if (vk == VK_ESCAPE) {
+            if (!search_box_text().empty()) {
+                set_search_text(std::wstring());
             } else {
                 set_search_focus(false);
             }
             return;
         }
         if (vk == VK_BACK) {
-            std::wstring text = app_->filter_text();
+            std::wstring text = search_box_text();
             if (!text.empty()) {
                 text.pop_back();
                 if (!text.empty() && text.back() >= 0xD800 && text.back() <= 0xDBFF)
                     text.pop_back();
-                app_->set_filter(text);
-                on_filter_edited();
+                set_search_text(text);
             }
             return;
         }
         if (vk == VK_DELETE) {
-            if (!app_->filter_text().empty()) {
-                app_->set_filter(L"");
-                on_filter_edited();
-            }
+            if (!search_box_text().empty())
+                set_search_text(std::wstring());
             return;
         }
         if (vk == VK_RETURN) {
-            set_search_focus(false);
-            play_selected();
+            if (youtube_search) {
+                const std::wstring query = app_->youtube_query();
+                set_search_focus(false);
+                app_->start_youtube_search(query);
+            } else if (radio_search) {
+                const std::wstring query = app_->radio_query();
+                set_search_focus(false);
+                app_->start_radio_search(query);
+            } else {
+                set_search_focus(false);
+                play_selected();
+            }
             return;
         }
         if (vk != VK_UP && vk != VK_DOWN && vk != VK_PRIOR && vk != VK_NEXT && vk != VK_HOME &&
@@ -3339,7 +3860,7 @@ void MainWindow::on_key_down(WPARAM vk)
         }
     }
 
-    if (app_->minimal_mode() && !minimal_library_pane()) {
+    if (app_->minimal_mode() && !minimal_library_pane() && !search_focused_) {
         switch (vk) {
         case VK_SPACE:
             app_->toggle_play_pause();
@@ -3407,16 +3928,29 @@ void MainWindow::on_key_down(WPARAM vk)
 
 void MainWindow::on_char(WPARAM ch)
 {
-    if (!app_ || !search_focused_ || app_->minimal_mode())
+    if (!app_ || !search_focused_)
         return;
     const wchar_t c = static_cast<wchar_t>(ch);
     if (c < 32 || c == 127)
         return;
-    std::wstring text = app_->filter_text();
+    const bool youtube_search = app_->youtube_view_active();
+    const bool radio_search = app_->radio_view_active();
+    std::wstring text = search_box_text();
     if (text.size() >= 160)
         return;
     text.push_back(c);
-    app_->set_filter(text);
+    if (youtube_search) {
+        app_->set_youtube_query(text);
+    } else if (radio_search) {
+        app_->set_radio_query(text);
+    } else {
+        app_->set_filter(text);
+        if (app_->minimal_mode() && !minimal_library_pane()) {
+            minimal_folders_ = true;
+            minimal_library_view_ = true;
+            refresh_after_minimal_view_switch();
+        }
+    }
     on_filter_edited();
 }
 
@@ -3493,8 +4027,15 @@ void MainWindow::on_rbutton_up(POINT pt)
         return;
     }
     if (point_in(track_list_.header_rect(), pt)) {
-        if (app_->view_mode() != ViewMode::Radio)
-            show_column_menu(screen);
+        const ViewMode mode = app_->view_mode();
+        if (!fixed_columns_view()) {
+            if (mode == ViewMode::YouTubePlaylist || mode == ViewMode::YouTubeSearch)
+                show_youtube_column_menu(screen);
+            else if (mode == ViewMode::Radio || mode == ViewMode::RadioSearch)
+                show_radio_column_menu(screen);
+            else
+                show_column_menu(screen);
+        }
         return;
     }
     if (point_in(track_list_.bounds(), pt)) {
@@ -3503,7 +4044,8 @@ void MainWindow::on_rbutton_up(POINT pt)
             playlist_active_ = false;
             if (!track_list_.is_selected(hit.row))
                 select_row(hit.row, false);
-            if (app_->view_mode() == ViewMode::Radio) {
+            if (app_->view_mode() == ViewMode::Radio ||
+                app_->view_mode() == ViewMode::RadioSearch) {
                 show_radio_row_menu(screen, hit.row);
             } else if (app_->explorer_mode()) {
                 const ExplorerEntry& entry = app_->explorer_entry(static_cast<size_t>(hit.row));
@@ -3582,12 +4124,17 @@ void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
     if (!track)
         return;
     const Track copy = *track;
-    const bool user_radio = app_->radio_user_view();
-    enum { CMD_PLAY = 1, CMD_COPY_URL, CMD_REMOVE };
+    const bool radio_search = app_->view_mode() == ViewMode::RadioSearch;
+    const bool user_radio = !radio_search && app_->radio_user_view();
+    enum { CMD_PLAY = 1, CMD_COPY_URL, CMD_REMOVE, CMD_ADD_USER };
     std::vector<ThemedMenuSpec> specs = {
         { L"Play", CMD_PLAY },
         { L"Copy Stream URL", CMD_COPY_URL },
     };
+    if (radio_search) {
+        specs.push_back({ L"", 0, true });
+        specs.push_back({ L"Add to My Radios", CMD_ADD_USER });
+    }
     if (user_radio) {
         specs.push_back({ L"", 0, true });
         specs.push_back({ L"Remove Radio", CMD_REMOVE });
@@ -3604,6 +4151,12 @@ void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
         if (user_radio)
             app_->remove_user_radio(copy.path);
         break;
+    case CMD_ADD_USER: {
+        std::wstring error;
+        if (!app_->add_user_radio(copy.title, copy.path, &error) && !error.empty())
+            app_->report_status_error(error);
+        break;
+    }
     default:
         break;
     }
@@ -3617,6 +4170,20 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
     if (!track)
         return;
     const Track copy = *track;
+    if (app_->view_mode() == ViewMode::YouTubeSearch) {
+        enum { CMD_OPEN = 1, CMD_COPY_LINK };
+        const std::vector<ThemedMenuSpec> specs = {
+            { L"Open Playlist", CMD_OPEN },
+            { L"Copy Link", CMD_COPY_LINK },
+        };
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+        if (cmd == CMD_OPEN)
+            app_->play_visible_row(row);
+        else if (cmd == CMD_COPY_LINK)
+            app_->copy_to_clipboard(copy.path);
+        return;
+    }
+    const bool youtube_track = is_youtube_track_path(copy.path);
     const bool in_saved_playlist =
         app_->view_mode() == ViewMode::SavedPlaylist && !app_->explorer_mode();
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
@@ -3644,10 +4211,11 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
     };
     if (in_saved_playlist)
         specs.push_back({ L"Remove from Playlist", CMD_REMOVE_FROM_PLAYLIST });
-    specs.push_back(make_add_to_playlist_spec(playlists));
+    if (!youtube_track)
+        specs.push_back(make_add_to_playlist_spec(playlists));
     specs.push_back({ L"", 0, true });
     specs.push_back({ L"Copy Path", CMD_COPY_PATH });
-    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL });
+    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL, false, false, !youtube_track });
 
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
@@ -3717,12 +4285,14 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
         return;
     const Track copy = *track;
     const std::wstring path = copy.path;
+    const bool youtube_track = is_youtube_track_path(path);
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
 
     enum { CMD_PLAY = 1, CMD_REMOVE, CMD_COPY_PATH, CMD_REVEAL, CMD_OPEN_FOLDER, CMD_OPEN_ALBUM };
     const std::wstring lower_path = to_lower_ascii(path);
     const bool local_track =
-        lower_path.rfind(L"http://", 0) != 0 && lower_path.rfind(L"https://", 0) != 0;
+        !youtube_track && lower_path.rfind(L"http://", 0) != 0 &&
+        lower_path.rfind(L"https://", 0) != 0;
     const bool can_open_folder = app_->can_open_track_folder(path);
     std::vector<ThemedMenuSpec> specs = {
         { L"Play", CMD_PLAY },
@@ -3730,11 +4300,13 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
         { L"Open Album", CMD_OPEN_ALBUM, false, false, local_track },
         { L"Remove from Playlist", CMD_REMOVE },
         { L"", 0, true },
-        make_add_to_playlist_spec(playlists),
-        { L"", 0, true },
-        { L"Copy Path", CMD_COPY_PATH },
-        { L"Reveal in Explorer", CMD_REVEAL },
     };
+    if (!youtube_track) {
+        specs.push_back(make_add_to_playlist_spec(playlists));
+        specs.push_back({ L"", 0, true });
+    }
+    specs.push_back({ L"Copy Path", CMD_COPY_PATH });
+    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL, false, false, !youtube_track });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
     switch (cmd) {
@@ -3880,6 +4452,121 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
     }
 }
 
+void MainWindow::show_youtube_column_menu(POINT screen_pt)
+{
+    if (!app_)
+        return;
+    const bool search = app_->view_mode() == ViewMode::YouTubeSearch;
+    enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001 };
+    struct ColumnSpec {
+        int column;
+        const wchar_t* label;
+    };
+    static const ColumnSpec kPlaylistColumns[] = {
+        { COL_NUMBER, L"#" },       { COL_TITLE, L"Title" }, { COL_ARTIST, L"Channel" },
+        { COL_ALBUM, L"Playlist" }, { COL_DURATION, L"Duration" },
+    };
+    static const ColumnSpec kSearchColumns[] = {
+        { COL_NUMBER, L"#" },     { COL_TITLE, L"Playlist" },
+        { COL_ARTIST, L"Channel" }, { COL_PATH, L"Link" },
+    };
+    const uint32_t mask = search ? app_->settings().youtube_search_visible_columns
+                                 : app_->settings().youtube_visible_columns;
+    const uint32_t allowed = search ? kYouTubeSearchColumnsDefault : kYouTubeColumnsDefault;
+    std::vector<ThemedMenuSpec> specs;
+    if (search) {
+        for (const ColumnSpec& col : kSearchColumns) {
+            ThemedMenuSpec spec;
+            spec.text = col.label;
+            spec.id = col.column + 1;
+            spec.checked = (mask & track_list_column_bit(col.column)) != 0;
+            specs.push_back(std::move(spec));
+        }
+    } else {
+        for (const ColumnSpec& col : kPlaylistColumns) {
+            ThemedMenuSpec spec;
+            spec.text = col.label;
+            spec.id = col.column + 1;
+            spec.checked = (mask & track_list_column_bit(col.column)) != 0;
+            specs.push_back(std::move(spec));
+        }
+    }
+    specs.push_back({ L"", 0, true });
+    specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
+    specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    if (cmd == CMD_AUTOFIT) {
+        const std::vector<int> widths = track_list_.auto_fit_widths(*app_, nullptr);
+        if (search)
+            app_->set_youtube_search_column_widths(widths);
+        else
+            app_->set_youtube_column_widths(widths);
+    } else if (cmd == CMD_DEFAULT_WIDTHS) {
+        if (search)
+            app_->set_youtube_search_column_widths({});
+        else
+            app_->set_youtube_column_widths({});
+    } else if (cmd >= 1) {
+        const int column = cmd - 1;
+        if (column < 0 || column >= COL_COUNT)
+            return;
+        const uint32_t bit = track_list_column_bit(column);
+        if ((bit & allowed) == 0)
+            return;
+        const uint32_t next = mask ^ bit;
+        if ((next & allowed) == 0)
+            return; // keep at least one column visible
+        if (search)
+            app_->set_youtube_search_visible_columns(next);
+        else
+            app_->set_youtube_visible_columns(next);
+    }
+}
+
+void MainWindow::show_radio_column_menu(POINT screen_pt)
+{
+    if (!app_)
+        return;
+    struct RadioColumnSpec {
+        int column;
+        const wchar_t* label;
+    };
+    static const RadioColumnSpec kColumns[] = {
+        { COL_NUMBER, L"#" },       { COL_TITLE, L"Station" }, { COL_ARTIST, L"Tags" },
+        { COL_ALBUM, L"Country" },  { COL_FORMAT, L"Format" },
+    };
+    const uint32_t mask = app_->settings().radio_visible_columns;
+    enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001 };
+    std::vector<ThemedMenuSpec> specs;
+    for (const RadioColumnSpec& col : kColumns) {
+        ThemedMenuSpec spec;
+        spec.text = col.label;
+        spec.id = col.column + 1;
+        spec.checked = (mask & track_list_column_bit(col.column)) != 0;
+        specs.push_back(std::move(spec));
+    }
+    specs.push_back({ L"", 0, true });
+    specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
+    specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    if (cmd == CMD_AUTOFIT) {
+        app_->set_radio_column_widths(track_list_.auto_fit_widths(*app_, nullptr));
+    } else if (cmd == CMD_DEFAULT_WIDTHS) {
+        app_->set_radio_column_widths({});
+    } else if (cmd >= 1) {
+        const int column = cmd - 1;
+        if (column < 0 || column >= COL_COUNT)
+            return;
+        const uint32_t bit = track_list_column_bit(column);
+        if ((bit & kRadioColumnsAllowed) == 0)
+            return;
+        const uint32_t next = mask ^ bit;
+        if ((next & kRadioColumnsAllowed) == 0)
+            return;
+        app_->set_radio_visible_columns(next);
+    }
+}
+
 void MainWindow::show_playlists_header_menu(POINT screen_pt)
 {
     if (!app_)
@@ -3935,6 +4622,52 @@ void MainWindow::prompt_add_user_radio()
         if (app_->add_user_radio(name, url, &error))
             return;
         label = error.empty() ? L"Stream URL (http:// or https://)" : error;
+    }
+}
+
+void MainWindow::prompt_add_youtube_playlist()
+{
+    if (!app_)
+        return;
+    std::wstring label = L"Playlist link (YouTube or YouTube Music)";
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        std::wstring url;
+        if (!prompt_text(hwnd_, app_->theme(), L"Add YouTube Playlist", label, std::wstring(),
+                         L"Add", url, 512))
+            return;
+        std::wstring error;
+        if (app_->add_youtube_playlist(url, &error))
+            return;
+        label = error.empty() ? L"Playlist link (YouTube or YouTube Music)" : error;
+    }
+}
+
+void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
+{
+    if (!app_)
+        return;
+    if (index < 0 || index >= static_cast<int>(app_->youtube_playlists().size()))
+        return;
+    enum { CMD_PLAY = 1, CMD_REFRESH, CMD_REMOVE };
+    const std::vector<ThemedMenuSpec> specs = {
+        { L"Play", CMD_PLAY },
+        { L"Refresh", CMD_REFRESH },
+        { L"", 0, true },
+        { L"Remove", CMD_REMOVE },
+    };
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    switch (cmd) {
+    case CMD_PLAY:
+        app_->open_youtube_playlist(index);
+        break;
+    case CMD_REFRESH:
+        app_->refresh_youtube_playlist(index);
+        break;
+    case CMD_REMOVE:
+        app_->remove_youtube_playlist(index);
+        break;
+    default:
+        break;
     }
 }
 
@@ -4013,7 +4746,18 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         return;
     }
     if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
-        hit.kind == SidebarHit::RadioDefault || hit.kind == SidebarHit::RadioUser) {
+        hit.kind == SidebarHit::RadioDefault || hit.kind == SidebarHit::RadioUser ||
+        hit.kind == SidebarHit::YouTubeHeader || hit.kind == SidebarHit::YouTubeSearchRow ||
+        hit.kind == SidebarHit::RadioSearchRow || hit.kind == SidebarHit::TabLocal ||
+        hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube) {
+        return;
+    }
+    if (hit.kind == SidebarHit::YouTubePlaylist) {
+        show_youtube_playlist_menu(screen_pt, static_cast<int>(hit.youtube));
+        return;
+    }
+    if (hit.kind == SidebarHit::YouTubeAdd) {
+        prompt_add_youtube_playlist();
         return;
     }
     if (hit.kind == SidebarHit::Playlist) {
@@ -4252,8 +4996,7 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
                    : IDC_ARROW;
     }
     if (point_in(track_list_.bounds(), pt)) {
-        if (app_->view_mode() != ViewMode::Radio &&
-            track_list_.column_resize_target_at(pt) >= 0)
+        if (!fixed_columns_view() && track_list_.column_resize_target_at(pt) >= 0)
             return IDC_SIZEWE;
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
         if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar ||
@@ -4479,6 +5222,22 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             if (app_->scanning() && is_foreground_active()) {
                 ++scan_tick_;
                 invalidate_toolbar(false);
+            }
+            if (app_->player_state() == PlayerState::Playing && is_foreground_active()) {
+                ++playing_phase_;
+                if (!app_->minimal_mode() || minimal_library_pane()) {
+                    const int cur = app_->current_row();
+                    if (cur >= 0) {
+                        const RECT rr = track_list_.row_rect(cur);
+                        if (rr.bottom > rr.top)
+                            InvalidateRect(hwnd_, &rr, FALSE);
+                    }
+                }
+                if (playlist_visible()) {
+                    const RECT pr = playlist_.queue_row_rect(app_->queue_current_index());
+                    if (pr.bottom > pr.top)
+                        InvalidateRect(hwnd_, &pr, FALSE);
+                }
             }
             if (volume_indicator_until_ms_ != 0 && drag_ != DRAG_VOLUME &&
                 GetTickCount64() >= volume_indicator_until_ms_) {

@@ -31,6 +31,8 @@
 #include "track_list.h"
 #include "tray.h"
 #include "transport.h"
+#include "youtube.h"
+#include "youtube_store.h"
 
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
 constexpr UINT WM_APP_ARTWORK_READY = WM_APP + 3;
@@ -48,12 +50,19 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
-enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, Radio };
+enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
 
 inline bool view_mode_is_smart(ViewMode mode)
 {
     return mode == ViewMode::SmartArtist || mode == ViewMode::SmartAlbum ||
            mode == ViewMode::SmartGenre;
+}
+
+// Views whose main pane is the Explorer folder browser when Explorer mode is on.
+inline bool view_mode_allows_explorer(ViewMode mode)
+{
+    return mode != ViewMode::Radio && mode != ViewMode::RadioSearch &&
+           mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch;
 }
 
 enum class DropTargetKind { Queue, Library, SavedPlaylist };
@@ -121,6 +130,8 @@ public:
     bool explorer_sort_desc() const { return explorer_sort_desc_; }
     int radio_sort_column() const { return radio_sort_column_; }
     bool radio_sort_desc() const { return radio_sort_desc_; }
+    int youtube_sort_column() const { return youtube_sort_column_; }
+    bool youtube_sort_desc() const { return youtube_sort_desc_; }
     const std::vector<ExplorerEntry>& explorer_entries() const { return explorer_entries_; }
     size_t explorer_folder_count() const;
     size_t explorer_file_count() const;
@@ -166,18 +177,72 @@ public:
     void open_radio_all();
     void open_user_radios();
     bool add_user_radio(const std::wstring& name, const std::wstring& url,
-                        std::wstring* error_out = nullptr);
+                        std::wstring* error_out = nullptr,
+                        const std::wstring& format_hint = std::wstring(),
+                        bool open_view = true);
+    bool rename_user_radio(const std::wstring& url, const std::wstring& new_name);
     void remove_user_radio(const std::wstring& url);
     void play_radio_station(const Track& station);
     bool radio_active() const { return radio_active_; }
+    const Track* current_radio_track() const { return radio_active_ ? &radio_track_ : nullptr; }
+    // Radio directory search (Radio Browser): the search box becomes a station
+    // search while a radio view is active.
+    bool radio_view_active() const
+    {
+        return view_mode_ == ViewMode::Radio || view_mode_ == ViewMode::RadioSearch;
+    }
+    const std::wstring& radio_query() const { return radio_query_; }
+    void set_radio_query(std::wstring text) { radio_query_ = std::move(text); }
+    bool start_radio_search(const std::wstring& query);
+    void open_radio_search();
+    bool radio_search_has_query() const { return !radio_search_title_.empty(); }
+    bool radio_search_running() const { return static_cast<bool>(radio_search_state_); }
+    const std::vector<Track>& radio_search_tracks() const { return radio_search_tracks_; }
+    bool is_default_radio_url(const std::wstring& url) const;
+    void report_status_error(const std::wstring& message);
     bool radio_failed(const std::wstring& url) const;
     bool radio_user_view() const { return radio_view_user_; }
     size_t radio_default_count() const { return radio_default_tracks_.size(); }
     size_t radio_user_count() const { return radio_user_tracks_.size(); }
+
+    // YouTube playlists (imported via yt-dlp, played from the local cache).
+    const std::vector<YouTubePlaylist>& youtube_playlists() const { return youtube_playlists_; }
+    int active_youtube_playlist() const
+    {
+        return view_mode_ == ViewMode::YouTubePlaylist ? youtube_playlist_index_ : -1;
+    }
+    bool add_youtube_playlist(const std::wstring& url, std::wstring* error_out = nullptr);
+    bool launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
+                               int replace_index, bool save = true);
+    void refresh_youtube_playlist(int index);
+    void open_youtube_playlist(int index);
+    void open_youtube_preview_view();
+    void remove_youtube_playlist(int index);
+    bool youtube_preview_active() const { return youtube_preview_; }
+    const YouTubePlaylist& youtube_preview_playlist() const { return youtube_preview_playlist_; }
+    bool save_youtube_preview();
+    bool rename_youtube_playlist(int index, const std::wstring& name);
+    // Search box state: in YouTube views it is a YouTube playlist search box.
+    bool youtube_view_active() const
+    {
+        return view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch;
+    }
+    const std::wstring& youtube_query() const { return youtube_query_; }
+    void set_youtube_query(std::wstring text) { youtube_query_ = std::move(text); }
+    bool start_youtube_search(const std::wstring& query);
+    void open_youtube_search();
+    bool youtube_search_has_query() const { return !youtube_search_title_.empty(); }
+    bool youtube_search_running() const { return static_cast<bool>(youtube_search_state_); }
     void set_visible_columns(uint32_t mask);
+    void set_youtube_visible_columns(uint32_t mask);
+    void set_youtube_search_visible_columns(uint32_t mask);
     void set_library_column_widths(std::vector<int> widths);
     void set_explorer_column_widths(std::vector<int> widths);
     void set_playlist_column_widths(std::vector<int> widths);
+    void set_youtube_column_widths(std::vector<int> widths);
+    void set_youtube_search_column_widths(std::vector<int> widths);
+    void set_radio_visible_columns(uint32_t mask);
+    void set_radio_column_widths(std::vector<int> widths);
     void set_sidebar_width(int width);
     void set_playlist_sidebar_width(int width);
     void toggle_playlist_sidebar();
@@ -337,9 +402,17 @@ private:
     std::wstring smart_view_title() const;
     void update_current_row();
     void after_queue_changed();
-    bool play_current();
+    bool play_current(bool from_error_skip = false);
+    void skip_after_error(const std::wstring& error);
+    std::wstring resolved_play_path(const Track& track) const;
     void cancel_pending_playback();
     void save_session_now();
+    void ensure_youtube_library(int index);
+    void start_youtube_download(const std::wstring& video_id);
+    void drain_youtube_downloads();
+    void drain_youtube_imports();
+    void drain_youtube_search();
+    void drain_radio_search();
     void preload_next();
     const Track* next_queue_track() const;
     void advance_and_play(bool natural_end);
@@ -386,6 +459,57 @@ private:
     bool radio_active_ = false;
     Track radio_track_;
     std::unordered_set<std::wstring> radio_failed_urls_;
+    std::vector<YouTubePlaylist> youtube_playlists_;
+    int youtube_playlist_index_ = -1;
+    bool youtube_preview_ = false;
+    YouTubePlaylist youtube_preview_playlist_;
+    Library youtube_library_;
+    struct YouTubePendingImport {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        bool save = true;
+        int replace_index = -1;
+        std::wstring id;
+        YouTubePlaylist playlist;
+        std::wstring error;
+    };
+    std::vector<std::shared_ptr<YouTubePendingImport>> youtube_imports_;
+    struct YouTubeDownloadState {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        bool has_gain = false;
+        double gain_db = 0.0;
+        std::wstring id;
+        std::wstring file_path;
+        std::wstring error;
+    };
+    std::unordered_map<std::wstring, std::shared_ptr<YouTubeDownloadState>> youtube_downloads_;
+    std::wstring youtube_query_;
+    std::wstring youtube_search_title_;
+    std::vector<Track> youtube_search_tracks_;
+    struct YouTubePendingSearch {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        std::wstring query;
+        std::vector<Track> results;
+        std::wstring error;
+    };
+    std::shared_ptr<YouTubePendingSearch> youtube_search_state_;
+    std::wstring radio_query_;
+    std::wstring radio_search_title_;
+    std::vector<Track> radio_search_tracks_;
+    struct RadioPendingSearch {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        std::wstring query;
+        std::vector<Track> results;
+        std::wstring error;
+    };
+    std::shared_ptr<RadioPendingSearch> radio_search_state_;
     int64_t source_root_id_ = -1;
     std::wstring source_folder_prefix_;
     std::wstring view_title_ = L"All Tracks";
@@ -413,6 +537,8 @@ private:
     bool explorer_sort_desc_ = false;
     int radio_sort_column_ = 0; // 0 Station, 4 Format
     bool radio_sort_desc_ = false;
+    int youtube_sort_column_ = -1; // -1 = playlist order
+    bool youtube_sort_desc_ = false;
     std::vector<ExplorerEntry> explorer_entries_;
 
     std::thread scan_thread_;
@@ -466,11 +592,15 @@ private:
     double restore_position_sec_ = 0.0;
     bool pending_play_ = false;
     bool pending_play_radio_ = false;
+    bool pending_play_youtube_ = false;
+    size_t error_skip_streak_ = 0;
+    std::wstring pending_youtube_id_;
     std::wstring pending_play_path_;
     std::wstring pending_restore_path_;
     double pending_restore_sec_ = 0.0;
     int volume_before_mute_ = kVolumeDefault;
     std::wstring status_error_;
+    std::wstring status_note_;
     std::wstring last_player_error_;
     uint64_t last_player_error_seq_ = 0;
 

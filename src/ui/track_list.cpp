@@ -22,12 +22,31 @@ const std::wstring kExplorerLabels[kExplorerColumnCount] = {
 };
 
 const std::wstring kRadioLabels[COL_COUNT] = {
-    L"#", L"Station", L"", L"", L"", L"Format", L"", L"", L""
+    L"#", L"Station", L"Tags", L"Country", L"", L"Format", L"", L"", L""
 };
 
-static const std::wstring& track_list_column_label_w(int column, bool explorer, bool radio)
+const std::wstring kYouTubePlaylistLabels[COL_COUNT] = {
+    L"#", L"Title", L"Channel", L"Playlist", L"Duration", L"", L"", L"", L""
+};
+
+const std::wstring kYouTubeSearchLabels[COL_COUNT] = {
+    L"#", L"Playlist", L"Channel", L"", L"", L"", L"", L"", L"Link"
+};
+
+static const std::wstring& track_list_column_label_w(int column, bool explorer, bool radio,
+                                                     int youtube_mode)
 {
     static const std::wstring empty;
+    if (youtube_mode == 1) {
+        if (column < 0 || column >= COL_COUNT)
+            return empty;
+        return kYouTubePlaylistLabels[column];
+    }
+    if (youtube_mode == 2) {
+        if (column < 0 || column >= COL_COUNT)
+            return empty;
+        return kYouTubeSearchLabels[column];
+    }
     if (explorer) {
         if (column < 0 || column >= kExplorerColumnCount)
             return empty;
@@ -264,7 +283,8 @@ std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
     };
 
     for (int c = 0; c < ncols; ++c) {
-        const wchar_t* label = track_list_column_label_w(c, exp, radio_mode_).c_str();
+        const wchar_t* label =
+            track_list_column_label_w(c, exp, radio_mode_, youtube_mode_).c_str();
         const bool sortable = exp || track_sort_column_for_ui(c) >= 0;
         grow_text(c, fonts_.column, label, header_extra + (sortable ? MulDiv(12, dpi_, 96) : 0));
     }
@@ -417,10 +437,35 @@ void TrackList::set_radio_mode(bool on)
     relayout();
 }
 
+void TrackList::set_youtube_mode(int mode)
+{
+    if (youtube_mode_ == mode)
+        return;
+    youtube_mode_ = mode;
+    relayout();
+}
+
 bool TrackList::column_visible(int column) const
 {
+    if (youtube_mode_ == 1) {
+        if (column < 0 || column > COL_DURATION)
+            return false;
+        const uint32_t mask = visible_mask_ & 0x1Fu;
+        return ((mask != 0 ? mask : 0x1Fu) & (1u << static_cast<unsigned>(column))) != 0;
+    }
+    if (youtube_mode_ == 2) {
+        if (column != COL_NUMBER && column != COL_TITLE && column != COL_ARTIST &&
+            column != COL_PATH)
+            return false;
+        const uint32_t mask = visible_mask_ & 0x107u;
+        return ((mask != 0 ? mask : 0x107u) & (1u << static_cast<unsigned>(column))) != 0;
+    }
     if (radio_mode_) {
-        return column == COL_NUMBER || column == COL_TITLE || column == COL_FORMAT;
+        if (column < 0 || column >= COL_COUNT)
+            return false;
+        const uint32_t allowed = 0x2Fu; // # Station Tags Country Format
+        const uint32_t mask = visible_mask_ & allowed;
+        return ((mask != 0 ? mask : 0x23u) & (1u << static_cast<unsigned>(column))) != 0;
     }
     if (explorer_mode_) {
         if (column < 0 || column >= kExplorerColumnCount)
@@ -524,7 +569,8 @@ void TrackList::relayout()
         if (!have_fonts)
             return scaled;
         int need = 0;
-        const wchar_t* label = track_list_column_label_w(i, exp, radio_mode_).c_str();
+        const wchar_t* label =
+            track_list_column_label_w(i, exp, radio_mode_, youtube_mode_).c_str();
         need = static_cast<int>(text_measure(fonts_.column, label).cx);
         if (const wchar_t* sample = sample_for(i)) {
             need = std::max(need, static_cast<int>(text_measure(fonts_.body, sample).cx));
@@ -982,7 +1028,7 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const bool sorted = (c == sorted_ui);
         const COLORREF color = sorted ? theme.text : theme.text2;
         const std::wstring& label =
-            track_list_column_label_w(c, exp, radio_mode_);
+            track_list_column_label_w(c, exp, radio_mode_, youtube_mode_);
         const bool right_aligned = exp ? kExplorerRight[c] : kColumnRight[c];
         const SIZE label_size = canvas.text_size(fonts.column, label);
         const int chev_w = canvas.s(12);
@@ -1209,15 +1255,17 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                         const int total = bar * 3 + gap * 2;
                         const int x0 = cx - total / 2;
                         const int bottom = cy + canvas.s(6);
-                        const int h[3] = { canvas.s(7), canvas.s(12), canvas.s(5) };
+                        static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
                         for (int i = 0; i < 3; ++i) {
-                            canvas.round_fill(x0 + i * (bar + gap), bottom - h[i],
+                            const int h =
+                                canvas.s(kBarHeights[(playing_phase_ + i * 3) % 8]);
+                            canvas.round_fill(x0 + i * (bar + gap), bottom - h,
                                               x0 + i * (bar + gap) + bar, bottom, canvas.s(1),
                                               row_color(theme.accent));
                         }
                     } else {
                         RECT gr{ col.left, y0, col.right, y1 };
-                        canvas.text(fonts.icons, glyph::kPlay, gr, DT_CENTER,
+                        canvas.text(fonts.icons, glyph::kPlaySolid, gr, DT_CENTER,
                                     row_color(theme.accent));
                     }
                 } else {

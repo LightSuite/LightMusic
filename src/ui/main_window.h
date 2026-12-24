@@ -35,7 +35,7 @@ public:
     static constexpr int kLogicalMinWidth = 960;
     static constexpr int kLogicalMinHeight = 520;
     // Minimal ("Playlist only") mode window minimum.
-    static constexpr int kLogicalMinimalMinWidth = 440;
+    static constexpr int kLogicalMinimalMinWidth = 600;
     static constexpr int kLogicalMinimalMinHeight = 340;
 
     static constexpr int kSidebarDefaultLogical = kSidebarWidthDefault;
@@ -107,6 +107,9 @@ private:
         ID_TOGGLE_MINIMAL,
         ID_MINIMAL_FOLDERS,
         ID_OPTIONS,
+        ID_COLUMNS,
+        ID_HEADER_ACTION1,
+        ID_HEADER_ACTION2,
         ID_UP
     };
 
@@ -148,6 +151,9 @@ private:
     void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
     void ensure_mode_min_size();
     void layout_pane_header();
+    void layout_header_actions();
+    void paint_header_actions(Canvas& canvas, const Theme& theme) const;
+    void refresh_header_actions();
     std::vector<TrackListSection> current_track_sections() const;
     void paint_empty_action(Canvas& canvas, const Theme& theme) const;
     TrackListEmptyState compute_empty_state() const;
@@ -158,6 +164,9 @@ private:
     void refresh_after_minimal_view_switch();
     void sync_sidebar();
     SidebarSelection current_sidebar_selection() const;
+    SidebarSelection current_playing_source() const;
+    const std::wstring& search_box_text() const;
+    bool fixed_columns_view() const;
     int crumb_at_point(POINT pt) const;
 
     int control_at(POINT pt) const;
@@ -212,9 +221,13 @@ private:
     void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
     void show_smart_group_menu(POINT screen_pt, const SidebarHit& hit);
     void show_playlists_header_menu(POINT screen_pt);
+    void show_youtube_column_menu(POINT screen_pt);
+    void show_radio_column_menu(POINT screen_pt);
     void show_saved_playlist_row_menu(POINT screen_pt, int index);
+    void show_youtube_playlist_menu(POINT screen_pt, int index);
     void prompt_new_saved_playlist();
     void prompt_add_user_radio();
+    void prompt_add_youtube_playlist();
     int prompt_create_saved_playlist();
 
     App* app_ = nullptr;
@@ -251,6 +264,7 @@ private:
     RECT rc_btn_add_{};
     RECT rc_btn_rescan_{};
     RECT rc_btn_minimal_folders_{};
+    RECT rc_columns_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
     RECT rc_chip_{};
@@ -271,6 +285,10 @@ private:
     RECT rc_toggle_minimal_{};
     RECT rc_up_{};
     RECT rc_header_crumbs_{};
+    RECT rc_header_action1_{};
+    RECT rc_header_action2_{};
+    std::wstring header_action1_label_;
+    std::wstring header_action2_label_;
     RECT rc_header_count_{};
     RECT rc_header_scan_{};
     RECT rc_crumb_ellipsis_{};
@@ -292,6 +310,9 @@ private:
     bool sidebar_scrollbar_hot_ = false;
     int painted_current_row_ = -1;
     bool painted_playing_ = false;
+    int last_sidebar_view_mode_ = -1;
+    bool has_last_sidebar_view_mode_ = false;
+    int playing_phase_ = 0;
     bool search_focused_ = false;
     bool playlist_active_ = false;
     bool minimal_folders_ = true; // Music Folders sidebar open in Minimal mode (default on)

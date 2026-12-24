@@ -16,6 +16,10 @@ inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;
 inline constexpr int kSortColumnMax = 5;
 inline constexpr uint32_t kVisibleColumnsDefault = 0x1FFu;
+inline constexpr uint32_t kYouTubeColumnsDefault = 0x1Fu;        // # Title Channel Playlist Duration
+inline constexpr uint32_t kYouTubeSearchColumnsDefault = 0x107u; // # Playlist Channel Link
+inline constexpr uint32_t kRadioColumnsDefault = 0x23u;          // # Station Format
+inline constexpr uint32_t kRadioColumnsAllowed = 0x2Fu;          // # Station Tags Country Format
 inline constexpr int kSidebarWidthDefault = 230;
 inline constexpr int kSidebarWidthMin = 160;
 inline constexpr int kSidebarWidthMax = 420;
@@ -48,6 +52,9 @@ struct AppSettings {
     bool explorer_view = false; // optional Explorer (folder) view; default standard library
     bool minimal_mode = false; // playlist-only window (no library)
     uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all
+    uint32_t youtube_visible_columns = kYouTubeColumnsDefault;
+    uint32_t youtube_search_visible_columns = kYouTubeSearchColumnsDefault;
+    uint32_t radio_visible_columns = kRadioColumnsDefault;
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool tray_enabled = true; // systray icon shown
     bool shortcut_start_menu = true; // Start Menu shortcut created
@@ -69,6 +76,9 @@ struct AppSettings {
     std::vector<int> library_column_widths;  // TrackListColumn order
     std::vector<int> explorer_column_widths; // Explorer column order
     std::vector<int> playlist_column_widths; // PlaylistSidebar::FullColumn order
+    std::vector<int> youtube_column_widths;        // YouTube playlist TrackListColumn order
+    std::vector<int> youtube_search_column_widths; // YouTube search TrackListColumn order
+    std::vector<int> radio_column_widths;          // Radio / RadioSearch TrackListColumn order
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
     std::vector<UserRadio> user_radios;       // stations added from the Radio section

@@ -11,17 +11,19 @@
 #include "ui_style.h"
 
 struct SidebarSelection {
-    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser };
+    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch };
     Kind kind = AllTracks;
     size_t root = 0;
     size_t child = 0;
     size_t playlist = 0;
+    size_t youtube = 0;
     SmartGroupKind smart_kind = SmartGroupKind::Artist;
     std::wstring smart_name;
     std::wstring smart_artist;
 };
 
-enum class SidebarSection { Library, Radio, Artists, Albums, Genres, Playlists, Folders };
+enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders };
+enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
     enum Kind {
@@ -40,12 +42,21 @@ struct SidebarHit {
         SmartGroup,
         RadioDefault,
         RadioUser,
-        RadioAdd
+        RadioAdd,
+        RadioSearchRow,
+        YouTubeHeader,
+        YouTubeAdd,
+        YouTubeSearchRow,
+        YouTubePlaylist,
+        TabLocal,
+        TabRadio,
+        TabYouTube
     };
     Kind kind = None;
     size_t root = 0;
     size_t child = 0;
     size_t playlist = 0;
+    size_t youtube = 0;
     SmartGroupKind smart_kind = SmartGroupKind::Artist;
     size_t smart_index = 0;
     bool chevron = false;
@@ -70,8 +81,17 @@ public:
                           const std::vector<SmartGroup>& albums,
                           const std::vector<SmartGroup>& genres);
     void set_radio_counts(size_t default_count, size_t user_count);
+    void set_youtube_playlists(const std::vector<std::wstring>& names,
+                               const std::vector<size_t>& counts);
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
+    // Top Local | Radio | YouTube switch; only the active source's sections
+    // are shown below it.
+    void set_tab(SidebarTab tab);
+    SidebarTab tab() const { return tab_; }
+    // Marks the sidebar row that owns the current playback source; returns
+    // true when the marker changed (caller repaints the sidebar).
+    bool set_playing_source(const SidebarSelection& playing);
 
     size_t root_count() const { return roots_.size(); }
     const std::wstring& root_path(size_t root) const { return roots_[root].path; }
@@ -88,6 +108,11 @@ public:
     size_t playlist_count() const { return playlists_.size(); }
     size_t radio_default_count() const { return radio_default_count_; }
     size_t radio_user_count() const { return radio_user_count_; }
+    size_t youtube_count() const { return youtube_playlists_.size(); }
+    const std::wstring& youtube_name(size_t index) const
+    {
+        return youtube_playlists_[index].name;
+    }
 
     bool is_section_expanded(SidebarSection section) const;
     void toggle_section(SidebarSection section);
@@ -148,8 +173,12 @@ private:
             SectionLibrary,
             AllTracks,
             SectionRadio,
+            RadioSearchRow,
             RadioDefault,
             RadioUser,
+            SectionYouTube,
+            YouTubeSearchRow,
+            YouTubePlaylistRow,
             SectionSmart,
             SmartEmpty,
             SmartGroupRow,
@@ -164,6 +193,7 @@ private:
         size_t root = 0;
         size_t child = 0;
         size_t playlist = 0;
+        size_t youtube = 0;
         SmartGroupKind smart_kind = SmartGroupKind::Artist;
         size_t smart_index = 0;
         RECT rect{};
@@ -181,6 +211,7 @@ private:
         size_t root = 0;
         size_t child = 0;
         size_t playlist = 0;
+        size_t youtube = 0;
         int smart_kind = 0;
         size_t smart_index = 0;
     };
@@ -198,15 +229,22 @@ private:
     std::vector<PlaylistItem> playlists_;
     size_t radio_default_count_ = 0;
     size_t radio_user_count_ = 0;
+    std::vector<PlaylistItem> youtube_playlists_;
     std::vector<SmartItem> smart_items_[3];
     bool library_expanded_ = true;
     bool radio_expanded_ = true;
+    bool youtube_expanded_ = true;
     bool playlists_expanded_ = true;
     bool folders_expanded_ = true;
     bool smart_expanded_[3] = { false, false, false };
     std::vector<Row> rows_;
     std::vector<Row> visible_rows_;
+    int tabs_total_height() const;
     SidebarSelection selection_;
+    SidebarSelection playing_source_;
+    SidebarTab tab_ = SidebarTab::Local;
+    RECT rc_tabs_outer_{};
+    RECT rc_tabs_[3]{};
     size_t all_count_ = 0;
     int first_row_ = 0;
     int max_first_row_ = 0;

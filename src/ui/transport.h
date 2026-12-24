@@ -28,6 +28,7 @@ struct TransportState {
     std::wstring now_path;
     std::wstring info_line;
     std::wstring error;
+    std::wstring status; // transient activity note (e.g. loading YouTube audio)
 };
 
 enum class TransportControl {

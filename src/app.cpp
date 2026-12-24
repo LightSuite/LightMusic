@@ -20,11 +20,13 @@
 #include "decoder.h"
 #include "format.h"
 #include "options_dialog.h"
+#include "radio_browser.h"
 #include "shell_integration.h"
 #include "scan.h"
 #include "storage.h"
 #include "tags.h"
 #include "text_fold.h"
+#include "youtube_ytdlp.h"
 
 namespace {
 
@@ -213,7 +215,7 @@ App::~App()
 
 size_t App::row_count() const
 {
-    if (settings_.explorer_view && view_mode_ != ViewMode::Radio)
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_))
         return explorer_entries_.size();
     return visible_.size();
 }
@@ -221,7 +223,7 @@ size_t App::row_count() const
 const Track& App::row_track(size_t row) const
 {
     static const Track empty;
-    if (settings_.explorer_view && view_mode_ != ViewMode::Radio) {
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
         const Track* track = explorer_track_at(row);
         return track ? *track : empty;
     }
@@ -242,6 +244,12 @@ const std::vector<Track>& App::active_tracks() const
         return smart_library_.tracks();
     if (view_mode_ == ViewMode::Radio)
         return radio_view_user_ ? radio_user_tracks_ : radio_default_tracks_;
+    if (view_mode_ == ViewMode::RadioSearch)
+        return radio_search_tracks_;
+    if (view_mode_ == ViewMode::YouTubePlaylist)
+        return youtube_library_.tracks();
+    if (view_mode_ == ViewMode::YouTubeSearch)
+        return youtube_search_tracks_;
     return library_.tracks();
 }
 
@@ -251,12 +259,16 @@ std::shared_ptr<const std::vector<Track>> App::active_snapshot() const
         return playlist_library_.snapshot();
     if (view_mode_is_smart(view_mode_))
         return smart_library_.snapshot();
+    if (view_mode_ == ViewMode::YouTubePlaylist)
+        return youtube_library_.snapshot();
+    if (view_mode_ == ViewMode::YouTubeSearch || view_mode_ == ViewMode::RadioSearch)
+        return nullptr;
     return library_.snapshot();
 }
 
 bool App::row_is_current(size_t row) const
 {
-    if (settings_.explorer_view && view_mode_ != ViewMode::Radio)
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_))
         return explorer_row_is_current(row);
     return static_cast<int>(row) == current_row_;
 }
@@ -305,7 +317,8 @@ bool App::row_is_queue() const
 
 bool App::row_is_dimmed(size_t row) const
 {
-    if (view_mode_ != ViewMode::Radio || row >= visible_.size())
+    if ((view_mode_ != ViewMode::Radio && view_mode_ != ViewMode::RadioSearch) ||
+        row >= visible_.size())
         return false;
     const uint32_t index = visible_[row];
     const std::vector<Track>& tracks = active_tracks();
@@ -365,7 +378,7 @@ void App::clear_radio_failed(const std::wstring& url)
 int App::row_number(size_t row) const
 {
     const Track* track = nullptr;
-    if (settings_.explorer_view && view_mode_ != ViewMode::Radio) {
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
         track = explorer_track_at(row);
     } else if (row < visible_.size()) {
         const uint32_t index = visible_[row];
@@ -438,6 +451,7 @@ int App::find_visible_row_by_path(const std::wstring& path) const
 bool App::init(HINSTANCE instance, bool start_minimized)
 {
     instance_ = instance;
+    youtube_cleanup_temp();
 
     theme_ = load_theme();
 
@@ -488,6 +502,15 @@ bool App::init(HINSTANCE instance, bool start_minimized)
         }).detach();
     }
 
+    youtube_playlists_ = load_youtube_playlists();
+    std::unordered_map<std::wstring, Track> youtube_tracks;
+    for (const YouTubePlaylist& playlist : youtube_playlists_) {
+        for (const YouTubeEntry& entry : playlist.entries) {
+            youtube_tracks.emplace(youtube_track_path(entry.id),
+                                   youtube_entry_to_track(entry, playlist.title));
+        }
+    }
+
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     {
@@ -536,7 +559,8 @@ bool App::init(HINSTANCE instance, bool start_minimized)
                 session_restore_state_ = state;
                 session_restore_thread_ = std::thread(
                     [state, paths = std::move(paths), current, snapshot,
-                     index_by_path = std::move(path_index), restore_sec]() mutable {
+                     index_by_path = std::move(path_index), restore_sec,
+                     youtube_tracks = std::move(youtube_tracks)]() mutable {
                         std::vector<Track> items;
                         items.reserve(paths.size());
                         int mapped_current = -1;
@@ -545,8 +569,14 @@ bool App::init(HINSTANCE instance, bool start_minimized)
                             const auto it = index_by_path.find(path_fold_key(item));
                             Track track;
                             bool ok = false;
-                            if (it != index_by_path.end() && snapshot &&
-                                it->second < snapshot->size()) {
+                            if (is_youtube_track_path(item)) {
+                                const auto yt = youtube_tracks.find(item);
+                                if (yt != youtube_tracks.end()) {
+                                    track = yt->second;
+                                    ok = true;
+                                }
+                            } else if (it != index_by_path.end() && snapshot &&
+                                       it->second < snapshot->size()) {
                                 track = (*snapshot)[it->second];
                                 ok = true;
                             } else {
@@ -665,6 +695,7 @@ void App::shutdown()
         save_settings_now();
         save_session_now();
         stop_scan_thread();
+        youtube_cancel_active_processes();
         cancel_pending_playback();
         player_.stop();
         taskbar_buttons_.shutdown();
@@ -695,6 +726,7 @@ void App::request_quit()
     save_session_now();
     abandon_session_restore();
     stop_scan_thread();
+    youtube_cancel_active_processes();
     cancel_pending_playback();
     player_.stop();
     taskbar_buttons_.shutdown();
@@ -794,8 +826,13 @@ float App::replaygain_linear_gain(const Track& track)
         }
     }
     if (!have && s.replaygain_analyse_on_fly) {
+        // YouTube tracks resolve to their cached m4a for analysis; the cache
+        // and pending set stay keyed by the stable track path.
+        const std::wstring analysis_path = resolved_play_path(track);
+        const bool analysable =
+            !analysis_path.empty() && !is_youtube_track_path(analysis_path);
         auto it = rg_analysis_cache_.find(track.path);
-        if (it == rg_analysis_cache_.end() && !track.path.empty()) {
+        if (it == rg_analysis_cache_.end() && analysable) {
             if (!rg_analysis_state_)
                 rg_analysis_state_ = std::make_shared<RgAnalysisState>();
             bool request = false;
@@ -805,14 +842,14 @@ float App::replaygain_linear_gain(const Track& track)
             }
             if (request) {
                 const std::shared_ptr<RgAnalysisState> state = rg_analysis_state_;
-                const std::wstring path = track.path;
-                std::thread([state, path]() {
-                    const double analysed = analyse_track_gain_db(path);
+                const std::wstring key = track.path;
+                std::thread([state, key, analysis_path]() {
+                    const double analysed = analyse_track_gain_db(analysis_path);
                     std::lock_guard<std::mutex> lock(state->mutex);
                     if (std::isnan(analysed))
-                        state->pending.erase(path);
+                        state->pending.erase(key);
                     else
-                        state->results.emplace_back(path, analysed);
+                        state->results.emplace_back(key, analysed);
                 }).detach();
             }
         }
@@ -830,8 +867,20 @@ void App::apply_audio_settings()
 {
     player_.set_volume(volume_gain_from_percent(settings_.volume, settings_.log_volume));
     player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
+    if (radio_active_) {
+        // Streams have no tags and cannot be analysed on the fly; use the
+        // ReplayGain default value instead of a stale queue track's gain.
+        const float gain = settings_.replaygain_enabled
+                               ? static_cast<float>(
+                                     std::clamp(db_to_linear(settings_.replaygain_default_db), 0.0, 8.0))
+                               : 1.0f;
+        player_.set_track_gain(gain);
+        return;
+    }
     if (const Track* current = queue_.current())
         player_.set_track_gain(replaygain_linear_gain(*current));
+    else
+        player_.set_track_gain(1.0f);
 }
 
 void App::drain_replaygain_results()
@@ -1372,6 +1421,10 @@ void App::switch_view(ViewStateSpec spec)
         view_mode_ = spec.mode;
         saved_playlist_index_ = -1;
         playlist_library_.clear();
+        youtube_playlist_index_ = -1;
+        youtube_preview_ = false;
+        youtube_preview_playlist_ = YouTubePlaylist{};
+        youtube_library_.clear();
         smart_library_.clear();
         smart_kind_ = SmartGroupKind::Artist;
         smart_name_.clear();
@@ -1420,6 +1473,26 @@ void App::recompute_view()
 {
     displayed_duration_ = 0.0;
     visible_.clear();
+    if (view_mode_ == ViewMode::YouTubeSearch) {
+        view_title_ = youtube_search_title_.empty() ? L"YouTube Playlists"
+                                                    : L"YouTube: " + youtube_search_title_;
+        visible_.reserve(youtube_search_tracks_.size());
+        for (uint32_t i = 0; i < youtube_search_tracks_.size(); ++i)
+            visible_.push_back(i);
+        displayed_count_ = visible_.size();
+        update_current_row();
+        return;
+    }
+    if (view_mode_ == ViewMode::RadioSearch) {
+        view_title_ = radio_search_title_.empty() ? L"Radio Stations"
+                                                  : L"Radio: " + radio_search_title_;
+        visible_.reserve(radio_search_tracks_.size());
+        for (uint32_t i = 0; i < radio_search_tracks_.size(); ++i)
+            visible_.push_back(i);
+        displayed_count_ = visible_.size();
+        update_current_row();
+        return;
+    }
     if (view_mode_ == ViewMode::Radio) {
         view_title_ = radio_view_user_ ? L"My Radios" : L"LightMusic Radios";
         const std::vector<Track>& tracks = active_tracks();
@@ -1432,20 +1505,9 @@ void App::recompute_view()
         const TrackSortKey key = track_sort_key_from_column(sort_column);
         const std::vector<uint32_t> order =
             sort_track_indices(fields, key, radio_sort_desc_);
-        const std::wstring needle = text_fold_key(filter_text_);
         for (uint32_t index : order) {
-            if (index >= tracks.size())
-                continue;
-            const Track& track = tracks[index];
-            if (!needle.empty()) {
-                const bool match =
-                    text_fold_key(track.title).find(needle) != std::wstring::npos ||
-                    text_fold_key(track.format_ext).find(needle) != std::wstring::npos ||
-                    text_fold_key(track.path).find(needle) != std::wstring::npos;
-                if (!match)
-                    continue;
-            }
-            visible_.push_back(index);
+            if (index < tracks.size())
+                visible_.push_back(index);
         }
         displayed_count_ = visible_.size();
         displayed_duration_ = 0.0;
@@ -1461,6 +1523,13 @@ void App::recompute_view()
         spec.reset_explorer_view = !settings_.explorer_view;
         switch_view(std::move(spec));
     }
+    if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+        (youtube_playlist_index_ < 0 ||
+         youtube_playlist_index_ >= static_cast<int>(youtube_playlists_.size()))) {
+        ViewStateSpec spec;
+        spec.reset_explorer_view = !settings_.explorer_view;
+        switch_view(std::move(spec));
+    }
     TrackQuery query;
     query.filter = filter_text_;
     query.sort_column = settings_.sort_column;
@@ -1470,6 +1539,24 @@ void App::recompute_view()
         view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
         playlist_library_.query(query, visible_);
         tracks = &playlist_library_.tracks();
+    } else if (view_mode_ == ViewMode::YouTubePlaylist) {
+        if (youtube_preview_) {
+            view_title_ = youtube_preview_playlist_.title;
+        } else {
+            view_title_ = youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].title;
+        }
+        tracks = &youtube_library_.tracks();
+        if (youtube_sort_column_ < 0) {
+            // Playlist order: keep the imported sequence until a column is clicked.
+            visible_.reserve(tracks->size());
+            for (uint32_t i = 0; i < tracks->size(); ++i)
+                visible_.push_back(i);
+        } else {
+            query.filter.clear();
+            query.sort_column = youtube_sort_column_;
+            query.sort_descending = youtube_sort_desc_;
+            youtube_library_.query(query, visible_);
+        }
     } else if (view_mode_is_smart(view_mode_)) {
         rebuild_smart_library();
         smart_library_.query(query, visible_);
@@ -1546,6 +1633,8 @@ void App::open_radio_all()
         settings_.explorer_view = false;
         save_settings_now();
     }
+    radio_query_.clear();
+    radio_search_state_.reset();
     ViewStateSpec spec;
     spec.mode = ViewMode::Radio;
     spec.title = L"LightMusic Radios";
@@ -1562,6 +1651,8 @@ void App::open_user_radios()
         settings_.explorer_view = false;
         save_settings_now();
     }
+    radio_query_.clear();
+    radio_search_state_.reset();
     ViewStateSpec spec;
     spec.mode = ViewMode::Radio;
     spec.title = L"My Radios";
@@ -1572,8 +1663,96 @@ void App::open_user_radios()
     main_window_.on_view_changed(false, true);
 }
 
+void App::open_radio_search()
+{
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    radio_query_.clear();
+    radio_search_title_.clear();
+    radio_search_tracks_.clear();
+    radio_search_state_.reset();
+    ViewStateSpec spec;
+    spec.mode = ViewMode::RadioSearch;
+    spec.title = L"Radio Stations";
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_saved_playlists_changed();
+}
+
+bool App::start_radio_search(const std::wstring& query)
+{
+    std::wstring trimmed;
+    for (wchar_t ch : query) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            trimmed.push_back(ch);
+    }
+    const size_t first = trimmed.find_first_not_of(L" ");
+    if (first == std::wstring::npos)
+        return false;
+    const size_t last = trimmed.find_last_not_of(L" ");
+    trimmed = trimmed.substr(first, last - first + 1);
+    if (trimmed.empty())
+        return false;
+    if (view_mode_ != ViewMode::Radio && view_mode_ != ViewMode::RadioSearch)
+        open_radio_search();
+    radio_query_ = trimmed;
+    auto state = std::make_shared<RadioPendingSearch>();
+    state->query = trimmed;
+    radio_search_state_ = state;
+    status_error_.clear();
+    status_note_ = L"Searching radio stations...";
+    main_window_.invalidate_transport();
+    main_window_.invalidate_all();
+    std::thread([state, trimmed]() {
+        std::vector<RadioStationResult> hits;
+        std::wstring error;
+        const bool ok = search_radio_stations(trimmed, hits, error);
+        std::vector<Track> tracks;
+        tracks.reserve(hits.size());
+        for (const RadioStationResult& hit : hits) {
+            Track track;
+            track.path = hit.url;
+            track.title = hit.name;
+            track.artist = hit.tags;
+            track.album = hit.country;
+            track.format_ext = hit.codec.empty() ? L"mp3" : hit.codec;
+            track.bitrate_kbps = hit.bitrate_kbps > 0 ? static_cast<uint32_t>(hit.bitrate_kbps) : 0;
+            tracks.push_back(std::move(track));
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->results = std::move(tracks);
+        state->error = std::move(error);
+        state->ok = ok && !state->results.empty();
+        state->done = true;
+    }).detach();
+    return true;
+}
+
+bool App::is_default_radio_url(const std::wstring& url) const
+{
+    const std::wstring key = path_fold_key(url);
+    for (const Track& track : radio_default_tracks_) {
+        if (path_fold_key(track.path) == key)
+            return true;
+    }
+    return false;
+}
+
+void App::report_status_error(const std::wstring& message)
+{
+    status_note_.clear();
+    status_error_ = message;
+    main_window_.invalidate_transport();
+    main_window_.on_playback_changed();
+}
+
 bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
-                         std::wstring* error_out)
+                         std::wstring* error_out, const std::wstring& format_hint,
+                         bool open_view)
 {
     auto sanitize = [](const std::wstring& value) {
         std::wstring out;
@@ -1621,13 +1800,18 @@ bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
         }
     }
     std::wstring format = L"mp3";
-    std::wstring path = lower;
-    const size_t query = path.find_first_of(L"?#");
-    if (query != std::wstring::npos)
-        path.resize(query);
-    if ((path.size() >= 4 && path.compare(path.size() - 4, 4, L".aac") == 0) ||
-        lower.find(L"aac") != std::wstring::npos) {
-        format = L"aac";
+    const std::wstring hint = to_lower_ascii(format_hint);
+    if (hint == L"aac" || hint == L"aacp" || hint == L"mp3") {
+        format = hint;
+    } else {
+        std::wstring path = lower;
+        const size_t query = path.find_first_of(L"?#");
+        if (query != std::wstring::npos)
+            path.resize(query);
+        if ((path.size() >= 4 && path.compare(path.size() - 4, 4, L".aac") == 0) ||
+            lower.find(L"aac") != std::wstring::npos) {
+            format = L"aac";
+        }
     }
     UserRadio radio;
     radio.name = clean_name;
@@ -1636,7 +1820,52 @@ bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
     settings_.user_radios.push_back(std::move(radio));
     save_settings_now();
     rebuild_user_radio_tracks();
-    open_user_radios();
+    if (open_view) {
+        open_user_radios();
+    } else {
+        main_window_.on_saved_playlists_changed();
+        main_window_.on_playback_changed();
+    }
+    return true;
+}
+
+bool App::rename_user_radio(const std::wstring& url, const std::wstring& new_name)
+{
+    if (url.empty())
+        return false;
+    std::wstring clean;
+    for (wchar_t ch : new_name) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            clean.push_back(ch);
+    }
+    const size_t first = clean.find_first_not_of(L" \t");
+    if (first == std::wstring::npos)
+        return false;
+    const size_t last = clean.find_last_not_of(L" \t");
+    clean = clean.substr(first, last - first + 1);
+    if (clean.empty())
+        return false;
+    const std::wstring key = path_fold_key(url);
+    bool found = false;
+    for (UserRadio& radio : settings_.user_radios) {
+        if (path_fold_key(radio.url) == key) {
+            radio.name = clean;
+            found = true;
+            break;
+        }
+    }
+    if (!found)
+        return false;
+    save_settings_now();
+    rebuild_user_radio_tracks();
+    if (radio_active_ && path_fold_key(radio_track_.path) == key)
+        radio_track_.title = clean;
+    if (view_mode_ == ViewMode::Radio && radio_view_user_) {
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+    }
+    main_window_.on_saved_playlists_changed();
+    main_window_.on_playback_changed();
     return true;
 }
 
@@ -1673,22 +1902,335 @@ void App::remove_user_radio(const std::wstring& url)
     main_window_.on_playback_changed();
 }
 
+void App::ensure_youtube_library(int index)
+{
+    std::vector<Track> tracks;
+    const YouTubePlaylist* playlist = nullptr;
+    if (youtube_preview_)
+        playlist = &youtube_preview_playlist_;
+    else if (index >= 0 && static_cast<size_t>(index) < youtube_playlists_.size())
+        playlist = &youtube_playlists_[static_cast<size_t>(index)];
+    if (playlist) {
+        tracks.reserve(playlist->entries.size());
+        for (const YouTubeEntry& entry : playlist->entries)
+            tracks.push_back(youtube_entry_to_track(entry, playlist->title));
+    }
+    youtube_library_.set_tracks(std::move(tracks));
+}
+
+bool App::launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
+                                int replace_index, bool save)
+{
+    auto state = std::make_shared<YouTubePendingImport>();
+    state->id = playlist_id;
+    state->replace_index = replace_index;
+    state->save = save;
+    youtube_imports_.push_back(state);
+    status_error_.clear();
+    if (find_ytdlp_path().empty())
+        status_note_ = L"Setting up YouTube support...";
+    else
+        status_note_ =
+            replace_index >= 0 ? L"Refreshing YouTube playlist..." : L"Loading YouTube playlist...";
+    main_window_.invalidate_transport();
+    std::thread([state, url, playlist_id]() {
+        std::wstring title;
+        std::vector<YouTubeEntry> entries;
+        std::wstring error;
+        const bool ok = fetch_youtube_listing(url, title, entries, error);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (ok) {
+            state->playlist.id = playlist_id;
+            state->playlist.url = url;
+            state->playlist.title = title.empty() ? L"YouTube" : title;
+            state->playlist.entries = std::move(entries);
+        } else {
+            state->error = error;
+        }
+        state->ok = ok;
+        state->done = true;
+    }).detach();
+    return true;
+}
+
+bool App::add_youtube_playlist(const std::wstring& url, std::wstring* error_out)
+{
+    const YouTubeUrlInfo info = parse_youtube_url(url);
+    if (!info.valid) {
+        if (error_out)
+            *error_out = L"Paste a YouTube playlist or video link.";
+        return false;
+    }
+    for (const YouTubePlaylist& playlist : youtube_playlists_) {
+        if (playlist.id == info.playlist_id) {
+            if (error_out)
+                *error_out = L"This playlist is already in YouTube.";
+            return false;
+        }
+    }
+    for (const auto& pending : youtube_imports_) {
+        if (pending->replace_index < 0 && pending->id == info.playlist_id) {
+            if (error_out)
+                *error_out = L"This playlist is already loading.";
+            return false;
+        }
+    }
+    return launch_youtube_import(info.canonical_url, info.playlist_id, -1);
+}
+
+void App::refresh_youtube_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
+        return;
+    const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(index)];
+    for (const auto& pending : youtube_imports_) {
+        if (pending->id == playlist.id) {
+            status_error_.clear();
+            status_note_ = L"This playlist is already loading.";
+            main_window_.invalidate_transport();
+            return;
+        }
+    }
+    launch_youtube_import(playlist.url, playlist.id, index);
+}
+
+bool App::start_youtube_search(const std::wstring& query)
+{
+    std::wstring trimmed;
+    for (wchar_t ch : query) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            trimmed.push_back(ch);
+    }
+    const size_t first = trimmed.find_first_not_of(L" ");
+    if (first == std::wstring::npos)
+        return false;
+    const size_t last = trimmed.find_last_not_of(L" ");
+    trimmed = trimmed.substr(first, last - first + 1);
+    if (trimmed.empty())
+        return false;
+    if (view_mode_ != ViewMode::YouTubePlaylist && view_mode_ != ViewMode::YouTubeSearch)
+        open_youtube_search();
+    youtube_query_ = trimmed;
+    auto state = std::make_shared<YouTubePendingSearch>();
+    state->query = trimmed;
+    youtube_search_state_ = state;
+    status_error_.clear();
+    status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
+                                             : L"Searching YouTube playlists...";
+    main_window_.invalidate_transport();
+    main_window_.invalidate_all();
+    std::thread([state, trimmed]() {
+        std::vector<YouTubeSearchResult> hits;
+        std::wstring error;
+        const bool ok = search_youtube_playlists(trimmed, hits, error);
+        std::vector<Track> tracks;
+        tracks.reserve(hits.size());
+        for (const YouTubeSearchResult& hit : hits) {
+            Track track;
+            track.path = hit.url;
+            track.title = hit.title;
+            track.artist = hit.channel;
+            tracks.push_back(std::move(track));
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->results = std::move(tracks);
+        state->error = std::move(error);
+        state->ok = ok && !state->results.empty();
+        state->done = true;
+    }).detach();
+    return true;
+}
+
+void App::open_youtube_search()
+{
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    youtube_preview_ = false;
+    youtube_preview_playlist_ = YouTubePlaylist{};
+    youtube_query_.clear();
+    youtube_search_title_.clear();
+    youtube_search_tracks_.clear();
+    youtube_search_state_.reset();
+    ViewStateSpec spec;
+    spec.mode = ViewMode::YouTubeSearch;
+    spec.title = L"YouTube Playlists";
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_saved_playlists_changed();
+}
+
+void App::open_youtube_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
+        return;
+    youtube_query_.clear();
+    youtube_search_state_.reset();
+    youtube_preview_ = false;
+    youtube_preview_playlist_ = YouTubePlaylist{};
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    ViewStateSpec spec;
+    spec.mode = ViewMode::YouTubePlaylist;
+    spec.title = youtube_playlists_[static_cast<size_t>(index)].title;
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    youtube_playlist_index_ = index;
+    youtube_sort_column_ = -1;
+    youtube_sort_desc_ = false;
+    ensure_youtube_library(index);
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_saved_playlists_changed();
+}
+
+void App::open_youtube_preview_view()
+{
+    if (!youtube_preview_)
+        return;
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    youtube_query_.clear();
+    youtube_search_state_.reset();
+    YouTubePlaylist preview = youtube_preview_playlist_;
+    ViewStateSpec spec;
+    spec.mode = ViewMode::YouTubePlaylist;
+    spec.title = preview.title;
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    youtube_preview_ = true;
+    youtube_preview_playlist_ = std::move(preview);
+    youtube_sort_column_ = -1;
+    youtube_sort_desc_ = false;
+    ensure_youtube_library(-1);
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_saved_playlists_changed();
+}
+
+bool App::save_youtube_preview()
+{
+    if (!youtube_preview_)
+        return false;
+    for (const YouTubePlaylist& existing : youtube_playlists_) {
+        if (existing.id == youtube_preview_playlist_.id) {
+            status_error_ = L"This playlist is already in YouTube.";
+            main_window_.on_playback_changed();
+            return false;
+        }
+    }
+    youtube_playlists_.push_back(youtube_preview_playlist_);
+    youtube_playlist_index_ = static_cast<int>(youtube_playlists_.size()) - 1;
+    youtube_preview_ = false;
+    youtube_preview_playlist_ = YouTubePlaylist{};
+    save_youtube_playlists(youtube_playlists_);
+    ensure_youtube_library(youtube_playlist_index_);
+    recompute_view();
+    status_error_.clear();
+    main_window_.on_view_changed(false, false);
+    main_window_.on_saved_playlists_changed();
+    main_window_.on_playback_changed();
+    return true;
+}
+
+bool App::rename_youtube_playlist(int index, const std::wstring& name)
+{
+    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
+        return false;
+    std::wstring title;
+    for (wchar_t ch : name) {
+        if (ch != L'\t' && ch != L'\r' && ch != '\n')
+            title.push_back(ch);
+    }
+    const size_t first = title.find_first_not_of(L" ");
+    if (first == std::wstring::npos)
+        return false;
+    const size_t last = title.find_last_not_of(L" ");
+    title = title.substr(first, last - first + 1);
+    if (title.empty())
+        return false;
+    youtube_playlists_[static_cast<size_t>(index)].title = title;
+    save_youtube_playlists(youtube_playlists_);
+    if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+        youtube_playlist_index_ == index) {
+        ensure_youtube_library(index);
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+    }
+    main_window_.on_saved_playlists_changed();
+    return true;
+}
+
+void App::remove_youtube_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
+        return;
+    const std::wstring removed_id = youtube_playlists_[static_cast<size_t>(index)].id;
+    youtube_playlists_.erase(youtube_playlists_.begin() + index);
+    youtube_imports_.erase(
+        std::remove_if(youtube_imports_.begin(), youtube_imports_.end(),
+                       [&removed_id, index](const std::shared_ptr<YouTubePendingImport>& pending) {
+                           return pending->replace_index == index || pending->id == removed_id;
+                       }),
+        youtube_imports_.end());
+    save_youtube_playlists(youtube_playlists_);
+    if (view_mode_ == ViewMode::YouTubePlaylist) {
+        if (youtube_playlist_index_ == index) {
+            ViewStateSpec spec;
+            spec.reset_explorer_view = !settings_.explorer_view;
+            switch_view(std::move(spec));
+            recompute_view();
+            main_window_.on_view_changed(false, true);
+        } else if (youtube_playlist_index_ > index) {
+            --youtube_playlist_index_;
+        }
+    }
+    main_window_.on_saved_playlists_changed();
+}
+
 void App::play_radio_station(const Track& station)
 {
     if (station.path.empty())
         return;
+    cancel_pending_playback();
+    error_skip_streak_ = 0;
+    clear_playlist_order_backup();
     radio_active_ = true;
     radio_track_ = station;
     status_error_.clear();
+    status_note_.clear();
     last_player_error_.clear();
     pending_play_ = true;
     pending_play_radio_ = true;
     pending_play_path_ = station.path;
     pending_restore_path_.clear();
     pending_restore_sec_ = 0.0;
+    // Playing a live station replaces the right playlist with the station row
+    // so the queue never keeps showing an unrelated track as current.
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    // The queued row keeps only the station identity (no tag/country text in
+    // the artist/album fields, which would create bogus playlist sections).
+    Track queued = station;
+    queued.artist.clear();
+    queued.album.clear();
+    queue_.set_items(std::vector<Track>{ queued }, 0);
+    restore_position_path_.clear();
+    restore_position_sec_ = 0.0;
+    player_.set_next_file(std::wstring());
+    apply_audio_settings();
     player_.play_file_async(station.path);
     update_current_row();
+    main_window_.on_queue_changed();
     main_window_.on_playback_changed();
+    main_window_.reveal_playlist_track(0);
 }
 
 void App::set_minimal_mode(bool on)
@@ -1726,6 +2268,26 @@ void App::set_visible_columns(uint32_t mask)
     main_window_.on_columns_changed();
 }
 
+void App::set_youtube_visible_columns(uint32_t mask)
+{
+    mask &= kYouTubeColumnsDefault;
+    if (mask == 0 || mask == settings_.youtube_visible_columns)
+        return;
+    settings_.youtube_visible_columns = mask;
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_youtube_search_visible_columns(uint32_t mask)
+{
+    mask &= kYouTubeSearchColumnsDefault;
+    if (mask == 0 || mask == settings_.youtube_search_visible_columns)
+        return;
+    settings_.youtube_search_visible_columns = mask;
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
 void App::set_library_column_widths(std::vector<int> widths)
 {
     if (widths == settings_.library_column_widths)
@@ -1749,6 +2311,43 @@ void App::set_playlist_column_widths(std::vector<int> widths)
     if (widths == settings_.playlist_column_widths)
         return;
     settings_.playlist_column_widths = std::move(widths);
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_youtube_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.youtube_column_widths)
+        return;
+    settings_.youtube_column_widths = std::move(widths);
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_youtube_search_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.youtube_search_column_widths)
+        return;
+    settings_.youtube_search_column_widths = std::move(widths);
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_radio_visible_columns(uint32_t mask)
+{
+    mask &= kRadioColumnsAllowed;
+    if (mask == 0 || mask == settings_.radio_visible_columns)
+        return;
+    settings_.radio_visible_columns = mask;
+    save_settings_now();
+    main_window_.on_columns_changed();
+}
+
+void App::set_radio_column_widths(std::vector<int> widths)
+{
+    if (widths == settings_.radio_column_widths)
+        return;
+    settings_.radio_column_widths = std::move(widths);
     save_settings_now();
     main_window_.on_columns_changed();
 }
@@ -1803,10 +2402,20 @@ void App::toggle_sort(int ui_column)
     const int sort_column = track_sort_column_for_ui(ui_column);
     if (sort_column < 0)
         return;
+    if (view_mode_ == ViewMode::RadioSearch)
+        return;
     if (view_mode_ == ViewMode::Radio) {
         if (sort_column != 0 && sort_column != 4)
             return;
         toggle_sort_state(radio_sort_column_, radio_sort_desc_, sort_column);
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+        return;
+    }
+    if (view_mode_ == ViewMode::YouTubeSearch)
+        return;
+    if (view_mode_ == ViewMode::YouTubePlaylist) {
+        toggle_sort_state(youtube_sort_column_, youtube_sort_desc_, sort_column);
         recompute_view();
         main_window_.on_view_changed(true, false);
         return;
@@ -2027,10 +2636,12 @@ void App::reset_explorer_location()
 
 void App::set_explorer_view(bool on)
 {
-    if (on && view_mode_ == ViewMode::Radio) {
+    if (on && (view_mode_ == ViewMode::Radio || view_mode_ == ViewMode::RadioSearch)) {
         open_radio_all();
         return;
     }
+    if (on && (view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch))
+        set_view_all();
     if (settings_.explorer_view == on)
         return;
     settings_.explorer_view = on;
@@ -2721,36 +3332,108 @@ const Track* App::next_queue_track() const
 void App::preload_next()
 {
     const Track* next = next_queue_track();
-    player_.set_next_file(next ? next->path : std::wstring());
+    if (!next) {
+        player_.set_next_file(std::wstring());
+        return;
+    }
+    if (is_youtube_track_path(next->path)) {
+        player_.set_next_file(std::wstring());
+        const std::wstring id = youtube_video_id_from_path(next->path);
+        if (!id.empty() && find_cached_youtube_file(id).empty())
+            start_youtube_download(id);
+        return;
+    }
+    player_.set_next_file(next->path);
 }
 
-bool App::play_current()
+std::wstring App::resolved_play_path(const Track& track) const
 {
+    if (!is_youtube_track_path(track.path))
+        return track.path;
+    const std::wstring cached = find_cached_youtube_file(youtube_video_id_from_path(track.path));
+    return cached.empty() ? track.path : cached;
+}
+
+bool App::play_current(bool from_error_skip)
+{
+    if (!from_error_skip)
+        error_skip_streak_ = 0;
     const Track* track = queue_.current();
     if (!track) {
         cancel_pending_playback();
         player_.stop();
         status_error_.clear();
+        status_note_.clear();
         update_current_row();
         return false;
     }
     status_error_.clear();
     last_player_error_.clear();
+    if (is_youtube_track_path(track->path)) {
+        const std::wstring id = youtube_video_id_from_path(track->path);
+        if (find_cached_youtube_file(id).empty()) {
+            status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
+                                                     : L"Loading YouTube audio...";
+            pending_play_ = true;
+            pending_play_radio_ = false;
+            pending_play_youtube_ = true;
+            pending_youtube_id_ = id;
+            pending_play_path_ = track->path;
+            pending_restore_path_.clear();
+            pending_restore_sec_ = 0.0;
+            player_.stop();
+            player_.set_next_file(std::wstring());
+            start_youtube_download(id);
+            update_current_row();
+            main_window_.on_playback_changed();
+            return true;
+        }
+    }
+    status_note_.clear();
+    const std::wstring play_path = resolved_play_path(*track);
     pending_play_ = true;
     pending_play_radio_ = false;
-    pending_play_path_ = track->path;
+    pending_play_youtube_ = false;
+    pending_youtube_id_.clear();
+    pending_play_path_ = play_path;
     pending_restore_path_ = restore_position_path_;
     pending_restore_sec_ = restore_position_sec_;
-    player_.play_file_async(track->path);
+    player_.play_file_async(play_path);
     update_current_row();
     main_window_.on_playback_changed();
     return true;
+}
+
+void App::skip_after_error(const std::wstring& error)
+{
+    const std::wstring message =
+        error.empty() ? L"Unable to play this track." : error;
+    const size_t count = queue_.size();
+    if (error_skip_streak_ + 1 < count && queue_.advance(false)) {
+        ++error_skip_streak_;
+        status_error_ = message;
+        status_note_.clear();
+        play_current(true);
+        return;
+    }
+    error_skip_streak_ = 0;
+    cancel_pending_playback();
+    player_.stop();
+    player_.set_next_file(std::wstring());
+    status_note_.clear();
+    status_error_ = message;
+    was_active_ = false;
+    update_current_row();
+    main_window_.on_playback_changed();
+    save_session_now();
 }
 
 void App::cancel_pending_playback()
 {
     pending_play_ = false;
     pending_play_radio_ = false;
+    pending_play_youtube_ = false;
+    pending_youtube_id_.clear();
     pending_play_path_.clear();
     pending_restore_path_.clear();
     pending_restore_sec_ = 0.0;
@@ -2768,8 +3451,9 @@ void App::save_session_now()
     double position = 0.0;
     if (const Track* current_track = queue_.current()) {
         const PlayerInfo info = player_.info();
+        const std::wstring play_path = resolved_play_path(*current_track);
         if (info.state != PlayerState::Stopped && !info.path.empty() &&
-            info.path == current_track->path) {
+            (info.path == current_track->path || info.path == play_path)) {
             position = info.position_sec;
         }
     }
@@ -2819,7 +3503,27 @@ void App::reset_view_sort_default()
 
 void App::play_visible_row(int row)
 {
-    if (view_mode_ == ViewMode::Radio) {
+    if (view_mode_ == ViewMode::YouTubeSearch) {
+        if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+            return;
+        const uint32_t index = visible_[static_cast<size_t>(row)];
+        if (index >= youtube_search_tracks_.size())
+            return;
+        const YouTubeUrlInfo info = parse_youtube_url(youtube_search_tracks_[index].path);
+        if (!info.valid)
+            return;
+        for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+            if (youtube_playlists_[i].id == info.playlist_id) {
+                open_youtube_playlist(static_cast<int>(i));
+                return;
+            }
+        }
+        // Open the playlist as a temporary preview: playing/searching does not
+        // save it to the sidebar until the user clicks Save Playlist.
+        launch_youtube_import(info.canonical_url, info.playlist_id, -1, false);
+        return;
+    }
+    if (view_mode_ == ViewMode::Radio || view_mode_ == ViewMode::RadioSearch) {
         if (row < 0 || static_cast<size_t>(row) >= visible_.size())
             return;
         const uint32_t index = visible_[static_cast<size_t>(row)];
@@ -2828,7 +3532,7 @@ void App::play_visible_row(int row)
             play_radio_station(tracks[index]);
         return;
     }
-    if (settings_.explorer_view) {
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
         explorer_play_row(row);
         return;
     }
@@ -3221,6 +3925,7 @@ void App::advance_and_play(bool natural_end)
     player_.stop();
     player_.set_next_file(std::wstring());
     status_error_.clear();
+    status_note_.clear();
     was_active_ = false;
     main_window_.on_playback_changed();
     save_session_now();
@@ -3231,10 +3936,15 @@ void App::next_track()
     if (radio_active_) {
         cancel_pending_playback();
         player_.stop();
+        player_.set_next_file(std::wstring());
         radio_active_ = false;
+        queue_.clear();
         status_error_.clear();
+        status_note_.clear();
         update_current_row();
+        main_window_.on_queue_changed();
         main_window_.on_playback_changed();
+        save_session_now();
         return;
     }
     advance_and_play(false);
@@ -3245,10 +3955,15 @@ void App::prev_track()
     if (radio_active_) {
         cancel_pending_playback();
         player_.stop();
+        player_.set_next_file(std::wstring());
         radio_active_ = false;
+        queue_.clear();
         status_error_.clear();
+        status_note_.clear();
         update_current_row();
+        main_window_.on_queue_changed();
         main_window_.on_playback_changed();
+        save_session_now();
         return;
     }
     const PlayerFastInfo info = player_.info_fast();
@@ -3270,12 +3985,16 @@ void App::stop_playback()
     player_.stop();
     player_.set_next_file(std::wstring());
     status_error_.clear();
+    status_note_.clear();
     last_player_error_.clear();
     was_active_ = false;
+    if (was_radio) {
+        queue_.clear();
+        main_window_.on_queue_changed();
+    }
     update_current_row();
     main_window_.on_playback_changed();
-    if (!was_radio)
-        save_session_now();
+    save_session_now();
 }
 
 void App::seek_to(double seconds)
@@ -3487,6 +4206,293 @@ void App::drain_pending_imports()
     }
 }
 
+void App::start_youtube_download(const std::wstring& video_id)
+{
+    if (video_id.empty())
+        return;
+    if (!find_cached_youtube_file(video_id).empty())
+        return;
+    if (youtube_downloads_.find(video_id) != youtube_downloads_.end())
+        return;
+    auto state = std::make_shared<YouTubeDownloadState>();
+    state->id = video_id;
+    youtube_downloads_.emplace(video_id, state);
+    std::thread([state]() {
+        std::wstring file;
+        std::wstring error;
+        const bool ok = download_youtube_audio(state->id, file, error);
+        double gain_db = 0.0;
+        bool has_gain = false;
+        if (ok && !file.empty()) {
+            // Pre-analyse so ReplayGain is already applied on the first sample.
+            const double analysed = analyse_track_gain_db(file);
+            if (!std::isnan(analysed)) {
+                gain_db = analysed;
+                has_gain = true;
+            }
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->ok = ok;
+        state->has_gain = has_gain;
+        state->gain_db = gain_db;
+        state->file_path = std::move(file);
+        state->error = std::move(error);
+        state->done = true;
+    }).detach();
+}
+
+void App::drain_youtube_downloads()
+{
+    struct FinishedDownload {
+        std::wstring id;
+        bool ok = false;
+        bool has_gain = false;
+        double gain_db = 0.0;
+        std::wstring file;
+        std::wstring error;
+    };
+    std::vector<FinishedDownload> finished;
+    for (auto it = youtube_downloads_.begin(); it != youtube_downloads_.end();) {
+        const std::shared_ptr<YouTubeDownloadState> state = it->second;
+        FinishedDownload done;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->done) {
+                ++it;
+                continue;
+            }
+            done.id = state->id;
+            done.ok = state->ok;
+            done.has_gain = state->has_gain;
+            done.gain_db = state->gain_db;
+            done.file = std::move(state->file_path);
+            done.error = std::move(state->error);
+        }
+        it = youtube_downloads_.erase(it);
+        finished.push_back(std::move(done));
+    }
+    for (const FinishedDownload& done : finished) {
+        const Track* current = queue_.current();
+        const bool waiting = pending_play_ && pending_play_youtube_ &&
+                             pending_youtube_id_ == done.id && current &&
+                             current->path == pending_play_path_;
+        if (!waiting) {
+            if (pending_play_ && pending_play_youtube_ && pending_youtube_id_ == done.id) {
+                pending_play_ = false;
+                pending_play_youtube_ = false;
+                pending_youtube_id_.clear();
+                pending_play_path_.clear();
+                status_note_.clear();
+                update_current_row();
+                main_window_.on_playback_changed();
+            }
+            continue;
+        }
+        if (done.ok && !done.file.empty()) {
+            if (done.has_gain)
+                rg_analysis_cache_[youtube_track_path(done.id)] = done.gain_db;
+            pending_play_youtube_ = false;
+            pending_youtube_id_.clear();
+            pending_play_path_ = done.file;
+            pending_restore_path_.clear();
+            pending_restore_sec_ = 0.0;
+            status_error_.clear();
+            status_note_.clear();
+            player_.play_file_async(done.file);
+        } else {
+            pending_play_ = false;
+            pending_play_youtube_ = false;
+            pending_youtube_id_.clear();
+            pending_play_path_.clear();
+            status_note_.clear();
+            player_.stop();
+            player_.set_next_file(std::wstring());
+            last_player_error_ = done.error;
+            last_player_error_seq_ = player_.info_fast().error_seq;
+            skip_after_error(done.error.empty() ? L"Unable to play this YouTube track."
+                                                : done.error);
+            continue;
+        }
+        update_current_row();
+        main_window_.on_playback_changed();
+    }
+}
+
+void App::drain_youtube_imports()
+{
+    for (auto it = youtube_imports_.begin(); it != youtube_imports_.end();) {
+        const std::shared_ptr<YouTubePendingImport> state = *it;
+        bool ok = false;
+        bool save = true;
+        int replace_index = -1;
+        YouTubePlaylist playlist;
+        std::wstring error;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->done) {
+                ++it;
+                continue;
+            }
+            ok = state->ok;
+            save = state->save;
+            replace_index = state->replace_index;
+            playlist = std::move(state->playlist);
+            error = std::move(state->error);
+        }
+        it = youtube_imports_.erase(it);
+        if (!ok || playlist.entries.empty()) {
+            status_note_.clear();
+            status_error_ =
+                !error.empty() ? error : L"YouTube: no playable tracks found.";
+            main_window_.on_playback_changed();
+            continue;
+        }
+        if (!save) {
+            status_note_.clear();
+            status_error_.clear();
+            youtube_preview_playlist_ = std::move(playlist);
+            youtube_preview_ = true;
+            open_youtube_preview_view();
+            main_window_.on_playback_changed();
+            continue;
+        }
+        if (replace_index >= 0) {
+            int target = -1;
+            if (replace_index < static_cast<int>(youtube_playlists_.size()) &&
+                youtube_playlists_[static_cast<size_t>(replace_index)].id == playlist.id) {
+                target = replace_index;
+            } else {
+                for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+                    if (youtube_playlists_[i].id == playlist.id) {
+                        target = static_cast<int>(i);
+                        break;
+                    }
+                }
+            }
+            if (target < 0) {
+                // The playlist was removed while its refresh was in flight.
+                continue;
+            }
+            replace_index = target;
+            youtube_playlists_[static_cast<size_t>(replace_index)] = std::move(playlist);
+        } else {
+            replace_index = -1;
+            bool exists = false;
+            for (const YouTubePlaylist& existing : youtube_playlists_) {
+                if (existing.id == playlist.id) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (exists) {
+                status_note_.clear();
+                continue;
+            }
+            youtube_playlists_.push_back(std::move(playlist));
+        }
+        save_youtube_playlists(youtube_playlists_);
+        const int open_index = replace_index >= 0 ? replace_index
+                                                  : static_cast<int>(youtube_playlists_.size()) - 1;
+        status_note_.clear();
+        status_error_.clear();
+        main_window_.on_saved_playlists_changed();
+        if (view_mode_ == ViewMode::YouTubePlaylist && youtube_playlist_index_ == open_index) {
+            ensure_youtube_library(open_index);
+            recompute_view();
+            main_window_.on_view_changed(false, true);
+        } else if (replace_index < 0 && open_index >= 0) {
+            open_youtube_playlist(open_index);
+        }
+        main_window_.on_playback_changed();
+    }
+}
+
+void App::drain_youtube_search()
+{
+    if (!youtube_search_state_)
+        return;
+    const std::shared_ptr<YouTubePendingSearch> state = youtube_search_state_;
+    bool ok = false;
+    std::wstring query;
+    std::vector<Track> results;
+    std::wstring error;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done)
+            return;
+        ok = state->ok;
+        query = state->query;
+        results = std::move(state->results);
+        error = std::move(state->error);
+    }
+    youtube_search_state_.reset();
+    if (!youtube_view_active()) {
+        status_note_.clear();
+        return;
+    }
+    status_note_.clear();
+    if (!ok || results.empty()) {
+        status_error_ = error.empty() ? L"YouTube: no playlists found." : error;
+        main_window_.invalidate_all();
+        main_window_.on_playback_changed();
+        return;
+    }
+    status_error_.clear();
+    youtube_search_tracks_ = std::move(results);
+    youtube_search_title_ = query;
+    ViewStateSpec spec;
+    spec.mode = ViewMode::YouTubeSearch;
+    spec.title = L"YouTube: " + query;
+    spec.reset_explorer_view = !settings_.explorer_view;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_playback_changed();
+}
+
+void App::drain_radio_search()
+{
+    if (!radio_search_state_)
+        return;
+    const std::shared_ptr<RadioPendingSearch> state = radio_search_state_;
+    bool ok = false;
+    std::wstring query;
+    std::vector<Track> results;
+    std::wstring error;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done)
+            return;
+        ok = state->ok;
+        query = state->query;
+        results = std::move(state->results);
+        error = std::move(state->error);
+    }
+    radio_search_state_.reset();
+    if (!radio_view_active()) {
+        status_note_.clear();
+        return;
+    }
+    status_note_.clear();
+    if (!ok || results.empty()) {
+        status_error_ = error.empty() ? L"Radio: no stations found." : error;
+        main_window_.invalidate_all();
+        main_window_.on_playback_changed();
+        return;
+    }
+    status_error_.clear();
+    radio_search_tracks_ = std::move(results);
+    radio_search_title_ = query;
+    ViewStateSpec spec;
+    spec.mode = ViewMode::RadioSearch;
+    spec.title = L"Radio: " + query;
+    spec.reset_explorer_view = !settings_.explorer_view;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_playback_changed();
+}
+
 void App::append_tracks_to_queue(std::vector<Track> tracks)
 {
     if (tracks.empty())
@@ -3592,7 +4598,8 @@ void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fa
     cached_transport_.now_title = track_display_title(track);
     cached_transport_.now_artist = track_display_artist(track);
     cached_transport_.now_path = track.path;
-    const bool same_track = !info.path.empty() && info.path == track.path;
+    const std::wstring play_path = resolved_play_path(track);
+    const bool same_track = !info.path.empty() && (info.path == track.path || info.path == play_path);
     const uint32_t sample_rate = (same_track && info.sample_rate > 0) ? info.sample_rate
                                                                      : track.sample_rate;
     const uint32_t channels = (same_track && info.channels > 0) ? info.channels : track.channels;
@@ -3631,6 +4638,7 @@ const TransportState& App::transport_state() const
     state.queue_view = settings_.playlist_sidebar || settings_.minimal_mode;
     state.volume = settings_.volume;
     state.error = status_error_;
+    state.status = status_note_;
     const uint64_t revision = queue_.revision();
     if (!current) {
         if (cached_transport_has_strings_) {
@@ -3679,6 +4687,10 @@ void App::on_timer()
     drain_replaygain_results();
     drain_playlist_load();
     drain_pending_imports();
+    drain_youtube_imports();
+    drain_youtube_downloads();
+    drain_youtube_search();
+    drain_radio_search();
 
     if (session_restore_state_) {
         auto state = session_restore_state_;
@@ -3737,15 +4749,18 @@ void App::on_timer()
                         status_error_ =
                             done_error.empty() ? L"Radio station unavailable." : done_error;
                         mark_radio_failed(done_path);
+                        update_current_row();
+                        main_window_.on_playback_changed();
                     } else {
-                        status_error_ =
-                            done_error.empty() ? L"Unable to play this track." : done_error;
                         player_.stop();
                         player_.set_next_file(std::wstring());
+                        last_player_error_ = done_error;
+                        last_player_error_seq_ = player_.info_fast().error_seq;
+                        skip_after_error(done_error.empty() ? L"Unable to play this track."
+                                                            : done_error);
                     }
-                    update_current_row();
-                    main_window_.on_playback_changed();
                 } else if (is_radio) {
+                    error_skip_streak_ = 0;
                     clear_radio_failed(done_path);
                     apply_audio_settings();
                     if (player_.info_fast().state != PlayerState::Stopped)
@@ -3753,9 +4768,15 @@ void App::on_timer()
                     update_current_row();
                     main_window_.on_playback_changed();
                 } else {
+                    error_skip_streak_ = 0;
                     apply_audio_settings();
+                    status_note_.clear();
                     if (!restore_path.empty()) {
-                        if (restore_path == done_path && restore_sec > 0.0)
+                        const Track* current = queue_.current();
+                        const bool restore_match =
+                            restore_path == done_path ||
+                            (current && restore_path == current->path);
+                        if (restore_match && restore_sec > 0.0)
                             player_.seek(restore_sec);
                         restore_position_path_.clear();
                         restore_position_sec_ = 0.0;
@@ -3791,6 +4812,8 @@ void App::on_timer()
             if (radio_active_) {
                 mark_radio_failed(radio_track_.path);
                 main_window_.on_playback_changed();
+            } else if (info.state == PlayerState::Stopped && !pending_play_) {
+                skip_after_error(full.error);
             } else {
                 main_window_.invalidate_transport();
             }

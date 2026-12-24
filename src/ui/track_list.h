@@ -109,6 +109,12 @@ public:
     bool explorer_mode() const { return explorer_mode_; }
     void set_radio_mode(bool on);
     bool radio_mode() const { return radio_mode_; }
+    // 0 = standard columns, 1 = YouTube playlist (Title/Channel/Playlist/
+    // Duration), 2 = YouTube playlist search results (Playlist/Channel/Link).
+    void set_youtube_mode(int mode);
+    int youtube_mode() const { return youtube_mode_; }
+    // Advances the equalizer-bars animation on the playing row.
+    void set_playing_phase(int phase) { playing_phase_ = phase; }
 
     RECT bounds() const { return bounds_; }
     RECT header_rect() const;
@@ -190,6 +196,8 @@ private:
     size_t mapped_rows_ = 0;
     bool explorer_mode_ = false;
     bool radio_mode_ = false;
+    int youtube_mode_ = 0;
+    int playing_phase_ = 0;
     std::vector<uint8_t> selected_;
     int focus_ = -1;
     int anchor_ = -1;

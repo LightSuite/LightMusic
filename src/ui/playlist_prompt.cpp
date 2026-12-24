@@ -489,11 +489,14 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
     if (!confirm_mode)
         state.edit =
             state.edit_helper.create(hwnd, kEditId, initial, static_cast<int>(max_chars));
+    // Size the EDIT before selecting its text: selecting while it is still the
+    // 10 px creation size scrolls the caret to the end and leaves long names
+    // showing only their tail.
+    layout_prompt(&state);
     if (state.edit) {
         SendMessageW(state.edit, EM_SETSEL, 0, -1);
         SetFocus(state.edit);
     }
-    layout_prompt(&state);
 
     if (has_owner)
         EnableWindow(owner, FALSE);

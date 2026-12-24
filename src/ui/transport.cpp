@@ -406,6 +406,9 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     if (!state.error.empty()) {
         canvas.text(fonts.small_strong, state.error, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.bad);
+    } else if (!state.status.empty()) {
+        canvas.text(fonts.small_strong, state.status, info_area, DT_LEFT | DT_END_ELLIPSIS,
+                    theme.accent);
     } else if (state.live) {
         const std::wstring label = L"LIVE";
         const SIZE label_size = canvas.text_size(fonts.small_strong, label);

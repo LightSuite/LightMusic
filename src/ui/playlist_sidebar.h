@@ -77,6 +77,7 @@ public:
     RECT columns_rect() const { return columns_rect_; }
     RECT rows_rect() const;
     RECT full_column_rect(int column) const;
+    RECT queue_row_rect(int queue_row) const;
     RECT clear_rect() const { return clear_rect_; }
     int visible_rows() const;
 
@@ -100,7 +101,8 @@ public:
     void set_scrollbar_active(bool hot, bool dragging);
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
-               const QueueRowModel& model, bool clear_hover, bool clear_pressed) const;
+               const QueueRowModel& model, bool clear_hover, bool clear_pressed,
+               bool playing = false, int playing_phase = 0) const;
 
 private:
     void relayout();

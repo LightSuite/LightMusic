@@ -180,6 +180,13 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
     int_line(L"visible_columns",
              static_cast<long long>(settings.visible_columns & kVisibleColumnsDefault));
+    int_line(L"youtube_visible_columns",
+             static_cast<long long>(settings.youtube_visible_columns & kYouTubeColumnsDefault));
+    int_line(L"youtube_search_visible_columns",
+             static_cast<long long>(settings.youtube_search_visible_columns &
+                                    kYouTubeSearchColumnsDefault));
+    int_line(L"radio_visible_columns",
+             static_cast<long long>(settings.radio_visible_columns & kRadioColumnsAllowed));
     int_line(L"theme_mode", settings.theme_mode);
     int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
     int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
@@ -206,6 +213,12 @@ std::wstring settings_to_ini(const AppSettings& settings)
         line(L"explorer_column_widths", format_width_list(settings.explorer_column_widths));
     if (!settings.playlist_column_widths.empty())
         line(L"playlist_column_widths", format_width_list(settings.playlist_column_widths));
+    if (!settings.youtube_column_widths.empty())
+        line(L"youtube_column_widths", format_width_list(settings.youtube_column_widths));
+    if (!settings.youtube_search_column_widths.empty())
+        line(L"youtube_search_column_widths", format_width_list(settings.youtube_search_column_widths));
+    if (!settings.radio_column_widths.empty())
+        line(L"radio_column_widths", format_width_list(settings.radio_column_widths));
     for (const std::wstring& root : settings.library_roots) {
         line(L"root", root);
     }
@@ -293,6 +306,25 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             } else {
                 settings.visible_columns = kVisibleColumnsDefault;
             }
+        } else if (key == L"youtube_visible_columns") {
+            long long parsed = 0;
+            if (parse_int(value, parsed) && fits_int(parsed)) {
+                const uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeColumnsDefault;
+                settings.youtube_visible_columns = mask != 0 ? mask : kYouTubeColumnsDefault;
+            }
+        } else if (key == L"youtube_search_visible_columns") {
+            long long parsed = 0;
+            if (parse_int(value, parsed) && fits_int(parsed)) {
+                const uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeSearchColumnsDefault;
+                settings.youtube_search_visible_columns =
+                    mask != 0 ? mask : kYouTubeSearchColumnsDefault;
+            }
+        } else if (key == L"radio_visible_columns") {
+            long long parsed = 0;
+            if (parse_int(value, parsed) && fits_int(parsed)) {
+                const uint32_t mask = static_cast<uint32_t>(parsed) & kRadioColumnsAllowed;
+                settings.radio_visible_columns = mask != 0 ? mask : kRadioColumnsDefault;
+            }
         } else if (key == L"theme_mode") {
             apply_int_clamped(value, 0, 2, 0, settings.theme_mode);
         } else if (key == L"tray_enabled") {
@@ -348,6 +380,18 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             std::vector<int> widths;
             if (parse_width_list(value, widths))
                 settings.playlist_column_widths = std::move(widths);
+        } else if (key == L"youtube_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.youtube_column_widths = std::move(widths);
+        } else if (key == L"youtube_search_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.youtube_search_column_widths = std::move(widths);
+        } else if (key == L"radio_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.radio_column_widths = std::move(widths);
         } else if (key == L"root") {
             if (!value.empty()) {
                 settings.library_roots.push_back(value);

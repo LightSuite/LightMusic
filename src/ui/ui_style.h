@@ -91,6 +91,7 @@ inline constexpr wchar_t kRepeatAll[] = L"\uE8EE";
 inline constexpr wchar_t kRepeatOne[] = L"\uE8ED";
 inline constexpr wchar_t kVolume[] = L"\uE767";
 inline constexpr wchar_t kPlay[] = L"\uE768";
+inline constexpr wchar_t kPlaySolid[] = L"\uF5B0";
 inline constexpr wchar_t kPause[] = L"\uE769";
 inline constexpr wchar_t kStop[] = L"\uE71A";
 inline constexpr wchar_t kPrev[] = L"\uE892";
