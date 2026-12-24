@@ -5,6 +5,10 @@ on:
     tags:
       - 'v*'
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 permissions:
   contents: write
   id-token: write
@@ -13,8 +17,9 @@ permissions:
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Validate version tag
         shell: pwsh
         run: |
@@ -24,6 +29,13 @@ jobs:
               throw 'Could not read LIGHTMUSIC_VERSION_ANSI from app_version.h'
           }
           $version = $Matches[1]
+          $manifest = Get-Content src\app.manifest -Raw
+          if ($manifest -notmatch 'version="([^"]+)"') {
+              throw 'Could not read version from app.manifest'
+          }
+          if ($Matches[1] -ne "$version.0") {
+              throw "app.manifest version $($Matches[1]) does not match app_version.h $version"
+          }
           $tag = "${{ github.ref_name }}"
           if ($tag -ne "v$version") {
               throw "Tag $tag does not match app_version.h v$version"
@@ -36,7 +48,7 @@ jobs:
           cache: true
           install: mingw-w64-ucrt-x86_64-gcc
       - name: Cache bundled audio libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             build/third_party
@@ -44,72 +56,25 @@ jobs:
           key: ${{ runner.os }}-lightmusic-thirdparty-v2-${{ hashFiles('third_party/**', 'scripts/build-thirdparty.ps1') }}
           restore-keys: |
             ${{ runner.os }}-lightmusic-thirdparty-v2-
-      - name: Build and test
-        shell: cmd
-        run: |
-          set "PATH=C:\msys64\ucrt64\bin;%PATH%"
-          scripts\build.bat
       - name: Install Inno Setup
         shell: pwsh
         run: |
           choco install innosetup -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
-      - name: Package
+      - name: Build, test and package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $header = Get-Content src\app_version.h -Raw
-          if ($header -notmatch 'LIGHTMUSIC_VERSION_ANSI\s+"([^"]+)"') {
-              throw 'Could not read LIGHTMUSIC_VERSION_ANSI from app_version.h'
-          }
-          $version = $Matches[1]
-          $stage = Join-Path $env:RUNNER_TEMP "LightMusic-release-$version"
-          if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
-          foreach ($dir in @('scripts', 'resources', 'docs\screenshots', 'src', 'third_party')) {
-              New-Item -ItemType Directory -Force -Path (Join-Path $stage $dir) | Out-Null
-          }
-          Copy-Item build\LightMusic.exe $stage
-          Copy-Item scripts\* (Join-Path $stage 'scripts')
-          Copy-Item resources\* (Join-Path $stage 'resources') -Recurse
-          if (Test-Path 'docs\screenshots') {
-              Copy-Item docs\screenshots\* (Join-Path $stage 'docs\screenshots')
-          }
-          Copy-Item src\* (Join-Path $stage 'src') -Recurse
-          Copy-Item third_party\* (Join-Path $stage 'third_party') -Recurse
-          Get-ChildItem (Join-Path $stage 'third_party') -Filter '*.o' -Recurse -ErrorAction SilentlyContinue |
-              Remove-Item -Force -ErrorAction SilentlyContinue
-          Copy-Item README.md, LICENSE $stage
-          $zip = "LightMusic-v$version-win64.zip"
-          if (Test-Path $zip) { Remove-Item $zip -Force }
-          & tar.exe -a -cf $zip -C $stage .
-          if ($LASTEXITCODE -ne 0) { throw 'zip packaging failed' }
-          Remove-Item $stage -Recurse -Force
-          function Get-Sha256([string]$path) {
-              $sha = [System.Security.Cryptography.SHA256]::Create()
-              try {
-                  return ([BitConverter]::ToString($sha.ComputeHash([System.IO.File]::ReadAllBytes($path))) -replace '-', '').ToLowerInvariant()
-              } finally {
-                  $sha.Dispose()
-              }
-          }
-          "$(Get-Sha256 $zip)  $zip" | Set-Content "$zip.sha256" -Encoding ASCII
-          "zip=$(Get-Sha256 $zip)"
-          $iscc = @('C:\Program Files\Inno Setup 6\ISCC.exe', 'C:\Program Files (x86)\Inno Setup 6\ISCC.exe', (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -First 1).Source) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-          if (-not $iscc) { throw 'ISCC.exe not found after Inno Setup install' }
-          & $iscc "/DAppVersion=$version" installer\LightMusic.iss
-          if ($LASTEXITCODE -ne 0) { throw 'setup packaging failed' }
-          $setup = Join-Path 'dist' "LightMusic-v$version-win64-setup.exe"
-          if (-not (Test-Path $setup)) { throw 'setup output missing' }
-          Copy-Item $setup .
-          "$(Get-Sha256 $setup)  $(Split-Path $setup -Leaf)" | Set-Content "$setup.sha256" -Encoding ASCII
-          Copy-Item "$setup.sha256" .
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          & scripts\release-local.ps1
+          if ($LASTEXITCODE -ne 0) { throw "release-local.ps1 failed with exit code $LASTEXITCODE" }
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            LightMusic-v*-win64.zip
-            LightMusic-v*-win64-setup.exe
+            dist/LightMusic-v*-win64.zip
+            dist/LightMusic-v*-win64-setup.exe
       - name: Publish GitHub release
         shell: pwsh
         env:
@@ -118,16 +83,23 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $repo = "${{ github.repository }}"
           $tag = "${{ github.ref_name }}"
-          $zip = Get-ChildItem 'LightMusic-v*-win64.zip' | Select-Object -First 1 -ExpandProperty Name
-          $setup = Get-ChildItem 'LightMusic-v*-win64-setup.exe' | Select-Object -First 1 -ExpandProperty Name
-          $assets = @($zip, "$zip.sha256")
-          if ($setup) { $assets += @($setup, "$setup.sha256") }
+          $assets = @(
+              'dist\LightMusic-v*-win64.zip',
+              'dist\LightMusic-v*-win64.zip.sha256',
+              'dist\LightMusic-v*-win64-setup.exe',
+              'dist\LightMusic-v*-win64-setup.exe.sha256'
+          )
+          $files = foreach ($pattern in $assets) {
+              $f = Get-ChildItem $pattern -ErrorAction SilentlyContinue | Select-Object -First 1
+              if (-not $f) { throw "Missing release asset: $pattern" }
+              $f.FullName
+          }
           $existing = @(gh release list --repo $repo --limit 200 --json tagName --jq '.[].tagName')
           if ($LASTEXITCODE -ne 0) { throw "gh release list failed" }
           if ($existing -contains $tag) {
-              gh release upload $tag @assets --repo $repo --clobber
+              gh release upload $tag @files --repo $repo --clobber
               if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
           } else {
-              gh release create $tag @assets --repo $repo --title "LightMusic $tag" --generate-notes
+              gh release create $tag @files --repo $repo --title "LightMusic $tag" --generate-notes
               if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
           }

@@ -21,8 +21,9 @@ concurrency:
 jobs:
   build-and-test:
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
@@ -31,7 +32,7 @@ jobs:
           cache: true
           install: mingw-w64-ucrt-x86_64-gcc
       - name: Cache bundled audio libraries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             build/third_party
@@ -40,7 +41,9 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-lightmusic-thirdparty-v2-
       - name: Build and test
-        shell: cmd
+        shell: pwsh
         run: |
-          set "PATH=C:\msys64\ucrt64\bin;%PATH%"
-          scripts\build.bat
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
+          & scripts\build.bat
+          if ($LASTEXITCODE -ne 0) { throw "build failed with exit code $LASTEXITCODE" }
