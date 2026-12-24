@@ -7,13 +7,13 @@
   Songbird / classic iTunes / Windows Media Player layout with a source sidebar, virtual track table, sectioned playlist queue and centered transport bar.
 </p>
 <p align="center">
-  <a href="https://github.com/LeSoviet/LightMusic/releases/latest"><img src="https://img.shields.io/github/v/release/LeSoviet/LightMusic?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
+  <a href="https://github.com/LightSuite/LightMusic/releases/latest"><img src="https://img.shields.io/github/v/release/LightSuite/LightMusic?style=for-the-badge&logo=github&label=release&color=2ea44f" alt="Latest release"></a>
   <a href="#compatibility-and-limitations"><img src="https://img.shields.io/badge/Windows-10%2022H2%20%7C%2011%20x64-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 22H2 and Windows 11 x64"></a>
   <a href="#building"><img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white" alt="C++17"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Framework-Win32-24292F?style=for-the-badge&logo=windows&logoColor=white" alt="Win32"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Audio-WASAPI%20%2F%20Media%20Foundation-7C3AED?style=for-the-badge" alt="WASAPI and Media Foundation audio"></a>
   <a href="#features"><img src="https://img.shields.io/badge/Formats-11%20%28MP3%20to%20AIFF%29-0891B2?style=for-the-badge" alt="11 audio formats"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/LeSoviet/LightMusic?style=for-the-badge&color=blue" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightMusic?style=for-the-badge&color=blue" alt="MIT License"></a>
 </p>
 <p align="center">
   <a href="#demo">Demo</a> -
@@ -68,7 +68,7 @@ Portable single executable, no installer, no service, no admin rights. Native C+
 
 ## Download
 
-Get the latest `LightMusic-v*-win64.zip` from [Releases](https://github.com/LeSoviet/LightMusic/releases/latest), unzip and run `LightMusic.exe`. No installer or admin rights are required.
+Get the latest `LightMusic-v*-win64.zip` from [Releases](https://github.com/LightSuite/LightMusic/releases/latest), unzip and run `LightMusic.exe`. No installer or admin rights are required.
 
 - The zip contains the portable executable plus `README.md`, `LICENSE`, `docs\screenshots`, `scripts`, `resources`, `src` and `third_party` (sources to rebuild).
 - Data is stored per user in `%APPDATA%\LightMusic`.
