@@ -99,15 +99,31 @@ not acceptable behavior.
 - `AppSettings` in `src/core/settings.*` is the only persisted state:
   `playlist_sidebar`, `sidebar_width`, `playlist_sidebar_width` (both sidebar
   splitter widths, logical px, clamped), `explorer_view` (default OFF),
-  `visible_columns` (never zero), `library_roots`, sort, volume, shuffle/repeat,
-  window rect.
+  `window_maximized`, `zoom_percent` (90-110, default 100 = classic 110%
+  scale), `visible_columns` (never zero), `youtube_visible_columns` (default
+  `0x1F`), `youtube_search_visible_columns` (default `0x107`),
+  `radio_visible_columns` (default `0x23`, allowed `0x2F`),
+  `library_column_widths`, `explorer_column_widths`, `playlist_column_widths`,
+  `youtube_column_widths`, `youtube_search_column_widths`,
+  `radio_column_widths`, `library_roots`, sort, volume, shuffle/repeat, window
+  rect. Each new column-bearing view adds its own mask + widths pair with the
+  same clamp/fallback tests.
 - `%APPDATA%\LightMusic\config.ini` and `library.cache` writes are atomic
   (temp + replace in `src/platform/storage.*`). Never hardcode paths.
 - Explorer mode is optional: standard Library view must stay fully functional
   with `explorer_view=0`; never make path-based browsing mandatory.
 - Column visibility: toggling from the header menu persists immediately and
   keeps at least one column visible; layout, paint, hit-test, marquee and
-  column menu must all agree on the visible column set.
+  column menu must all agree on the visible column set. **Every table must
+  support column resize + visibility menu + auto-fit/default widths + per-view
+  persistence** (see `skills/lightmusic-ui/SKILL.md` Column system); never
+  disable resizing/selection for a source view.
+- Search/save UX is one shared lifecycle across sources (see UI skill): the
+  search box transforms per source, searching/playing never auto-saves,
+  previews are unsaved (`youtube_preview_`), explicit `Save`/`Rename`/`Delete`
+  pane-header actions manage saved items, and `Library | Explorer` appears
+  only in local views. Any new online source implements the whole lifecycle in
+  one pass with tests; do not ship per-source one-off variants.
 - Playlist is the right sidebar; `Queue` is not a left source or a main view.
 - LightAPO integration is read-only (never write LightAPO files); opening
   LightAPO sends `WM_APP + 12` (`WM_SHOW_EXISTING`) so its own thread shows and
@@ -150,9 +166,19 @@ not acceptable behavior.
 - 10 required formats: MP3, WAV, FLAC, AAC, M4A, ALAC, WMA, MP2, OGG (stb_vorbis),
   AIFF (own reader). Keep `open_audio_decoder` fallback order and Unicode paths.
 - Playback runs off the UI thread; UI never blocks on decode/scan/I/O.
+- Playback error rule: a failed track (YouTube download/decode or local
+  decoder error) calls `skip_after_error()`: advance to the next queue row and
+  stop if none remain, with a queue-length guard so all-failing queues cannot
+  loop. Radio failures keep the existing failed-station marking instead.
+- Radio playback replaces the right queue with that single station row
+  (`play_radio_station`); stopping radio or Next/Prev clears the live queue row.
+  Radio gain uses `rg_default_db`; YouTube ReplayGain analysis resolves the
+  cached `.m4a` and is pre-analysed in the download worker.
+- Dialog EDIT fix: size the prompt via `layout_prompt()` before `EM_SETSEL` /
+  `SetFocus` (otherwise long prefilled names show only their tail).
 - Tests: `scripts\build.bat` must end with `TEST_OK <n> checks` and `BUILD_OK`.
   Add or update tests for any core logic change (explorer, settings, library,
-  queue, formatting, cache, tags).
+  queue, formatting, cache, tags, YouTube/radio URL/JSON parsing, column masks).
 
 ## Definition of Done (all required)
 
@@ -164,3 +190,8 @@ not acceptable behavior.
 - [ ] No double-tinted selection, no stale hit rect, no leftover temp/test
       data or helper processes; DWM window animations remain enabled.
 - [ ] Docs (`AGENTS.md`, `plan.md`, skills) updated when behavior changes.
+- [ ] For UX/feature work: the full analogous matrix was implemented and
+      verified proactively in one pass (all tables: resize + visibility menu +
+      persistence; all sources: search → preview/play unsaved → Save → Rename →
+      Delete; sidebar/marker/queue/minimal/empty/running/error states), not
+      only the specific surface named in the request.

@@ -36,13 +36,88 @@ UI change as done based only on compilation or "it looked fine after a second".
 
 ### Input and hit testing
 - All clickable rects come from the same layout as paint. After a layout change
-  re-test every affected hit target (toolbar, search, chip, toggle, sidebar,
-  playlist, transport, list header/rows/scrollbar, splitters).
+  re-test every affected hit target (toolbar, search, chip, toggle, pane-header
+  actions, sidebar tabs, playlist, transport, list header/rows/scrollbar,
+  splitters).
 - Press/drag state clears on capture loss, mouse leave, focus loss and destroy.
 - Volume: 5-step snapping, wheel ±5, floating percentage pill while dragging
   and ~1.2 s after a change, clamped inside the bar.
+- Sidebar hover hit changes must compare every hit discriminator (`kind`, root,
+  child, playlist, **youtube**, smart_kind, smart_index); missing one leaves
+  the previous row highlighted or hides hover.
 - Right-click header opens the checkable column menu; Explorer mode keeps
   folders before files; folders open, files play.
+
+### Column system (every table, every source)
+- **No table may ship with columns locked by default.** Every table gets drag
+  resize on header borders, a visibility menu (right-click header + `Columns`
+  button in Minimal), auto-fit/default widths, and per-view persistence in
+  `AppSettings`. At least one column always stays visible.
+- Adapted presets and persistence keys:
+  - Local library: `visible_columns` + `library_column_widths` (`# Title Artist
+    Album Duration Format Bitrate Size Path`); Explorer: `explorer_column_widths`.
+  - YouTube playlist: `youtube_visible_columns` + `youtube_column_widths`
+    (`# Title Channel Playlist Duration`).
+  - YouTube search: `youtube_search_visible_columns` +
+    `youtube_search_column_widths` (`# Playlist Channel Link`).
+  - Radio / RadioSearch: `radio_visible_columns` + `radio_column_widths`
+    (`# Station Tags Country Format`; default `# Station Format`).
+  - Queue / playlist sidebar: `playlist_column_widths` + shared mask
+    (`# Title Artist Album Duration Format`).
+- Column labels, visibility masks, resize hit-testing, header menu, paint and
+  persistence must come from the same per-view source of truth. New views adopt
+  the whole matrix in one pass (resize + menu + persistence + tests), not only
+  the one table mentioned in feedback.
+
+### Search, preview, save, edit and delete UX (standard for every source)
+- The toolbar search box transforms with the active source: local views filter
+  live as you type; YouTube views search playlists on Enter; Radio views search
+  stations on Enter. Each search state has its own query string, placeholder
+  (`Search library` / `Search YouTube playlists` / `Search radio stations`),
+  clear/Esc handling, running indicator in the pane header, transport status
+  and source-specific empty-state copy.
+- **Playing or opening a search result never auto-saves it to the sidebar.**
+  YouTube search double-click opens a temporary preview view (`youtube_preview_`)
+  that is not persisted and does not appear in the sidebar; the pane header
+  shows `Save Playlist`. Radio search double-click plays immediately; selecting
+  a result shows `Save Station` (hidden when already in My Radios/defaults).
+- **Saved-item management lives in the pane header:** saved YouTube playlists
+  show `Rename...` and `Delete`; `My Radios` rows show `Rename...` and `Delete`
+  when selected. Destructive actions confirm through `confirm_dialog`; renames
+  use `prompt_text`. Right-click menus mirror the same actions.
+- Pane-header actions (`ID_HEADER_ACTION1/2`) are right-aligned before the
+  toggle/title, hidden when not applicable, recomputed on selection/view/state
+  changes, and the title's `right_limit` reserves their width. `Library |
+  Explorer` is only shown in local views (hidden in Radio/YouTube headers).
+- Any new online source must implement this full lifecycle in one pass:
+  search → play/preview unsaved → explicit save → rename → delete (confirm) →
+  persistence → empty/running/error states → tests.
+
+### Sidebar, playback markers and queue semantics
+- Sidebar has a fixed top `Local | Radio | YouTube` segmented switch
+  (`SourceSidebar::set_tab`), auto-selected from the view mode; only the active
+  source's rows scroll below it. Each online source keeps its `Search ...` row
+  above its saved items; `+` is the only add button.
+- Playing source marker: solid `theme.accent` icon + semibold label, no filled
+  row background, no hardcoded colors. YouTube playlist rows use the solid play
+  glyph (`glyph::kPlaySolid`); radio/local rows tint their existing icon.
+- The currently playing row paints animated 3-bar equalizer bars in both the
+  main table (`TrackList`) and the queue table (`PlaylistSidebar`, narrow and
+  Minimal full-width); paused shows the solid play glyph. Animation ticks on the
+  100 ms timer and invalidates only the current row rects.
+- Playing a radio station replaces the right queue with that single station row
+  (no stale local/YouTube track marked current); stopping radio or Next/Prev
+  clears the live queue row. ReplayGain on-the-fly analysis resolves YouTube
+  `youtube:` paths to the cached file; radio streams use `rg_default_db` (never
+  a stale queue track's gain).
+
+### Dialogs and edit fields
+- Size child controls (`layout_prompt`) before `EM_SETSEL`/`SetFocus`; an EDIT
+  selected while still at its 10 px creation size scrolls to the end and clips
+  long prefilled names to their tail.
+- EDIT controls are unthemed (`SetWindowTheme(edit, L"", L"")`) so
+  `WM_CTLCOLOREDIT` paints background+text in one pass; parent dialogs keep
+  `WS_CLIPCHILDREN`.
 
 ### Text, spacing, colors
 - 4/8/12/16 logical px spacing; >= 8 px between controls/blocks; 12 px list
@@ -83,8 +158,16 @@ Run this for **every** UI change. Do not skip steps because a diff looks small.
    - Transport hover: hover play/pause and capture (halo visible, no stuck glow
      after moving away).
    - Right playlist: double-click row jumps, Delete removes, Clear empties.
-   - Column menu: right-click header, toggle columns off/on, verify reflow and
-     persistence in config.ini.
+   - Column system (any new view): drag-resize a column border, right-click the
+     header (and use `Columns` in Minimal), toggle columns off/on, verify
+     reflow and persistence in config.ini; verify radio, YouTube playlist,
+     YouTube search, local and queue tables all expose it.
+   - Source search/save lifecycle (if touched): run a directory search, verify
+     the running indicator, preview/play without saving, save from the pane
+     header, rename/delete a saved item, and confirm the sidebar/preview state
+     matches.
+   - Prompt dialogs: open Rename on an item with a long name and verify the
+     whole initial text is visible (not scrolled to its tail).
    - Explorer (if touched): toggle mode, navigate folder via double-click and
      breadcrumb/Up, filter, verify Library mode untouched with `explorer_view=0`.
    - LightAPO chip (if touched): click with LightAPO hidden in tray; it must

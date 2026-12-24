@@ -31,7 +31,8 @@ web runtime, no installer required and no cloud or telemetry.
 
 ### Non-goals (initial)
 
-- Streaming services, online metadata, scrobbling, lyrics, visualizers, skins.
+- Streaming services (exception: optional YouTube playlist import via external
+  `yt-dlp`, cached locally), online metadata, scrobbling, lyrics, visualizers, skins.
 - Video playback, CD ripping, tag editing, podcast management, casting.
 - APO/DSP, EQ or limiter of its own (that is LightAPO's job).
 - Installer, Windows service, driver or admin requirement.

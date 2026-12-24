@@ -29,7 +29,8 @@ with LightAPO when installed.
 - `src\main.cpp` - `wWinMain`: DPI awareness, `--minimized`, single-instance
   mutex (`Local\LightMusic.SingleInstance`), GDI+/DirectWrite init, loop.
 - `src\app.*` - application controller: settings, library roots, background
-  scan, cache, playback queue, LightAPO status polling, tray.
+  scan, cache, playback queue, LightAPO status polling, tray, imported YouTube
+  playlists and their background import/download workers.
 - `src\core\` - pure logic, unit-tested:
   - `track.*` - `Track` metadata struct and display fallbacks.
   - `tags.*` - fast header tag readers (ID3v1/v2, VorbisComment, MP4 ilst,
@@ -47,6 +48,12 @@ with LightAPO when installed.
   - `settings.*` - `AppSettings` INI parse/format (`playlist_sidebar`,
     `sidebar_width`, `playlist_sidebar_width`, `explorer_view`, `minimal_mode`,
     `visible_columns`, `imported_file`).
+  - `youtube.*` - pure YouTube URL parsing, `youtube:<videoId>` track paths,
+    yt-dlp listing parsing (JSON-escaped fields) and `youtube_playlists.txt`
+    serialization.
+  - `radio_search.*` - Radio Browser API path/percent-encoding and a small
+    JSON parser for `/json/stations/search` (keeps checked, non-HLS MP3/AAC
+    streams; ignores OGG/Opus/FLAC/WMA and broken stations).
 - `src\platform\` - Win32 integration:
   - `util.*` - QPC time, paths, file helpers.
   - `storage.*` - `%APPDATA%\LightMusic\config.ini` and `library.cache`
@@ -61,6 +68,16 @@ with LightAPO when installed.
   - `player.*` - worker thread, WASAPI shared-mode output, seek, volume,
     pause/resume, track-end notification, optional next-file preload.
   - `lightapo_bridge.*` - optional LightAPO detection/status/open; read-only.
+  - `youtube_store.*` - load/save imported YouTube playlists under
+    `%APPDATA%\LightMusic\youtube_playlists.txt`.
+  - `radio_browser.*` - HTTPS GET via WinHTTP against
+    `all.api.radio-browser.info` (fallback `de1.api.radio-browser.info`),
+    blocking worker call; no API key or extra dependency.
+  - `youtube_ytdlp.*` - locates/auto-downloads `yt-dlp.exe` (Unlicense) into
+    `%LOCALAPPDATA%\LightMusic\youtube\tools`, fetches flat playlist metadata
+    and downloads `bestaudio[ext=m4a]` into
+    `%LOCALAPPDATA%\LightMusic\youtube\cache`. Blocking calls only from
+    background workers; never blocks the UI thread.
 - `src\ui\` - custom-drawn Win32 UI:
   - `theme.*` - Windows light/dark + accent palette, reload on setting change.
   - `text.*` / `gfx.*` - DirectWrite text and DIB canvas helpers.
@@ -144,7 +161,65 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - Never write LightAPO files (`config.txt`, `active_profile.txt`) from
   LightMusic; integration is read-only (Tier 1).
 - LightAPO is always optional: when absent, no chip, no errors, no slowdown.
+- YouTube playback uses the optional external `yt-dlp.exe` (never bundled):
+  prefer `yt-dlp.exe` next to LightMusic.exe, then
+  `%LOCALAPPDATA%\LightMusic\youtube\tools\yt-dlp.exe`, then PATH; download it
+  on demand on a worker. Remote tracks are `Track::path = youtube:<videoId>`,
+  play from the local cache file, and restore from the playlist store; never
+  pass `youtube:` paths to the player directly. Keep playlist order as the
+  default view sort (`youtube_sort_column_ = -1`). While in a YouTube view
+  (`App::youtube_view_active()`), the toolbar search box edits
+  `youtube_query_` and Enter runs `start_youtube_search()` (worker + drain);
+  results are `ViewMode::YouTubeSearch` rows whose Track::path is the
+  canonical playlist URL; double-click opens the playlist as a **preview**
+  (`youtube_preview_`, not saved) and the pane-header `Save Playlist` action
+  persists it (`save_youtube_preview()`). Saved playlists show `Rename...` /
+  `Delete` pane-header actions. The `YOUTUBE` sidebar always shows
+  `Search playlists...` (opens that search view even with zero imported
+  playlists and focuses the search box); playlists are added through the header
+  `+` or `Save Playlist` from a preview (no `Add playlist...` row). The sidebar has
+  a fixed top `Local | Radio | YouTube` tab switch (`SourceSidebar::set_tab`,
+  auto-selected when the view mode changes) that shows only that source's
+  sections; only the rows below the tabs scroll. ReplayGain on-the-fly
+  analysis resolves `youtube:` tracks to their cached file and keys results by
+  the track path; the download worker pre-analyses so gain applies from the
+  first sample. Radio streams never inherit a queue track's gain; they use the
+  ReplayGain default value (`rg_default_db`).
+  `TrackList::set_youtube_mode(1|2)` locks the adapted column presets
+  (playlist: `# Title Channel Playlist Duration`; search:
+  `# Playlist Channel Link`); column resizing works and persists in
+  `youtube_column_widths` / `youtube_search_column_widths`, while the column
+  visibility menu stays disabled in these views. Playback errors (YouTube
+  download/decode failures, local decoder failures) call `skip_after_error()`:
+  advance to the next queue row, with a queue-length guard so all-failing
+  queues stop cleanly instead of looping.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
+- Minimal mode keeps the toolbar search field (local filter; YouTube playlist
+  search in YouTube views; radio station search in Radio views; local typing
+  reveals the library pane) and adds a
+  `Columns` button opening the column selector for the visible table (library,
+  YouTube or queue). Radio search mirrors YouTube search:
+  `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
+  plays via `play_radio_station` without saving, and the Radio tab keeps
+  `Search stations...` above `LightMusic Radios` / `My Radios`. Radio columns
+  (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
+  Tags / Country / Format` (default `# / Station / Format`) and are resizable
+  via `show_radio_column_menu`. Selecting a search result shows `Save Station`
+  (hidden once saved) and `My Radios`/`My Radios` rows show `Rename...` /
+  `Delete` pane-header actions (`ID_HEADER_ACTION1/2`). Playing a radio station
+  replaces the right queue with that single station row (so the queue never
+  shows a stale local/YouTube track as current); stopping/Next/Prev on radio
+  clears the queue. The sidebar playing marker also covers searched stations
+  (`SidebarSelection::RadioSearch`) and previewed YouTube playlists
+  (`SidebarSelection::YouTubeSearch`).
+  The sidebar marks the playing source (YouTube playlist,
+  radio group, local folder root/child) by tinting its row icon with
+  `theme.accent` and bolding the label (never hardcode colors; solid accent
+  icon only, no filled row background; YouTube playlist rows use the solid
+  play glyph `glyph::kPlaySolid`). The currently playing row paints animated
+  3-bar equalizer bars (`TrackList` and `PlaylistSidebar`) driven by
+  `MainWindow::playing_phase_` on the 100 ms timer, invalidating only the
+  current row rects; paused/stopped rows show the solid play glyph.
 - Spacing scale 4/8/12/16 logical px; >= 8 px between controls/cards; never
   crowd edges. Text hierarchy: titles, section headers, body/values, hints,
   status must be visually distinct.
