@@ -86,6 +86,7 @@ public:
     static constexpr int kMinThumbLogical = 28;
 
     void set_dpi(int dpi);
+    void set_fonts(const UiFonts& fonts); // scales rows/columns with the chosen font size
     void set_bounds(const RECT& bounds); // header + rows area
     void set_visible_columns(uint32_t mask);
     uint32_t visible_columns() const { return visible_mask_; }
@@ -149,6 +150,8 @@ private:
     bool column_visible(int column) const;
 
     int dpi_ = 96;
+    UiFonts fonts_{};
+    double font_scale_ = 1.0;
     RECT bounds_{};
     RECT columns_[COL_COUNT]{};
     int row_h_ = 26;

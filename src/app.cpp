@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwctype>
+#include <limits>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -16,7 +17,10 @@
 #include <shobjidl.h>
 
 #include "cache.h"
+#include "decoder.h"
 #include "format.h"
+#include "options_dialog.h"
+#include "shell_integration.h"
 #include "scan.h"
 #include "storage.h"
 #include "tags.h"
@@ -77,6 +81,57 @@ bool stat_file(const std::wstring& path, uint64_t& size, int64_t& mtime)
                 ? static_cast<int64_t>((ticks.QuadPart - epoch) / 10000000ull)
                 : 0;
     return true;
+}
+
+// Slider percent (0..100, 5-step) to linear gain. Logarithmic mode uses a
+// square law so low slider positions stay finely controllable.
+float volume_gain_from_percent(int percent, bool logarithmic)
+{
+    const float t = static_cast<float>(std::clamp(percent, 0, 100)) / 100.0f;
+    return logarithmic ? t * t : t;
+}
+
+double db_to_linear(double db)
+{
+    return std::pow(10.0, db / 20.0);
+}
+
+// On-the-fly ReplayGain estimate: RMS level of up to the first 120 seconds,
+// normalized to -18 dBFS RMS. Returns NaN when the file cannot be decoded.
+double analyse_track_gain_db(const std::wstring& path)
+{
+    std::wstring error;
+    std::unique_ptr<AudioDecoder> dec = open_audio_decoder(path, error);
+    if (!dec)
+        return std::numeric_limits<double>::quiet_NaN();
+    const DecodedFormat fmt = dec->format();
+    if (fmt.sample_rate == 0 || fmt.channels == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const uint64_t max_frames = static_cast<uint64_t>(fmt.sample_rate) * 120;
+    std::vector<float> buf(8192 * fmt.channels);
+    double sum_sq = 0.0;
+    uint64_t samples = 0;
+    uint64_t frames = 0;
+    while (frames < max_frames) {
+        const int got = dec->read(buf.data(), 8192);
+        if (got <= 0)
+            break;
+        const size_t count = static_cast<size_t>(got) * fmt.channels;
+        for (size_t i = 0; i < count; ++i) {
+            const double v = buf[i];
+            sum_sq += v * v;
+        }
+        samples += count;
+        frames += static_cast<uint64_t>(got);
+    }
+    dec->close();
+    if (samples == 0)
+        return std::numeric_limits<double>::quiet_NaN();
+    const double ms = sum_sq / static_cast<double>(samples);
+    if (!(ms > 1e-12))
+        return 0.0;
+    const double rms_db = 10.0 * std::log10(ms);
+    return std::clamp(-18.0 - rms_db, -30.0, 18.0);
 }
 
 void reveal_path(const std::wstring& path)
@@ -175,6 +230,15 @@ const std::vector<Track>& App::active_tracks() const
     return library_.tracks();
 }
 
+std::shared_ptr<const std::vector<Track>> App::active_snapshot() const
+{
+    if (view_mode_ == ViewMode::SavedPlaylist)
+        return playlist_library_.snapshot();
+    if (view_mode_is_smart(view_mode_))
+        return smart_library_.snapshot();
+    return library_.snapshot();
+}
+
 bool App::row_is_current(size_t row) const
 {
     if (settings_.explorer_view)
@@ -237,10 +301,7 @@ size_t App::queue_size() const
 
 const Track* App::queue_track(size_t index) const
 {
-    const std::vector<Track>& items = queue_.items();
-    if (index >= items.size())
-        return nullptr;
-    return &items[index];
+    return queue_.track_at(index);
 }
 
 int App::queue_current_index() const
@@ -298,6 +359,7 @@ bool App::init(HINSTANCE instance, bool start_minimized)
 
     if (!load_settings(settings_))
         settings_ = AppSettings{};
+    theme_ = load_theme(settings_.theme_mode);
     settings_.volume = std::clamp(settings_.volume, 0, 100);
     settings_.repeat_mode = std::clamp(settings_.repeat_mode, 0, 2);
     settings_.sort_column = std::clamp(settings_.sort_column, 0, 5);
@@ -324,7 +386,6 @@ bool App::init(HINSTANCE instance, bool start_minimized)
             remapped.push_back(std::move(track));
         }
         library_.set_tracks(std::move(remapped));
-        cached_tracks_ = library_.tracks();
         invalidate_smart_groups();
     }
     saved_playlists_ = load_all_playlists();
@@ -337,14 +398,44 @@ bool App::init(HINSTANCE instance, bool start_minimized)
             int current = session.current_index;
             if (current < 0 || current >= static_cast<int>(session.tracks.size()))
                 current = 0;
-            queue_.set_items(std::move(session.tracks), current);
+            bool restored_from_snapshot = false;
+            // Reuse the library snapshot when every restored path still exists
+            // there, so a restart keeps only indices instead of duplicating all
+            // Track metadata. Missing paths fall back to the owned queue.
+            if (const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+                snapshot && !snapshot->empty()) {
+                std::unordered_map<std::wstring, uint32_t> index_by_path;
+                index_by_path.reserve(snapshot->size() * 2 + 8);
+                for (size_t i = 0; i < snapshot->size(); ++i) {
+                    index_by_path.emplace(playlist_path_key((*snapshot)[i].path),
+                                          static_cast<uint32_t>(i));
+                }
+                std::vector<uint32_t> indices;
+                indices.reserve(session.tracks.size());
+                bool all_found = true;
+                for (const Track& track : session.tracks) {
+                    const auto it = index_by_path.find(playlist_path_key(track.path));
+                    if (it == index_by_path.end()) {
+                        all_found = false;
+                        break;
+                    }
+                    indices.push_back(it->second);
+                }
+                if (all_found) {
+                    queue_.set_snapshot_items(snapshot, indices, current);
+                    restored_from_snapshot = true;
+                }
+            }
+            if (!restored_from_snapshot)
+                queue_.set_items(std::move(session.tracks), current);
             if (queue_.current()) {
                 restore_position_path_ = queue_.current()->path;
                 restore_position_sec_ = session.position_sec;
             }
         }
     }
-    player_.set_volume(static_cast<float>(settings_.volume) / 100.0f);
+    player_.set_volume(volume_gain_from_percent(settings_.volume, settings_.log_volume));
+    player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
     volume_before_mute_ = settings_.volume > 0 ? settings_.volume : 80;
 
     if (settings_.explorer_view)
@@ -358,10 +449,17 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     apply_window_theme(main_window_.hwnd(), theme_);
     main_window_.on_view_changed(false, true);
 
-    tray_.add(main_window_.hwnd(),
-              main_window_.tray_icon() ? main_window_.tray_icon()
-                                        : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
-              L"LightMusic");
+    apply_tray_visibility();
+    if (settings_.shortcut_start_menu)
+        shell_integration::apply_shortcut(true, true);
+    if (settings_.shortcut_desktop)
+        shell_integration::apply_shortcut(false, true);
+    shell_integration::ensure_openwith_registration();
+    if (HWND hwnd = main_window_.hwnd()) {
+        RegisterHotKey(hwnd, kHotkeyPlayPause, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE);
+        RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);
+        RegisterHotKey(hwnd, kHotkeyPrev, MOD_NOREPEAT, VK_MEDIA_PREV_TRACK);
+    }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
 
@@ -385,6 +483,9 @@ void App::shutdown()
         player_.stop();
         taskbar_buttons_.shutdown();
         if (main_window_.hwnd()) {
+            UnregisterHotKey(main_window_.hwnd(), kHotkeyPlayPause);
+            UnregisterHotKey(main_window_.hwnd(), kHotkeyNext);
+            UnregisterHotKey(main_window_.hwnd(), kHotkeyPrev);
             KillTimer(main_window_.hwnd(), kTickTimerId);
             if (tray_.added())
                 tray_.remove();
@@ -480,9 +581,113 @@ void App::update_tray_icon()
         tray_.update_icon(icon);
 }
 
+float App::replaygain_linear_gain(const Track& track)
+{
+    if (!settings_.replaygain_enabled)
+        return 1.0f;
+    const AppSettings& s = settings_;
+    double db = 0.0;
+    bool have = false;
+    if (s.replaygain_use_tags) {
+        if (s.replaygain_album_source && track.has_replaygain_album) {
+            db = track.replaygain_album_gain_db + s.replaygain_preamp_tags_db;
+            have = true;
+        } else if (track.has_replaygain_track) {
+            db = track.replaygain_track_gain_db + s.replaygain_preamp_tags_db;
+            have = true;
+        }
+    }
+    if (!have && s.replaygain_analyse_on_fly) {
+        auto it = rg_analysis_cache_.find(track.path);
+        if (it == rg_analysis_cache_.end()) {
+            const double analysed = analyse_track_gain_db(track.path);
+            if (!std::isnan(analysed)) {
+                rg_analysis_cache_.emplace(track.path, analysed);
+                it = rg_analysis_cache_.find(track.path);
+            }
+        }
+        if (it != rg_analysis_cache_.end()) {
+            db = it->second + s.replaygain_preamp_analyse_db;
+            have = true;
+        }
+    }
+    if (!have)
+        db = s.replaygain_default_db;
+    return static_cast<float>(std::clamp(db_to_linear(db), 0.0, 8.0));
+}
+
+void App::apply_audio_settings()
+{
+    player_.set_volume(volume_gain_from_percent(settings_.volume, settings_.log_volume));
+    player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
+    if (const Track* current = queue_.current())
+        player_.set_track_gain(replaygain_linear_gain(*current));
+}
+
+void App::show_options_dialog()
+{
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
+        return;
+    if (HWND existing = FindWindowW(L"LightMusic.OptionsWindow", nullptr)) {
+        ShowWindow(existing, SW_SHOWNORMAL);
+        SetForegroundWindow(existing);
+        return;
+    }
+    auto on_change = [this, hwnd](const AppSettings& next) {
+        const AppSettings old = settings_;
+        settings_ = next;
+        save_settings_now();
+        if (old.theme_mode != next.theme_mode) {
+            theme_ = load_theme(settings_.theme_mode);
+            apply_window_theme(hwnd, theme_);
+            main_window_.apply_themed_icons(theme_);
+            update_tray_icon();
+            if (taskbar_buttons_.initialized())
+                update_taskbar_buttons(true);
+            main_window_.invalidate_all();
+        }
+        if (old.zoom_percent != next.zoom_percent)
+            main_window_.on_font_scale_changed();
+        if (old.tray_enabled != next.tray_enabled)
+            apply_tray_visibility();
+        const bool audio_changed =
+            old.log_volume != next.log_volume || old.fade_enabled != next.fade_enabled ||
+            old.fade_seconds != next.fade_seconds ||
+            old.replaygain_enabled != next.replaygain_enabled ||
+            old.replaygain_default_db != next.replaygain_default_db ||
+            old.replaygain_analyse_on_fly != next.replaygain_analyse_on_fly ||
+            old.replaygain_preamp_analyse_db != next.replaygain_preamp_analyse_db ||
+            old.replaygain_use_tags != next.replaygain_use_tags ||
+            old.replaygain_preamp_tags_db != next.replaygain_preamp_tags_db ||
+            old.replaygain_album_source != next.replaygain_album_source;
+        if (audio_changed)
+            apply_audio_settings();
+    };
+    ::show_options_dialog(hwnd, theme_, main_window_.fonts(), main_window_.dpi(), settings_,
+                          on_change);
+}
+
+void App::apply_tray_visibility()
+{
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
+        return;
+    if (settings_.tray_enabled) {
+        if (!tray_.added()) {
+            tray_.add(hwnd,
+                      main_window_.tray_icon() ? main_window_.tray_icon()
+                                                : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
+                      L"LightMusic");
+        }
+    } else if (tray_.added()) {
+        tray_.remove();
+    }
+}
+
 void App::on_system_theme_changed()
 {
-    theme_ = load_theme();
+    theme_ = load_theme(settings_.theme_mode);
     apply_window_theme(main_window_.hwnd(), theme_);
     main_window_.apply_themed_icons(theme_);
     update_tray_icon();
@@ -495,10 +700,7 @@ void App::on_taskbar_created()
 {
     if (!main_window_.hwnd())
         return;
-    tray_.add(main_window_.hwnd(),
-              main_window_.tray_icon() ? main_window_.tray_icon()
-                                        : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
-              L"LightMusic");
+    apply_tray_visibility();
     if (main_window_.is_visible()) {
         taskbar_buttons_.shutdown();
         update_taskbar_buttons(true);
@@ -530,7 +732,7 @@ void App::update_taskbar_buttons(bool force)
             return;
         force = true;
     }
-    const PlayerInfo info = player_.info();
+    const PlayerFastInfo info = player_.info_fast();
     const bool has_queue = !queue_.empty();
     const bool playing = info.state == PlayerState::Playing;
     taskbar_buttons_.update(has_queue, playing, theme_.text, force);
@@ -550,10 +752,9 @@ void App::rescan()
         return;
     }
     if (settings_.library_roots.empty() && settings_.imported_files.empty()) {
-        cached_tracks_.clear();
         library_.clear();
         invalidate_smart_groups();
-        save_library_cache(cached_tracks_);
+        save_library_cache(library_.tracks());
         recompute_view();
         main_window_.on_view_changed(true, false);
         return;
@@ -570,32 +771,34 @@ void App::start_scan_worker()
     std::vector<std::wstring> roots = settings_.library_roots;
     std::vector<std::wstring> imported = settings_.imported_files;
     scan_thread_ = std::thread(&App::scan_worker, this, generation, std::move(roots),
-                               std::move(imported));
+                               std::move(imported), library_.snapshot());
     main_window_.invalidate_header();
 }
 
 void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
-                      std::vector<std::wstring> imported)
+                      std::vector<std::wstring> imported,
+                      std::shared_ptr<const std::vector<Track>> snapshot)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
-    // cached_tracks_ is read-only while this worker runs: the UI thread only
-    // replaces it after joining us in App::on_scan_done.
+    // Shared immutable snapshot: no full-library copy is kept for rescans.
+    static const std::vector<Track> kEmptyTracks;
+    const std::vector<Track>& cached_tracks = snapshot ? *snapshot : kEmptyTracks;
     std::unordered_map<std::wstring, size_t> cache_index;
-    cache_index.reserve(cached_tracks_.size() * 2 + 8);
-    for (size_t i = 0; i < cached_tracks_.size(); ++i)
-        cache_index.emplace(playlist_path_key(cached_tracks_[i].path), i);
+    cache_index.reserve(cached_tracks.size() * 2 + 8);
+    for (size_t i = 0; i < cached_tracks.size(); ++i)
+        cache_index.emplace(playlist_path_key(cached_tracks[i].path), i);
 
     // Tracks included once by case-insensitive path, across roots and imported.
     std::unordered_set<std::wstring> seen;
-    seen.reserve(cached_tracks_.size() + imported.size() + 16);
+    seen.reserve(cached_tracks.size() + imported.size() + 16);
 
     auto try_cached = [&](const std::wstring& path, const std::wstring& key, int64_t root_id,
                           Track& out) -> bool {
         auto it = cache_index.find(key);
-        if (it == cache_index.end() || it->second >= cached_tracks_.size())
+        if (it == cache_index.end() || it->second >= cached_tracks.size())
             return false;
-        const Track& cached = cached_tracks_[it->second];
+        const Track& cached = cached_tracks[it->second];
         uint64_t size = 0;
         int64_t mtime = 0;
         if (!stat_file(path, size, mtime) || size != cached.file_size ||
@@ -684,11 +887,11 @@ void App::on_scan_done()
     }
 
     if (fresh) {
-        cached_tracks_ = std::move(scan_output_);
+        auto snapshot = std::make_shared<const std::vector<Track>>(std::move(scan_output_));
         scan_output_.clear();
-        library_.set_tracks(std::vector<Track>(cached_tracks_));
+        library_.set_snapshot(snapshot);
         invalidate_smart_groups();
-        save_library_cache(cached_tracks_);
+        save_library_cache(*snapshot);
         recompute_view();
         main_window_.on_view_changed(true, false);
     }
@@ -869,7 +1072,6 @@ void App::remove_root(size_t index)
             kept.push_back(std::move(copy));
         }
         library_.set_tracks(std::move(kept));
-        cached_tracks_ = library_.tracks();
         invalidate_smart_groups();
     }
 
@@ -1051,9 +1253,10 @@ void App::ensure_smart_groups()
     if (!smart_groups_dirty_)
         return;
     const std::vector<Track>& tracks = library_.tracks();
-    smart_artists_ = build_smart_groups(tracks, SmartGroupKind::Artist);
-    smart_albums_ = build_smart_groups(tracks, SmartGroupKind::Album);
-    smart_genres_ = build_smart_groups(tracks, SmartGroupKind::Genre);
+    const SmartViewOptions options{ &settings_.library_roots, true };
+    smart_artists_ = build_smart_groups(tracks, SmartGroupKind::Artist, options);
+    smart_albums_ = build_smart_groups(tracks, SmartGroupKind::Album, options);
+    smart_genres_ = build_smart_groups(tracks, SmartGroupKind::Genre, options);
     smart_groups_dirty_ = false;
 }
 
@@ -1077,16 +1280,17 @@ std::vector<Track> App::smart_group_tracks(SmartGroupKind kind, const std::wstri
     const std::vector<Track>& tracks = library_.tracks();
     if (tracks.empty())
         return std::vector<Track>();
+    const SmartViewOptions options{ &settings_.library_roots, true };
     std::vector<uint32_t> indices;
     switch (kind) {
     case SmartGroupKind::Artist:
-        indices = tracks_for_artist(tracks, name);
+        indices = tracks_for_artist(tracks, name, options);
         break;
     case SmartGroupKind::Album:
-        indices = tracks_for_album(tracks, name, artist);
+        indices = tracks_for_album(tracks, name, artist, options);
         break;
     case SmartGroupKind::Genre:
-        indices = tracks_for_genre(tracks, name);
+        indices = tracks_for_genre(tracks, name, options);
         break;
     }
     std::vector<Track> out;
@@ -1146,10 +1350,25 @@ void App::open_smart_group(SmartGroupKind kind, const std::wstring& name,
 void App::play_smart_group(SmartGroupKind kind, const std::wstring& name,
                            const std::wstring& artist)
 {
-    std::vector<Track> items = smart_group_tracks(kind, name, artist);
-    if (items.empty())
+    const std::vector<Track>& tracks = library_.tracks();
+    if (tracks.empty())
         return;
-    play_tracks(std::move(items), 0);
+    const SmartViewOptions options{ &settings_.library_roots, true };
+    std::vector<uint32_t> indices;
+    switch (kind) {
+    case SmartGroupKind::Artist:
+        indices = tracks_for_artist(tracks, name, options);
+        break;
+    case SmartGroupKind::Album:
+        indices = tracks_for_album(tracks, name, artist, options);
+        break;
+    case SmartGroupKind::Genre:
+        indices = tracks_for_genre(tracks, name, options);
+        break;
+    }
+    if (indices.empty())
+        return;
+    play_snapshot_tracks(library_.snapshot(), indices, 0);
 }
 
 void App::add_smart_group_to_queue(SmartGroupKind kind, const std::wstring& name,
@@ -1731,6 +1950,11 @@ void App::play_saved_playlist(int index)
     play_tracks(std::move(items), 0);
 }
 
+void App::play_folder(const std::wstring& folder)
+{
+    explorer_play_all(folder);
+}
+
 void App::open_saved_playlist(int index)
 {
     if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
@@ -1897,8 +2121,7 @@ const Track* App::next_queue_track() const
 {
     const int current = queue_.current_index();
     const auto& order = queue_.order();
-    const auto& items = queue_.items();
-    if (current < 0 || order.empty() || items.empty())
+    if (current < 0 || order.empty() || queue_.empty())
         return nullptr;
     int pos = -1;
     for (size_t i = 0; i < order.size(); ++i) {
@@ -1911,13 +2134,15 @@ const Track* App::next_queue_track() const
         return nullptr;
     if (pos + 1 < static_cast<int>(order.size())) {
         const int next = order[static_cast<size_t>(pos) + 1];
-        return next >= 0 && next < static_cast<int>(items.size()) ? &items[static_cast<size_t>(next)]
-                                                                 : nullptr;
+        return next >= 0 && static_cast<size_t>(next) < queue_.size()
+                   ? queue_.track_at(static_cast<size_t>(next))
+                   : nullptr;
     }
     if (queue_.repeat() == RepeatMode::All) {
         const int next = order[0];
-        return next >= 0 && next < static_cast<int>(items.size()) ? &items[static_cast<size_t>(next)]
-                                                                 : nullptr;
+        return next >= 0 && static_cast<size_t>(next) < queue_.size()
+                   ? queue_.track_at(static_cast<size_t>(next))
+                   : nullptr;
     }
     return nullptr;
 }
@@ -1948,7 +2173,7 @@ bool App::play_current()
         main_window_.on_playback_changed();
         return false;
     }
-    player_.set_volume(static_cast<float>(settings_.volume) / 100.0f);
+    apply_audio_settings();
     if (!restore_position_path_.empty()) {
         if (restore_position_path_ == track->path && restore_position_sec_ > 0.0)
             player_.seek(restore_position_sec_);
@@ -1967,16 +2192,18 @@ void App::save_session_now()
 {
     if (!initialized_ || !main_window_.hwnd())
         return;
-    const std::vector<Track>& items = queue_.items();
     const int current = queue_.current_index();
     double position = 0.0;
-    if (current >= 0 && current < static_cast<int>(items.size())) {
+    if (const Track* current_track = queue_.current()) {
         const PlayerInfo info = player_.info();
         if (info.state != PlayerState::Stopped && !info.path.empty() &&
-            info.path == items[static_cast<size_t>(current)].path) {
+            info.path == current_track->path) {
             position = info.position_sec;
         }
     }
+    // Session serialization needs a flat vector of tracks; materialize it only
+    // when actually saving (queue changes / 60 s throttle), not permanently.
+    const std::vector<Track> items = queue_.materialize();
     save_queue_session(items, current, position);
 }
 
@@ -1995,17 +2222,10 @@ void App::play_visible_row(int row)
     }
     if (row < 0 || static_cast<size_t>(row) >= visible_.size())
         return;
-    const std::vector<Track>& tracks = active_tracks();
-    std::vector<Track> items;
-    items.reserve(visible_.size());
-    for (uint32_t idx : visible_) {
-        if (idx < tracks.size())
-            items.push_back(tracks[idx]);
-    }
-    if (items.empty())
+    const std::shared_ptr<const std::vector<Track>> snapshot = active_snapshot();
+    if (!snapshot || snapshot->empty())
         return;
-    const int current = std::clamp(row, 0, static_cast<int>(items.size()) - 1);
-    play_tracks(std::move(items), current);
+    play_snapshot_tracks(snapshot, visible_, row);
 }
 
 void App::play_tracks(std::vector<Track> items, int current)
@@ -2019,7 +2239,28 @@ void App::play_tracks(std::vector<Track> items, int current)
     update_current_row();
     play_current();
     main_window_.on_queue_changed();
-    save_session_now();
+}
+
+void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
+                               const std::vector<uint32_t>& indices, int current)
+{
+    if (!snapshot || snapshot->empty() || indices.empty())
+        return;
+    bool has_valid = false;
+    for (uint32_t index : indices) {
+        if (index < snapshot->size()) {
+            has_valid = true;
+            break;
+        }
+    }
+    if (!has_valid)
+        return;
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    queue_.set_snapshot_items(std::move(snapshot), indices, current);
+    update_current_row();
+    play_current();
+    main_window_.on_queue_changed();
 }
 
 void App::explorer_play_row(int row)
@@ -2030,63 +2271,69 @@ void App::explorer_play_row(int row)
         explorer_enter_folder(explorer_entries_[static_cast<size_t>(row)].full_path);
         return;
     }
-    const std::vector<Track>& tracks = library_.tracks();
-    std::vector<Track> items;
-    items.reserve(explorer_entries_.size());
+    const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+    if (!snapshot)
+        return;
+    std::vector<uint32_t> indices;
+    indices.reserve(explorer_entries_.size());
     int current = -1;
     for (size_t i = 0; i < explorer_entries_.size(); ++i) {
         const ExplorerEntry& entry = explorer_entries_[i];
-        if (entry.is_folder || entry.track_index >= tracks.size())
+        if (entry.is_folder || entry.track_index >= snapshot->size())
             continue;
         if (static_cast<int>(i) == row)
-            current = static_cast<int>(items.size());
-        items.push_back(tracks[entry.track_index]);
+            current = static_cast<int>(indices.size());
+        indices.push_back(entry.track_index);
     }
-    if (items.empty() || current < 0)
+    if (indices.empty() || current < 0)
         return;
-    play_tracks(std::move(items), current);
+    play_snapshot_tracks(snapshot, indices, current);
 }
 
 void App::explorer_play_all(const std::wstring& folder_path)
 {
     if (folder_path.empty())
         return;
-    std::vector<std::pair<std::wstring, Track>> keyed;
-    const std::vector<Track>& tracks = library_.tracks();
-    for (const Track& track : tracks) {
+    const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+    if (!snapshot || snapshot->empty())
+        return;
+    std::vector<std::pair<std::wstring, uint32_t>> keyed;
+    for (size_t i = 0; i < snapshot->size(); ++i) {
+        const Track& track = (*snapshot)[i];
         if (path_is_within_folder(track.path, folder_path))
-            keyed.emplace_back(fold_lower(track.path), track);
+            keyed.emplace_back(fold_lower(track.path), static_cast<uint32_t>(i));
     }
     if (keyed.empty())
         return;
     std::stable_sort(keyed.begin(), keyed.end(),
-                     [](const std::pair<std::wstring, Track>& a,
-                        const std::pair<std::wstring, Track>& b) { return a.first < b.first; });
-    std::vector<Track> items;
-    items.reserve(keyed.size());
-    for (auto& item : keyed)
-        items.push_back(std::move(item.second));
-    play_tracks(std::move(items), 0);
+                     [](const std::pair<std::wstring, uint32_t>& a,
+                        const std::pair<std::wstring, uint32_t>& b) { return a.first < b.first; });
+    std::vector<uint32_t> indices;
+    indices.reserve(keyed.size());
+    for (const auto& item : keyed)
+        indices.push_back(item.second);
+    play_snapshot_tracks(snapshot, indices, 0);
 }
 
 void App::play_queue_row(int row)
 {
-    const std::vector<Track>& items_ref = queue_.items();
-    if (row < 0 || row >= static_cast<int>(items_ref.size()))
+    if (row < 0 || static_cast<size_t>(row) >= queue_.size())
         return;
-    if (row == queue_.current_index() && player_.info().state != PlayerState::Stopped) {
-        if (player_.info().state == PlayerState::Paused) {
-            player_.resume();
-            main_window_.on_playback_changed();
+    if (row == queue_.current_index()) {
+        const PlayerFastInfo info = player_.info_fast();
+        if (info.state != PlayerState::Stopped) {
+            if (info.state == PlayerState::Paused) {
+                player_.resume();
+                main_window_.on_playback_changed();
+            }
+            return;
         }
-        return;
     }
     // Jump within the existing playlist: keep every queue item, rebuild the
     // playback order around the chosen row and play it.
-    std::vector<Track> items = items_ref;
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
-    queue_.set_items(std::move(items), row);
+    queue_.set_current(row);
     update_current_row();
     play_current();
     main_window_.on_queue_changed();
@@ -2150,12 +2397,43 @@ void App::add_to_queue_tracks(const std::vector<Track>& tracks)
     main_window_.invalidate_transport();
 }
 
+std::vector<Track> App::tracks_under_folder(const std::wstring& folder) const
+{
+    std::vector<Track> out;
+    std::wstring prefix = normalize_root(folder);
+    if (prefix.empty())
+        return out;
+    if (prefix.back() != L'\\')
+        prefix.push_back(L'\\');
+    const std::wstring folded_prefix = fold_lower(prefix);
+    for (const Track& track : library_.tracks()) {
+        if (track.path.size() < folded_prefix.size())
+            continue;
+        if (fold_lower(track.path.substr(0, folded_prefix.size())) == folded_prefix)
+            out.push_back(track);
+    }
+    std::sort(out.begin(), out.end(), [](const Track& a, const Track& b) {
+        return fold_lower(a.path) < fold_lower(b.path);
+    });
+    return out;
+}
+
+void App::add_folder_to_queue(const std::wstring& folder)
+{
+    add_to_queue_tracks(tracks_under_folder(folder));
+}
+
+bool App::add_folder_to_saved_playlist(int index, const std::wstring& folder)
+{
+    return add_tracks_to_saved_playlist(index, tracks_under_folder(folder));
+}
+
 void App::remove_queue_row(int row)
 {
     if (row < 0 || row >= static_cast<int>(queue_.size()))
         return;
     const bool was_current = row == queue_.current_index();
-    const bool was_active = player_.info().state != PlayerState::Stopped;
+    const bool was_active = player_.info_fast().state != PlayerState::Stopped;
     queue_.remove_at(static_cast<size_t>(row));
     update_current_row();
     if (was_current && was_active) {
@@ -2175,7 +2453,7 @@ void App::clear_queue()
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
     status_error_.clear();
-    if (player_.info().state != PlayerState::Stopped)
+    if (player_.info_fast().state != PlayerState::Stopped)
         stop_playback();
     update_current_row();
     main_window_.on_queue_changed();
@@ -2184,7 +2462,7 @@ void App::clear_queue()
 
 void App::toggle_play_pause()
 {
-    const PlayerInfo info = player_.info();
+    const PlayerFastInfo info = player_.info_fast();
     if (info.state == PlayerState::Playing) {
         player_.pause();
         main_window_.on_playback_changed();
@@ -2202,10 +2480,9 @@ void App::toggle_play_pause()
         return;
     }
     if (!queue_.empty()) {
-        std::vector<Track> items = queue_.items();
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
-        queue_.set_items(std::move(items), 0);
+        queue_.set_current(0);
         play_current();
         main_window_.on_queue_changed();
     }
@@ -2234,7 +2511,7 @@ void App::next_track()
 
 void App::prev_track()
 {
-    const PlayerInfo info = player_.info();
+    const PlayerFastInfo info = player_.info_fast();
     if (info.state != PlayerState::Stopped && info.position_sec > 3.0 && queue_.has_current()) {
         player_.seek(0.0);
         main_window_.invalidate_transport();
@@ -2258,10 +2535,16 @@ void App::stop_playback()
 
 void App::seek_to(double seconds)
 {
-    if (player_.info().state == PlayerState::Stopped)
+    if (player_.info_fast().state == PlayerState::Stopped)
         return;
+    // Dragging the seek bar calls this many times per second: never rewrite the
+    // session file here; MainWindow flushes it once on mouse up.
     player_.seek(seconds > 0.0 ? seconds : 0.0);
     main_window_.invalidate_transport();
+}
+
+void App::persist_session()
+{
     save_session_now();
 }
 
@@ -2271,7 +2554,7 @@ void App::set_volume(int volume, bool save)
     settings_.volume = volume;
     if (volume > 0)
         volume_before_mute_ = volume;
-    player_.set_volume(static_cast<float>(volume) / 100.0f);
+    player_.set_volume(volume_gain_from_percent(volume, settings_.log_volume));
     if (save)
         save_settings_now();
     main_window_.invalidate_transport();
@@ -2384,7 +2667,7 @@ void App::append_tracks_to_queue(std::vector<Track> tracks)
 {
     if (tracks.empty())
         return;
-    if (queue_.empty() && player_.info().state == PlayerState::Stopped) {
+    if (queue_.empty() && player_.info_fast().state == PlayerState::Stopped) {
         play_tracks(std::move(tracks), 0);
         return;
     }
@@ -2398,6 +2681,29 @@ void App::show_drop_status(const std::wstring& message)
 {
     status_error_ = message;
     main_window_.invalidate_transport();
+}
+
+void App::open_external_paths(const std::vector<std::wstring>& paths)
+{
+    std::vector<Track> items;
+    for (const std::wstring& path : paths) {
+        const DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES)
+            continue;
+        if ((attrs & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            for (const std::wstring& file : list_audio_files(path)) {
+                Track track;
+                if (inspect_audio_file(file, -1, track))
+                    items.push_back(std::move(track));
+            }
+        } else {
+            Track track;
+            if (inspect_audio_file(path, -1, track))
+                items.push_back(std::move(track));
+        }
+    }
+    if (!items.empty())
+        play_tracks(std::move(items), 0);
 }
 
 void App::on_files_dropped(const DropTarget& target,
@@ -2472,14 +2778,48 @@ void App::on_files_dropped(const DropTarget& target,
 // Timer, tray, transport state
 // ---------------------------------------------------------------------------
 
-TransportState App::transport_state() const
+void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fast) const
 {
-    TransportState state;
+    // Track changes / format changes are infrequent: copy the full player info
+    // once here instead of on every transport paint.
     const PlayerInfo info = player_.info();
-    state.player_state = info.state;
-    state.position_sec = info.position_sec;
+    cached_transport_.now_title = track_display_title(track);
+    cached_transport_.now_artist = track_display_artist(track);
+    cached_transport_.now_path = track.path;
+    const bool same_track = !info.path.empty() && info.path == track.path;
+    const uint32_t sample_rate = (same_track && info.sample_rate > 0) ? info.sample_rate
+                                                                     : track.sample_rate;
+    const uint32_t channels = (same_track && info.channels > 0) ? info.channels : track.channels;
+    std::wstring ext = (same_track && !info.format_ext.empty()) ? info.format_ext
+                                                                : track.format_ext;
+    if (ext.empty()) {
+        const size_t slash = track.path.find_last_of(L"\\/");
+        const size_t dot = track.path.find_last_of(L'.');
+        if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
+            ext = track.path.substr(dot + 1);
+    }
+    ext = upper_ascii(ext);
+    const std::wstring audio = format_audio_info(sample_rate, channels, track.bits_per_sample);
+    if (!ext.empty() && !audio.empty())
+        cached_transport_.info_line = ext + L" \u00B7 " + audio;
+    else if (!ext.empty())
+        cached_transport_.info_line = ext;
+    else
+        cached_transport_.info_line = audio;
+    cached_transport_track_ = &track;
+    cached_transport_has_strings_ = true;
+    cached_transport_revision_ = queue_.revision();
+    cached_transport_media_seq_ = fast.media_seq;
+}
+
+const TransportState& App::transport_state() const
+{
+    const PlayerFastInfo fast = player_.info_fast();
+    TransportState& state = cached_transport_;
+    state.player_state = fast.state;
+    state.position_sec = fast.position_sec;
     const Track* current = queue_.current();
-    state.duration_sec = info.duration_sec > 0.0 ? info.duration_sec
+    state.duration_sec = fast.duration_sec > 0.0 ? fast.duration_sec
                                                  : (current ? current->duration_sec : 0.0);
     state.has_track = current != nullptr;
     state.has_queue = !queue_.empty();
@@ -2488,30 +2828,21 @@ TransportState App::transport_state() const
     state.queue_view = settings_.playlist_sidebar || settings_.minimal_mode;
     state.volume = settings_.volume;
     state.error = status_error_;
-    if (current) {
-        state.now_title = track_display_title(*current);
-        state.now_artist = track_display_artist(*current);
-        state.now_path = current->path;
-        const bool same_track = !info.path.empty() && info.path == current->path;
-        const uint32_t sample_rate = (same_track && info.sample_rate > 0) ? info.sample_rate
-                                                                         : current->sample_rate;
-        const uint32_t channels = (same_track && info.channels > 0) ? info.channels : current->channels;
-        std::wstring ext = (same_track && !info.format_ext.empty()) ? info.format_ext
-                                                                    : current->format_ext;
-        if (ext.empty()) {
-            const size_t slash = current->path.find_last_of(L"\\/");
-            const size_t dot = current->path.find_last_of(L'.');
-            if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash))
-                ext = current->path.substr(dot + 1);
+    const uint64_t revision = queue_.revision();
+    if (!current) {
+        if (cached_transport_has_strings_) {
+            state.now_title.clear();
+            state.now_artist.clear();
+            state.now_path.clear();
+            state.info_line.clear();
+            cached_transport_track_ = nullptr;
+            cached_transport_has_strings_ = false;
+            cached_transport_revision_ = revision;
+            cached_transport_media_seq_ = fast.media_seq;
         }
-        ext = upper_ascii(ext);
-        const std::wstring audio = format_audio_info(sample_rate, channels, current->bits_per_sample);
-        if (!ext.empty() && !audio.empty())
-            state.info_line = ext + L" \u00B7 " + audio;
-        else if (!ext.empty())
-            state.info_line = ext;
-        else
-            state.info_line = audio;
+    } else if (!cached_transport_has_strings_ || cached_transport_revision_ != revision ||
+               cached_transport_media_seq_ != fast.media_seq || cached_transport_track_ != current) {
+        rebuild_transport_strings(*current, fast);
     }
     return state;
 }
@@ -2538,11 +2869,15 @@ void App::on_timer()
     if (player_.take_track_finished())
         advance_and_play(true);
 
-    const PlayerInfo info = player_.info();
-    if (!info.error.empty() && info.error != last_player_error_) {
-        last_player_error_ = info.error;
-        status_error_ = info.error;
-        main_window_.invalidate_transport();
+    const PlayerFastInfo info = player_.info_fast();
+    if (info.error_seq != last_player_error_seq_) {
+        last_player_error_seq_ = info.error_seq;
+        const PlayerInfo full = player_.info();
+        if (!full.error.empty() && full.error != last_player_error_) {
+            last_player_error_ = full.error;
+            status_error_ = full.error;
+            main_window_.invalidate_transport();
+        }
     }
     if (info.state == PlayerState::Stopped && was_active_) {
         was_active_ = false;
@@ -2553,7 +2888,7 @@ void App::on_timer()
     }
 
     // LightAPO status: every 2 s when installed, every 5 s when absent.
-    const int interval = lightapo_.installed ? 20 : 50;
+    const int interval = lightapo_.installed ? 50 : 300;
     if (tick_counter_ % interval == 0)
         refresh_lightapo(false);
 
@@ -2565,7 +2900,10 @@ void App::on_timer()
     // Keep the session (current track + position) fresh even if the process is
     // terminated abruptly by a rebuild/update.
     if (info.state == PlayerState::Playing) {
-        if (++session_save_ticks_ >= 20) {
+        // Session snapshot is ~1 MB for a big queue: keep crash recovery fresh
+        // every 60 s instead of rewriting it every 2 s (disk churn on UI thread).
+        // Track changes, pause/seek/queue edits still save immediately.
+        if (++session_save_ticks_ >= 600) {
             session_save_ticks_ = 0;
             save_session_now();
         }
@@ -2584,7 +2922,7 @@ void App::show_tray_menu()
     open_spec.is_default = true;
     const std::vector<ThemedMenuSpec> specs = {
         open_spec,
-        { player_.info().state == PlayerState::Playing ? L"Pause" : L"Play", CMD_PLAY_PAUSE },
+        { player_.info_fast().state == PlayerState::Playing ? L"Pause" : L"Play", CMD_PLAY_PAUSE },
         { L"Next", CMD_NEXT },
         { L"Previous", CMD_PREVIOUS },
         { L"", 0, true },

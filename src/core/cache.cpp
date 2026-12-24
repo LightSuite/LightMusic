@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <limits>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -9,7 +10,7 @@
 
 namespace {
 
-constexpr size_t kFieldCount = 17;
+constexpr size_t kFieldCount = 19;
 constexpr size_t kStringFieldCount = 7;
 
 void append_codepoint_utf8(std::string& out, uint32_t cp)
@@ -303,6 +304,15 @@ std::string serialize_library_cache(const std::vector<Track>& tracks)
         append_i64(out, track.mtime_unix);
         out.push_back('\t');
         append_i64(out, track.root_id);
+        out.push_back('\t');
+        // ReplayGain stored as milli-dB; std::numeric_limits<int64_t>::min() marks an absent tag.
+        append_i64(out, track.has_replaygain_track
+                            ? static_cast<int64_t>(std::llround(track.replaygain_track_gain_db * 1000.0))
+                            : std::numeric_limits<int64_t>::min());
+        out.push_back('\t');
+        append_i64(out, track.has_replaygain_album
+                            ? static_cast<int64_t>(std::llround(track.replaygain_album_gain_db * 1000.0))
+                            : std::numeric_limits<int64_t>::min());
         out.push_back('\n');
     }
     return out;
@@ -384,6 +394,8 @@ bool deserialize_library_cache(const std::string& data, std::vector<Track>& out_
         track.genre = unescape_to_wide(fields[5]);
         track.format_ext = unescape_to_wide(fields[6]);
 
+        int64_t rg_track_mdb = 0;
+        int64_t rg_album_mdb = 0;
         if (!parse_int_exact<uint32_t>(fields[7], track.track_no) ||
             !parse_int_exact<uint32_t>(fields[8], track.year) ||
             !parse_int_exact<uint32_t>(fields[9], track.sample_rate) ||
@@ -393,8 +405,18 @@ bool deserialize_library_cache(const std::string& data, std::vector<Track>& out_
             !parse_double_exact(fields[13], track.duration_sec) ||
             !parse_int_exact<uint64_t>(fields[14], track.file_size) ||
             !parse_int_exact<int64_t>(fields[15], track.mtime_unix) ||
-            !parse_int_exact<int64_t>(fields[16], track.root_id)) {
+            !parse_int_exact<int64_t>(fields[16], track.root_id) ||
+            !parse_int_exact<int64_t>(fields[17], rg_track_mdb) ||
+            !parse_int_exact<int64_t>(fields[18], rg_album_mdb)) {
             return false;
+        }
+        if (rg_track_mdb != std::numeric_limits<int64_t>::min()) {
+            track.has_replaygain_track = true;
+            track.replaygain_track_gain_db = static_cast<double>(rg_track_mdb) / 1000.0;
+        }
+        if (rg_album_mdb != std::numeric_limits<int64_t>::min()) {
+            track.has_replaygain_album = true;
+            track.replaygain_album_gain_db = static_cast<double>(rg_album_mdb) / 1000.0;
         }
         tracks.push_back(std::move(track));
     }

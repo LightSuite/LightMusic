@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app_icon.h"
 #include "format.h"
 
 namespace {
@@ -13,6 +14,12 @@ bool point_in(const RECT& r, POINT pt)
 }
 
 } // namespace
+
+Transport::~Transport()
+{
+    if (fallback_icon_)
+        DestroyIcon(fallback_icon_);
+}
 
 int Transport::snap_volume(int volume)
 {
@@ -34,7 +41,7 @@ void Transport::set_bounds(const RECT& bounds)
 
 void Transport::relayout()
 {
-    rc_prev_ = rc_play_ = rc_next_ = rc_stop_ = RECT{};
+    rc_prev_ = rc_play_ = rc_next_ = RECT{};
     rc_shuffle_ = rc_repeat_ = rc_queue_ = RECT{};
     rc_volume_icon_ = rc_volume_hit_ = rc_volume_line_ = RECT{};
     rc_title_ = rc_elapsed_ = rc_seek_hit_ = rc_seek_line_ = rc_total_ = rc_info_ = RECT{};
@@ -48,9 +55,9 @@ void Transport::relayout()
     const int margin = S(16);
     const int gap = S(16);
 
-    // Right cluster, right to left: volume slider, speaker, queue, repeat,
-    // shuffle, then stop (transport secondary). Vertically centred on the bar
-    // (logical height 92).
+    // Right cluster, right to left: volume slider, speaker, queue toggle.
+    // Shuffle/Repeat live in the centre cluster next to Prev/Next.
+    // Vertically centred on the bar (logical height 92).
     const int cy_right = top + S(46);
     int r = right - margin;
     rc_volume_line_ = { r - S(84), cy_right - S(10), r, cy_right + S(10) };
@@ -60,13 +67,7 @@ void Transport::relayout()
                        rc_volume_line_.right + S(8), cy_right + S(14) };
     r = rc_volume_icon_.left - S(12);
     rc_queue_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
-    r = rc_queue_.left - S(8);
-    rc_repeat_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
-    r = rc_repeat_.left - S(8);
-    rc_shuffle_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
-    r = rc_shuffle_.left - S(12);
-    rc_stop_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
-    const int right_block_left = rc_stop_.left;
+    const int right_block_left = rc_queue_.left;
 
     // Centred column: responsive width, clamped so it never overlaps the right
     // cluster or squeezes the now-playing block out of existence.
@@ -86,14 +87,15 @@ void Transport::relayout()
         col_right = std::min(col_max_right, col_left + center_w);
     }
 
-    // Transport cluster (Prev / PlayPause / Next) is strictly symmetric around
-    // the bar centre: PlayPause is centred on cx, Prev/Next sit at equal
-    // distances with 12 logical px edge gaps. Stop lives in the right cluster
-    // so the focal Play button stays optically centred.
+    // Transport cluster is strictly symmetric around the bar centre:
+    // PlayPause centred on cx, Prev/Next at equal distances, Shuffle just
+    // left of Prev and Repeat just right of Next (standard player layout).
     const int cy_ctrl = top + S(33);
     rc_prev_ = { cx - S(70), cy_ctrl - S(18), cx - S(34), cy_ctrl + S(18) };
     rc_play_ = { cx - S(22), cy_ctrl - S(22), cx + S(22), cy_ctrl + S(22) };
     rc_next_ = { cx + S(34), cy_ctrl - S(18), cx + S(70), cy_ctrl + S(18) };
+    rc_shuffle_ = { cx - S(110), cy_ctrl - S(16), cx - S(78), cy_ctrl + S(16) };
+    rc_repeat_ = { cx + S(78), cy_ctrl - S(16), cx + S(110), cy_ctrl + S(16) };
 
     // Seek row under the transport buttons: elapsed, slider, total.
     // 11 px below the play button, 10 px above the bottom edge.
@@ -120,8 +122,6 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::PlayPause;
     if (point_in(rc_next_, pt))
         return TransportControl::Next;
-    if (point_in(rc_stop_, pt))
-        return TransportControl::Stop;
     if (point_in(rc_shuffle_, pt))
         return TransportControl::Shuffle;
     if (point_in(rc_repeat_, pt))
@@ -206,8 +206,6 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
     transport_button(rc_prev_, glyph::kPrev, state.has_queue, TransportControl::Prev);
     transport_button(rc_next_, glyph::kNext, state.has_queue, TransportControl::Next);
-    transport_button(rc_stop_, glyph::kStop, state.player_state != PlayerState::Stopped,
-                     TransportControl::Stop);
 
     // Play / Pause: largest accent circle, multi-ring halo on hover.
     {
@@ -280,7 +278,28 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             const int cover_top = std::clamp(block_cy - cover_edge / 2, min_top, max_top);
             const RECT cover_rect{ title_left, cover_top, title_left + cover_edge,
                                    cover_top + cover_edge };
-            if (cover_art_.paint(canvas, theme, state.now_path, cover_rect, 4)) {
+            bool shown = cover_art_.paint(canvas, theme, state.now_path, cover_rect, 4);
+            if (!shown) {
+                // No embedded/sidecar art: show the themed app icon instead
+                // of an empty slot (cached per accent + pixel size).
+                const int edge_px = cover_rect.right - cover_rect.left;
+                if (!fallback_icon_ || fallback_accent_ != theme.accent || fallback_px_ != edge_px) {
+                    if (fallback_icon_)
+                        DestroyIcon(fallback_icon_);
+                    fallback_icon_ = create_themed_app_icon(theme, edge_px);
+                    fallback_accent_ = theme.accent;
+                    fallback_px_ = edge_px;
+                }
+                if (fallback_icon_) {
+                    canvas.sync_gdi();
+                    DrawIconEx(canvas.dc(), cover_rect.left - canvas.origin_x(),
+                               cover_rect.top - canvas.origin_y(), fallback_icon_, edge_px,
+                               edge_px, 0, nullptr, DI_NORMAL);
+                    GdiFlush();
+                    shown = true;
+                }
+            }
+            if (shown) {
                 const int shift = cover_edge + S(10);
                 const int new_title_left = std::min(title_left + shift, title_right);
                 title_area = { new_title_left, rc_title_.top, std::max(new_title_left, title_right),
@@ -294,6 +313,8 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         }
     }
 
+    std::wstring info_text = state.info_line;
+    bool artist_inline = false;
     {
         const int avail = title_area.right - title_area.left;
         if (state.now_title.empty()) {
@@ -301,16 +322,31 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                         theme.text2);
         } else {
             const SIZE ts = canvas.text_size(fonts.body_strong, state.now_title);
-            const int tw = std::min<int>(ts.cx, std::max(0, avail));
-            RECT title_rect{ title_area.left, title_area.top, title_area.left + tw + S(1),
-                             title_area.bottom };
-            canvas.text(fonts.body_strong, state.now_title, title_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            if (!state.now_artist.empty() && tw + S(24) < avail) {
-                RECT artist_rect{ title_area.left + tw + S(12), title_area.top, title_area.right,
-                                  title_area.bottom };
+            if (!state.now_artist.empty()) {
+                const SIZE as = canvas.text_size(fonts.body, state.now_artist);
+                artist_inline =
+                    static_cast<int>(ts.cx) + S(20) + static_cast<int>(as.cx) <= avail;
+                if (!artist_inline) {
+                    // Larger font sizes: keep the title readable and move the
+                    // artist onto the info line with the format details.
+                    info_text = state.now_artist;
+                    if (!state.info_line.empty())
+                        info_text += L" \u00B7 " + state.info_line;
+                }
+            }
+            if (artist_inline) {
+                const int tw = std::min<int>(ts.cx, std::max(0, avail));
+                RECT title_rect{ title_area.left, title_area.top, title_area.left + tw + S(1),
+                                 title_area.bottom };
+                canvas.text(fonts.body_strong, state.now_title, title_rect,
+                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                RECT artist_rect{ title_area.left + tw + S(12), title_area.top,
+                                  title_area.right, title_area.bottom };
                 canvas.text(fonts.body, state.now_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
                             theme.text2);
+            } else {
+                canvas.text(fonts.body_strong, state.now_title, title_area,
+                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
             }
         }
     }
@@ -351,8 +387,8 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     if (!state.error.empty()) {
         canvas.text(fonts.small_strong, state.error, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.bad);
-    } else if (!state.info_line.empty()) {
-        canvas.text(fonts.small, state.info_line, info_area, DT_LEFT | DT_END_ELLIPSIS,
+    } else if (!info_text.empty()) {
+        canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.text2);
     }
 

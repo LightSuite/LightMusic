@@ -1,6 +1,7 @@
 #include "playlist_prompt.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwchar>
 #include <vector>
 
@@ -21,6 +22,7 @@ struct PromptState {
     HWND edit = nullptr;
     HBRUSH edit_brush = nullptr;
     HFONT edit_font = nullptr;
+    int edit_line_h = 16;
     Theme theme;
     UiFonts fonts;
     int dpi = 96;
@@ -52,11 +54,28 @@ int button_at(const PromptState* state, POINT pt)
 {
     if (point_in(state->rc_close, pt))
         return 3;
+    if (!state->confirm_mode && point_in(state->rc_edit_frame, pt))
+        return 0;
     if (point_in(state->rc_ok, pt))
         return 1;
     if (point_in(state->rc_cancel, pt))
         return 2;
     return 0;
+}
+
+int line_height_for(HFONT font)
+{
+    if (!font)
+        return 16;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        return 16;
+    HGDIOBJ old = SelectObject(dc, font);
+    TEXTMETRICW tm{};
+    GetTextMetricsW(dc, &tm);
+    SelectObject(dc, old);
+    DeleteDC(dc);
+    return tm.tmHeight;
 }
 
 // Greedy word wrap for confirmation messages (DirectWrite here is NO_WRAP).
@@ -129,14 +148,17 @@ void layout_prompt(PromptState* state)
     state->rc_close = { std::max(0, w - S(46)), 0, w, caption_h };
 
     int y = caption_h + S(14);
-    const int label_h = state->confirm_mode
-                            ? std::max(1, static_cast<int>(state->message_lines.size())) * S(20)
-                            : S(20);
-    state->rc_label = { pad, y, std::max(pad, w - pad), y + label_h };
-    y += label_h + S(8);
-    state->rc_edit_frame = { pad, y, std::max(pad, w - pad), y + S(34) };
-    state->rc_edit = { pad + S(2), y + S(2), std::max(pad + S(2), w - pad - S(2)), y + S(32) };
-    y += (state->confirm_mode ? 0 : S(34)) + S(16);
+    if (state->confirm_mode) {
+        const int label_h =
+            std::max(1, static_cast<int>(state->message_lines.size())) * S(20);
+        state->rc_label = { pad, y, std::max(pad, w - pad), y + label_h };
+        y += label_h + S(16);
+    } else {
+        state->rc_label = { pad, y, std::max(pad, w - pad), y + S(20) };
+        y += S(20) + S(8);
+        state->rc_edit_frame = { pad, y, std::max(pad, w - pad), y + S(34) };
+        y += S(34) + S(16);
+    }
     const int cancel_left = std::max(pad, w - pad - btn_w);
     const int cancel_right = std::max(pad, w - pad);
     state->rc_cancel = { cancel_left, y, cancel_right, y + btn_h };
@@ -144,10 +166,19 @@ void layout_prompt(PromptState* state)
     const int ok_right = std::max(pad, cancel_left - gap);
     state->rc_ok = { ok_left, y, ok_right, y + btn_h };
     if (state->edit) {
-        MoveWindow(state->edit, state->rc_edit.left, state->rc_edit.top,
-                   std::max(1, static_cast<int>(state->rc_edit.right - state->rc_edit.left)),
-                   std::max(1, static_cast<int>(state->rc_edit.bottom - state->rc_edit.top)), FALSE);
+        // Single-line EDIT ignores EM_SETRECT and draws text from the top of
+        // its client area: size the child to the font line height and centre
+        // it vertically inside the painted frame.
+        const RECT& f = state->rc_edit_frame;
+        const int inset_x = S(8);
+        const int frame_h = static_cast<int>(f.bottom - f.top);
+        const int eh = std::min(frame_h - S(4), state->edit_line_h + S(2));
+        const int ew = std::max(1, static_cast<int>(f.right - f.left) - 2 * inset_x);
+        const int ex = f.left + inset_x;
+        const int ey = f.top + (frame_h - eh) / 2;
+        MoveWindow(state->edit, ex, ey, ew, std::max(1, eh), FALSE);
     }
+    state->rc_edit = state->rc_edit_frame;
     (void)h;
 }
 
@@ -203,6 +234,14 @@ LRESULT CALLBACK edit_subclass_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM l
         // Swallow the translated Enter/Esc characters so the edit does not beep.
         if (wparam == L'\r' || wparam == L'\n' || wparam == 27)
             return 0;
+    } else if (msg == WM_ERASEBKGND && state && state->edit_brush) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        FillRect(reinterpret_cast<HDC>(wparam), &rc, state->edit_brush);
+        return 1;
+    } else if (msg == WM_SETFOCUS || msg == WM_KILLFOCUS) {
+        if (state && state->hwnd)
+            InvalidateRect(state->hwnd, nullptr, FALSE);
     } else if (msg == WM_NCDESTROY) {
         RemoveWindowSubclass(hwnd, edit_subclass_proc, id);
     }
@@ -250,19 +289,18 @@ void paint_prompt(PromptState* state, HDC dc)
         const int line_h = S(20);
         for (const std::wstring& line : state->message_lines) {
             RECT lr{ state->rc_label.left, line_y, state->rc_label.right, line_y + line_h };
-            canvas.text(state->fonts.body, line, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text(state->fonts.body, line, lr, DT_CENTER | DT_END_ELLIPSIS, theme.text);
             line_y += line_h;
         }
     } else {
         canvas.text(state->fonts.body_strong, state->label, state->rc_label,
                     DT_LEFT | DT_END_ELLIPSIS, theme.text);
+        const bool focused = GetFocus() == state->edit;
+        const int ring = focused ? std::max(1, S(2)) : 1;
+        canvas.ring(state->rc_edit_frame.left, state->rc_edit_frame.top,
+                    state->rc_edit_frame.right, state->rc_edit_frame.bottom, S(4), ring,
+                    focused ? theme.accent : theme.border, theme.control);
     }
-
-    const bool focused = GetFocus() == state->edit;
-    const int ring = focused ? std::max(1, S(2)) : 1;
-    canvas.ring(state->rc_edit_frame.left, state->rc_edit_frame.top, state->rc_edit_frame.right,
-                state->rc_edit_frame.bottom, S(6), ring,
-                focused ? theme.accent : theme.border, theme.control);
 
     // OK button (accent primary).
     {
@@ -271,7 +309,7 @@ void paint_prompt(PromptState* state, HDC dc)
         const COLORREF fill = down ? style_accent_pressed(theme)
                                    : (hot ? style_accent_hover(theme) : theme.accent);
         canvas.round_fill(state->rc_ok.left, state->rc_ok.top, state->rc_ok.right,
-                          state->rc_ok.bottom, S(6), fill);
+                          state->rc_ok.bottom, S(4), fill);
         canvas.text(state->fonts.button, state->ok_label, state->rc_ok, DT_CENTER,
                     theme.on_accent);
     }
@@ -282,7 +320,7 @@ void paint_prompt(PromptState* state, HDC dc)
         const COLORREF fill = down ? style_press_fill(theme)
                                    : (hot ? style_hover_fill(theme) : theme.control);
         canvas.boxed(state->rc_cancel.left, state->rc_cancel.top, state->rc_cancel.right,
-                     state->rc_cancel.bottom, S(6), fill, theme.border);
+                     state->rc_cancel.bottom, S(4), fill, theme.border);
         canvas.text(state->fonts.button, L"Cancel", state->rc_cancel, DT_CENTER, theme.text);
     }
     canvas.end(0, 0);
@@ -480,11 +518,12 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
     state.ok_label = ok_label.empty() ? L"OK" : ok_label;
     state.out = out_text;
     state.edit_brush = CreateSolidBrush(theme.control);
-    const int font_px = std::max(9, MulDiv(13, dpi, 96));
+    const int font_px = std::max(9, static_cast<int>(std::lround(state.fonts.body.pixel_size)));
     state.edit_font = CreateFontW(-font_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                   DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
                                   CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE,
                                   state.fonts.body.face.c_str());
+    state.edit_line_h = line_height_for(state.edit_font);
 
     // Borderless popup with a custom caption (drawn in paint_prompt); the
     // system frame would render as a pre-Windows-11 dialog.
@@ -548,10 +587,6 @@ bool show_prompt_window(HWND owner, const Theme& theme, const std::wstring& titl
                                  nullptr);
     if (state.edit) {
         SendMessageW(state.edit, WM_SETFONT, reinterpret_cast<WPARAM>(state.edit_font), TRUE);
-        const int margin = MulDiv(8, dpi, 96);
-        SendMessageW(state.edit, EM_SETMARGINS,
-                     EC_LEFTMARGIN | EC_RIGHTMARGIN,
-                     MAKELPARAM(margin, margin));
         SendMessageW(state.edit, EM_LIMITTEXT, static_cast<WPARAM>(max_chars), 0);
         SendMessageW(state.edit, EM_SETSEL, 0, -1);
         SetWindowSubclass(state.edit, edit_subclass_proc, 1,

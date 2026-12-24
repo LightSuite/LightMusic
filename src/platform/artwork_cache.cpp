@@ -55,9 +55,14 @@ bool stat_file(const std::wstring& path, uint64_t& size, int64_t& mtime_unix)
     if (path.empty()) {
         return false;
     }
-    const std::wstring ext = lm_extend_path(path);
+    const wchar_t* file_path = path.c_str();
+    std::wstring extended;
+    if (path.size() >= 240) {
+        extended = lm_extend_path(path);
+        file_path = extended.c_str();
+    }
     WIN32_FILE_ATTRIBUTE_DATA data{};
-    if (!GetFileAttributesExW(ext.c_str(), GetFileExInfoStandard, &data)) {
+    if (!GetFileAttributesExW(file_path, GetFileExInfoStandard, &data)) {
         return false;
     }
     if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
@@ -184,6 +189,11 @@ void ArtworkCache::clear()
 {
     entries_.clear();
     map_.clear();
+    last_path_.clear();
+    last_edge_ = 0;
+    last_valid_ = false;
+    last_bitmap_ = nullptr;
+    last_owner_.reset();
 }
 
 size_t ArtworkCache::size() const
@@ -244,16 +254,26 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
     HBITMAP result = nullptr;
     try {
         const int edge = std::clamp(max_edge_px, 16, 1024);
+        if (last_valid_ && edge == last_edge_ && path == last_path_)
+            return last_owner_ ? last_owner_->bitmap : nullptr;
+        auto remember = [&](HBITMAP bmp, BitmapPtr owner) {
+            last_path_ = path;
+            last_edge_ = edge;
+            last_valid_ = true;
+            last_bitmap_ = bmp;
+            last_owner_ = std::move(owner);
+            return bmp;
+        };
         uint64_t file_size = 0;
         int64_t mtime_unix = 0;
         if (!stat_file(path, file_size, mtime_unix)) {
-            return nullptr;
+            return remember(nullptr, BitmapPtr());
         }
         const Key track_key{path, file_size, mtime_unix, edge};
         HBITMAP cached = nullptr;
         BitmapPtr cached_owner;
         if (lookup_touch(track_key, cached, &cached_owner)) {
-            return cached;
+            return remember(cached, cached_owner);
         }
         if (!ensure_factory()) {
             return nullptr; // COM not initialized; do not cache the failure
@@ -274,7 +294,8 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
                 return nullptr;
             }
             owned->bitmap = bitmap;
-            return insert_entry(track_key, std::move(owned));
+            BitmapPtr keep = owned;
+            return remember(insert_entry(track_key, std::move(owned)), std::move(keep));
         }
 
         // 2. Sidecar fallback in the track's own folder. The sidecar source is
@@ -313,14 +334,14 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
                 }
                 if (have_side && side_bmp != nullptr) {
                     insert_entry(track_key, side_owner);
-                    return side_bmp;
+                    return remember(side_bmp, side_owner);
                 }
             }
         }
 
         // 3. Neither source produced a decodable image: negative entry.
         insert_entry(track_key, BitmapPtr());
-        result = nullptr;
+        result = remember(nullptr, BitmapPtr());
     } catch (...) {
         result = nullptr;
     }

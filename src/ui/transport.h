@@ -33,7 +33,6 @@ enum class TransportControl {
     Prev,
     PlayPause,
     Next,
-    Stop,
     Shuffle,
     Repeat,
     Queue,
@@ -47,6 +46,7 @@ enum class TransportControl {
 // (96 DPI) scaled by the current DPI.
 class Transport {
 public:
+    ~Transport();
     void set_dpi(int dpi);
     void set_bounds(const RECT& bounds); // full bar rect including the 1px top border
     RECT bounds() const { return bounds_; }
@@ -72,7 +72,6 @@ private:
     RECT rc_prev_{};
     RECT rc_play_{};
     RECT rc_next_{};
-    RECT rc_stop_{};
     RECT rc_shuffle_{};
     RECT rc_repeat_{};
     RECT rc_queue_{};
@@ -90,4 +89,10 @@ private:
     // paint() is const while the lookup updates LRU state, and artwork
     // availability is a per-track runtime property applied inside paint().
     mutable CoverArt cover_art_;
+
+    // Cached themed app icon shown when a track has no embedded cover.
+    // Regenerated when the theme accent or the needed pixel size changes.
+    mutable HICON fallback_icon_ = nullptr;
+    mutable COLORREF fallback_accent_ = RGB(0, 0, 0);
+    mutable int fallback_px_ = 0;
 };

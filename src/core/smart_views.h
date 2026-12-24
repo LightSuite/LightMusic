@@ -17,30 +17,48 @@ struct SmartGroup {
     std::wstring sample_path; // first track path for optional thumbnail/debug
 };
 
+// Options for grouping/filtering. When roots are supplied and folder_fallback
+// is on, a missing artist/album tag falls back to the folder structure
+// (parent folder = album, grandparent = artist) inside the grouping layer
+// only; raw tags and the library cache stay untouched.
+struct SmartViewOptions {
+    const std::vector<std::wstring>* roots = nullptr;
+    bool folder_fallback = true;
+};
+
 // Case-insensitive key normalization used for grouping, filtering and sorting:
 // ASCII fast path plus towlower for the rest. Never locale-dependent state.
 std::wstring smart_view_fold_key(const std::wstring& value);
 
-// Groups library tracks case-insensitively:
-// - Artist: display artist = artist, fallback album_artist, fallback
-//   "Unknown Artist".
-// - Album: keyed by (display album, display artist) where display album is
-//   album or "Unknown Album" and display artist is album_artist, fallback
-//   artist, fallback "Unknown Artist". The same album name by different
-//   artists stays separate; tracks without an album are kept under
-//   "Unknown Album".
-// - Genre: display genre = genre, fallback "Unknown Genre".
-// Display casing is the first-seen casing in tracks. Groups are sorted
-// case-insensitively by name, then (albums) by artist, with exact-string
-// tie-breaks for a deterministic order.
-std::vector<SmartGroup> build_smart_groups(const std::vector<Track>& tracks, SmartGroupKind kind);
+// Canonical grouping keys. Generically tolerant of real-world tag mess:
+// whitespace/case/diacritic/punctuation variants collapse, "feat." credits
+// are dropped from artist credits, multi-artist credits are order-insensitive,
+// a leading "The" is ignored for artists/albums, and Various Artists /
+// Unknown spellings map to reserved sentinel keys (never colliding with a
+// real name). Display names are chosen per group by variant voting.
+std::wstring smart_view_artist_key(const std::wstring& raw);
+std::wstring smart_view_album_key(const std::wstring& raw);
+std::wstring smart_view_genre_key(const std::wstring& raw);
+
+// Groups library tracks by canonical key:
+// - Artist: effective artist (artist tag, else album_artist, else folder).
+// - Album: keyed by (effective album, effective album artist) so identical
+//   album names by different artists stay separate.
+// - Genre: effective genre (no folder fallback).
+// Display casing is the winning variant by track count (tags beat folder
+// values; mixed case and non-ASCII win ties). Groups are sorted by canonical
+// key, with exact-string tie-breaks for a deterministic order.
+std::vector<SmartGroup> build_smart_groups(const std::vector<Track>& tracks, SmartGroupKind kind,
+                                           const SmartViewOptions& options = {});
 
 // Filters library tracks belonging to a group identified by display fields.
-// Returned indices point into the original tracks vector in original order.
-// Artist match: display artist (track_display_artist) equals value.
-// Album match: display album equals album AND album display artist equals
-//   artist (album_artist, fallback artist, fallback "Unknown Artist").
-// Genre match: display genre equals value.
-std::vector<uint32_t> tracks_for_artist(const std::vector<Track>& tracks, const std::wstring& artist);
-std::vector<uint32_t> tracks_for_album(const std::vector<Track>& tracks, const std::wstring& album, const std::wstring& artist);
-std::vector<uint32_t> tracks_for_genre(const std::vector<Track>& tracks, const std::wstring& genre);
+// The display strings are canonicalized with the same keys used for
+// grouping, so any spelling variant of the group name matches. Returned
+// indices point into the original tracks vector in original order.
+std::vector<uint32_t> tracks_for_artist(const std::vector<Track>& tracks, const std::wstring& artist,
+                                        const SmartViewOptions& options = {});
+std::vector<uint32_t> tracks_for_album(const std::vector<Track>& tracks, const std::wstring& album,
+                                       const std::wstring& artist,
+                                       const SmartViewOptions& options = {});
+std::vector<uint32_t> tracks_for_genre(const std::vector<Track>& tracks, const std::wstring& genre,
+                                       const SmartViewOptions& options = {});

@@ -2,8 +2,10 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -28,6 +30,16 @@
 #include "transport.h"
 
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
+
+// Global multimedia-key hotkeys (RegisterHotKey on the main window, work while
+// the app is unfocused or hidden in the tray).
+constexpr int kHotkeyPlayPause = 0xA301;
+constexpr int kHotkeyNext = 0xA302;
+constexpr int kHotkeyPrev = 0xA303;
+
+// COPYDATA magic for file paths forwarded from a second instance (e.g. via
+// shell file associations / "Open with") to the running instance.
+inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
@@ -107,6 +119,7 @@ public:
     double view_duration_sec() const { return displayed_duration_; }
     size_t library_count() const { return library_.size(); }
     size_t queue_count() const { return queue_.size(); }
+    uint64_t queue_revision() const { return queue_.revision(); }
     bool has_roots() const { return !settings_.library_roots.empty(); }
     const LightApoStatus& lightapo() const { return lightapo_; }
     std::wstring lightapo_chip_text() const;
@@ -114,7 +127,8 @@ public:
     int64_t folder_root_id() const { return source_root_id_; }
     const std::wstring& folder_prefix() const { return source_folder_prefix_; }
     PlayerInfo player_info() const { return player_.info(); }
-    TransportState transport_state() const;
+    PlayerState player_state() const { return player_.info_fast().state; }
+    const TransportState& transport_state() const;
 
     // Selection helpers for the window.
     const Track* visible_track(int row) const;
@@ -143,11 +157,17 @@ public:
     void explorer_play_row(int row);
     void explorer_play_all(const std::wstring& folder_path);
     void play_tracks(std::vector<Track> items, int current);
+    void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
+                              const std::vector<uint32_t>& indices, int current);
     void play_queue_row(int row);
     void play_next_track(const Track& track);
     void play_next_tracks(const std::vector<Track>& tracks);
     void add_to_queue(const Track& track);
     void add_to_queue_tracks(const std::vector<Track>& tracks);
+    // Library tracks under a folder path (case-insensitive prefix), by path.
+    std::vector<Track> tracks_under_folder(const std::wstring& folder) const;
+    void add_folder_to_queue(const std::wstring& folder);
+    bool add_folder_to_saved_playlist(int index, const std::wstring& folder);
     void remove_queue_row(int row);
     void clear_queue();
     void toggle_play_pause();
@@ -155,6 +175,8 @@ public:
     void prev_track();
     void stop_playback();
     void seek_to(double seconds);
+    // Flushes the queue session to disk (used after a seek drag completes).
+    void persist_session();
     void set_volume(int volume, bool save);
     void toggle_mute();
     void toggle_shuffle();
@@ -181,6 +203,8 @@ public:
     int remove_tracks_from_current_playlist(const std::vector<std::wstring>& paths);
     void play_saved_playlist(int index);
     void open_saved_playlist(int index);
+    // Replaces the queue with the audio files under a folder and plays them.
+    void play_folder(const std::wstring& folder);
 
     // Smart views (Artists / Albums / Genres). Groups are cached per kind and
     // rebuilt lazily after the library changes.
@@ -206,6 +230,9 @@ public:
     void on_files_dropped(const DropTarget& target,
                           const std::vector<std::wstring>& folders,
                           const std::vector<std::wstring>& files);
+    // Plays files/folders handed over from the command line or a second
+    // instance (shell associations): folders expand recursively.
+    void open_external_paths(const std::vector<std::wstring>& paths);
     void reveal_in_explorer(const std::wstring& path);
     void copy_to_clipboard(const std::wstring& text);
     void open_lightapo();
@@ -217,6 +244,9 @@ public:
     void on_main_destroyed();
     void on_system_theme_changed();
     void on_taskbar_created();
+    void show_options_dialog();
+    // Pushes volume curve/fade/ReplayGain settings into the player.
+    void apply_audio_settings();
     void update_tray_icon();
     void on_window_moved_or_resized();
     void save_window_state();
@@ -227,6 +257,8 @@ public:
 private:
     void recompute_view();
     const std::vector<Track>& active_tracks() const;
+    std::shared_ptr<const std::vector<Track>> active_snapshot() const;
+    void rebuild_transport_strings(const Track& track, const PlayerFastInfo& fast) const;
     void sort_saved_playlists();
     int find_saved_playlist(const std::wstring& name) const;
     std::wstring active_saved_playlist_name() const;
@@ -245,9 +277,12 @@ private:
     const Track* next_queue_track() const;
     void advance_and_play(bool natural_end);
     void save_settings_now();
+    float replaygain_linear_gain(const Track& track);
+    void apply_tray_visibility();
     void start_scan_worker();
     void scan_worker(uint64_t generation, std::vector<std::wstring> roots,
-                     std::vector<std::wstring> imported);
+                     std::vector<std::wstring> imported,
+                     std::shared_ptr<const std::vector<Track>> snapshot);
     void stop_scan_thread();
     void refresh_lightapo(bool force);
     void update_taskbar_buttons(bool force = false);
@@ -267,7 +302,6 @@ private:
     Theme theme_;
     AppSettings settings_;
     Library library_;
-    std::vector<Track> cached_tracks_; // snapshot used for rescan reuse (worker reads it)
     PlayQueue queue_;
     Player player_;
     LightApoStatus lightapo_;
@@ -311,11 +345,21 @@ private:
 
     int tick_counter_ = 0;
     int session_save_ticks_ = 0;
+    std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
     int volume_before_mute_ = 80;
     std::wstring status_error_;
     std::wstring last_player_error_;
+    uint64_t last_player_error_seq_ = 0;
+
+    // Cached transport strings (volatile fields are refreshed on every read).
+    mutable TransportState cached_transport_;
+    mutable const Track* cached_transport_track_ = nullptr;
+    mutable bool cached_transport_has_strings_ = false;
+    mutable uint64_t cached_transport_revision_ = 0;
+    mutable uint64_t cached_transport_media_seq_ = 0;
+
     bool was_active_ = false;
     bool quitting_ = false;
     bool window_destroyed_ = false;

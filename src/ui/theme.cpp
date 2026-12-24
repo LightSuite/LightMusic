@@ -39,10 +39,10 @@ bool read_accent_palette(BYTE palette[32])
 
 } // namespace
 
-Theme load_theme()
+Theme load_theme(int theme_mode)
 {
     Theme theme;
-    theme.dark = !system_uses_light_theme();
+    theme.dark = theme_mode == 2 ? true : theme_mode == 1 ? false : !system_uses_light_theme();
 
     if (theme.dark) {
         theme.bg = RGB(32, 32, 32);

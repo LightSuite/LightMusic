@@ -453,41 +453,41 @@ Next iterations (continuing the plan):
 ## Pending checklist (2026-12-24)
 
 ### Sidebar / playlist
-- [ ] Add a whole music folder to the playlist/queue in one action from the
+- [x] Add a whole music folder to the playlist/queue in one action from the
       left sidebar (MUSIC FOLDERS context menu).
-- [ ] Scrollbars (left sidebar and right playlist): wider invisible grab
+- [x] Scrollbars (left sidebar and right playlist): wider invisible grab
       area, thumb expands on hover/drag, hand cursor over the whole scroll
       strip. Hold-drag must work everywhere (track list already does).
 
 ### Minimal mode
-- [ ] Column visibility menu (right-click header) also available in Minimal
+- [x] Column visibility menu (right-click header) also available in Minimal
       mode; Minimal and the right playlist share the same column set from
       `visible_columns`.
 
 ### Options dialog (new, persisted in config.ini)
-- [ ] Logarithmic volume curve on/off.
-- [ ] Track-change fade on/off + duration in seconds.
-- [ ] Tray icon on/off.
-- [ ] Theme: system / light / dark override.
-- [ ] File associations: per-extension list (register/unregister under HKCU).
-- [ ] ReplayGain normalization (AIMP-style): enable, default gain, analyse
+- [x] Logarithmic volume curve on/off.
+- [x] Track-change fade on/off + duration in seconds.
+- [x] Tray icon on/off.
+- [x] Theme: system / light / dark override.
+- [x] File associations: per-extension list (register/unregister under HKCU).
+- [x] ReplayGain normalization (AIMP-style): enable, default gain, analyse
       on-the-fly, track preamp, use-tag-values preamp, source (file/track).
-- [ ] Global font size: small / medium / large.
+- [x] Global font size: small / medium / large.
 
 ### Library organization (generic, any user's tags)
-- [ ] Canonicalize Artists/Albums/Genres grouping: case/diacritic-insensitive
+- [x] Canonicalize Artists/Albums/Genres grouping: case/diacritic-insensitive
       keys, most-common display name, split multiple artists, strip
       "feat." credits from the artist key, merge Unknown/empty variants.
-- [ ] Derive missing artist/album from folder structure (parent = album,
+- [x] Derive missing artist/album from folder structure (parent = album,
       grandparent = artist) as a fallback when tags are absent.
 
 ### Explorer view parity
-- [ ] Explorer file right-click menu = Library track menu (Play, Play Next,
+- [x] Explorer file right-click menu = Library track menu (Play, Play Next,
       Add to Queue, Add to Playlist submenu, Copy Path, Reveal), plus
       Open/Play All for folders.
 
 ### Transport / now playing
-- [ ] No embedded cover: show the themed app icon in the now-playing art
+- [x] No embedded cover: show the themed app icon in the now-playing art
       slot instead of blank.
-- [ ] Remove the Stop button.
-- [ ] Shuffle left of Previous and Repeat right of Next (center cluster).
+- [x] Remove the Stop button.
+- [x] Shuffle left of Previous and Repeat right of Next (center cluster).

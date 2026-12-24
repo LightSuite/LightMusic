@@ -51,6 +51,7 @@ struct SidebarHit {
 class SourceSidebar {
 public:
     void set_dpi(int dpi);
+    void set_font_scale(double scale); // scales row heights with the chosen font size
     void set_bounds(const RECT& bounds);
     void set_roots(const std::vector<std::wstring>& roots);
     void set_playlists(const std::vector<std::wstring>& names,
@@ -169,6 +170,7 @@ private:
     int selected_row_index() const;
 
     int dpi_ = 96;
+    double font_scale_ = 1.0;
     RECT bounds_{};
     std::vector<Root> roots_;
     std::vector<PlaylistItem> playlists_;

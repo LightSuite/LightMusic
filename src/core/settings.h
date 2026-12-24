@@ -19,6 +19,23 @@ struct AppSettings {
     bool explorer_view = false; // optional Explorer (folder) view; default standard library
     bool minimal_mode = false; // playlist-only window (no library)
     uint32_t visible_columns = 0x1FFu; // bitmask of TrackListColumn (bits 0..8), default all
+    int theme_mode = 0; // 0 system, 1 light, 2 dark
+    bool tray_enabled = true; // systray icon shown
+    bool shortcut_start_menu = false; // Start Menu shortcut created
+    bool shortcut_desktop = false;    // Desktop shortcut created
+    bool log_volume = false; // logarithmic volume curve
+    bool fade_enabled = false; // fade between tracks
+    int fade_seconds = 3; // 0..30
+    int zoom_percent = 110; // UI zoom level, 70..130% (110 = default size)
+    // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
+    // present, on-the-fly analysis otherwise, default gain as last resort.
+    bool replaygain_enabled = false;
+    double replaygain_default_db = 0.0;
+    bool replaygain_analyse_on_fly = false;
+    double replaygain_preamp_analyse_db = 0.0;
+    bool replaygain_use_tags = true;
+    double replaygain_preamp_tags_db = 0.0;
+    bool replaygain_album_source = false; // false = track/file gain
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
 };

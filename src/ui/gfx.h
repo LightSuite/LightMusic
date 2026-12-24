@@ -20,14 +20,25 @@ public:
     Canvas(const Canvas&) = delete;
     Canvas& operator=(const Canvas&) = delete;
 
-    bool begin(HDC target, int width, int height, COLORREF background, int dpi);
+    // width/height describe the off-screen surface; origin_x/origin_y let a
+    // small surface cover a dirty sub-rect of the client while all draw calls
+    // keep using absolute client coordinates (they are clipped to the surface).
+    bool begin(HDC target, int width, int height, COLORREF background, int dpi,
+               int origin_x = 0, int origin_y = 0);
     void end(int x, int y);
     void discard();
+
+    // Releases the calling thread's cached off-screen surface. Call before
+    // DirectWrite shutdown (text_shutdown does this) so no render target
+    // outlives the factory.
+    static void release_thread_cache();
 
     int s(int logical) const { return MulDiv(logical, dpi_, 96); }
     int dpi() const { return dpi_; }
     int width() const { return w_; }
     int height() const { return h_; }
+    int origin_x() const { return ox_; }
+    int origin_y() const { return oy_; }
     HDC dc() const { return dc_; }
     void sync_gdi() { GdiFlush(); }
 
@@ -54,5 +65,9 @@ private:
     IDWriteBitmapRenderTarget* text_target_ = nullptr;
     int w_ = 0;
     int h_ = 0;
+    int ox_ = 0;
+    int oy_ = 0;
     int dpi_ = 96;
+    bool using_cache_ = false;
+    bool owns_surface_ = false;
 };

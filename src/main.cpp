@@ -1,4 +1,5 @@
 #include <cwchar>
+#include <vector>
 
 #define WIN32_LEAN_AND_MEAN
 #ifndef NOMINMAX
@@ -67,12 +68,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     InitCommonControlsEx(&controls);
 
     bool start_minimized = false;
+    std::vector<std::wstring> open_paths;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
         for (int i = 1; i < argc; ++i) {
-            if (wcscmp(argv[i], L"--minimized") == 0 || wcscmp(argv[i], L"--tray") == 0)
+            if (wcscmp(argv[i], L"--minimized") == 0 || wcscmp(argv[i], L"--tray") == 0) {
                 start_minimized = true;
+            } else if (argv[i][0] != L'-') {
+                open_paths.emplace_back(argv[i]);
+            }
         }
         LocalFree(argv);
     }
@@ -85,6 +90,31 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             if (IsIconic(existing))
                 ShowWindow(existing, SW_RESTORE);
             PostMessageW(existing, show_message, 0, 0);
+        }
+        if (existing && !open_paths.empty()) {
+            // Forward the paths to the running instance (WM_COPYDATA):
+            // header {magic, count} followed by NUL-separated wide paths.
+            struct Payload {
+                DWORD magic;
+                DWORD count;
+            };
+            std::vector<wchar_t> buffer;
+            Payload header{ static_cast<DWORD>(kLightMusicOpenPathsMagic),
+                            static_cast<DWORD>(open_paths.size()) };
+            const wchar_t* header_ptr = reinterpret_cast<const wchar_t*>(&header);
+            buffer.insert(buffer.end(), header_ptr, header_ptr + sizeof(header) / sizeof(wchar_t));
+            for (const std::wstring& path : open_paths) {
+                buffer.insert(buffer.end(), path.begin(), path.end());
+                buffer.push_back(L'\0');
+            }
+            buffer.push_back(L'\0');
+            COPYDATASTRUCT cds{};
+            cds.dwData = kLightMusicOpenPathsMagic;
+            cds.cbData = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
+            cds.lpData = buffer.data();
+            LRESULT result = 0;
+            SendMessageTimeoutW(existing, WM_COPYDATA, 0, reinterpret_cast<LPARAM>(&cds),
+                                SMTO_ABORTIFHUNG, 5000, reinterpret_cast<PDWORD_PTR>(&result));
         }
         CloseHandle(mutex);
         return 0;
@@ -104,6 +134,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     {
         App app;
         if (app.init(instance, start_minimized)) {
+            if (!open_paths.empty())
+                app.open_external_paths(open_paths);
             MSG msg{};
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 TranslateMessage(&msg);

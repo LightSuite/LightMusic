@@ -98,24 +98,32 @@ struct SortItem {
 
 } // namespace
 
+Library::Library() : tracks_(std::make_shared<const std::vector<Track>>()) {}
+
 void Library::clear()
 {
-    tracks_.clear();
+    tracks_ = std::make_shared<const std::vector<Track>>();
 }
 
 void Library::set_tracks(std::vector<Track>&& tracks)
 {
-    tracks_ = std::move(tracks);
+    tracks_ = std::make_shared<const std::vector<Track>>(std::move(tracks));
+}
+
+void Library::set_snapshot(std::shared_ptr<const std::vector<Track>> snapshot)
+{
+    tracks_ = snapshot ? std::move(snapshot)
+                       : std::make_shared<const std::vector<Track>>();
 }
 
 const std::vector<Track>& Library::tracks() const
 {
-    return tracks_;
+    return *tracks_;
 }
 
 size_t Library::size() const
 {
-    return tracks_.size();
+    return tracks_->size();
 }
 
 void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices) const
@@ -127,8 +135,10 @@ void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices)
     const int column = query.sort_column < 0 || query.sort_column > 5 ? 0 : query.sort_column;
 
     std::vector<SortItem> items;
-    for (size_t i = 0; i < tracks_.size(); ++i) {
-        const Track& track = tracks_[i];
+    const std::vector<Track>& source = *tracks_;
+    items.reserve(source.size());
+    for (size_t i = 0; i < source.size(); ++i) {
+        const Track& track = source[i];
         if (query.root_id >= 0 && track.root_id != query.root_id) {
             continue;
         }
@@ -220,8 +230,8 @@ void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices)
 LibraryStats Library::stats() const
 {
     LibraryStats result;
-    result.track_count = tracks_.size();
-    for (const Track& track : tracks_) {
+    result.track_count = tracks_->size();
+    for (const Track& track : *tracks_) {
         result.total_duration_sec += track.duration_sec;
         result.total_bytes += track.file_size;
     }

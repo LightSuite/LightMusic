@@ -21,6 +21,10 @@ struct Track {
     uint32_t bits_per_sample = 0;
 
     double duration_sec = 0.0;
+    double replaygain_track_gain_db = 0.0;
+    double replaygain_album_gain_db = 0.0;
+    bool has_replaygain_track = false;
+    bool has_replaygain_album = false;
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
     int64_t root_id = -1; // watched library root id, -1 = none

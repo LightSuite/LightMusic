@@ -169,13 +169,12 @@ bool themed_menu_handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
                 canvas.text(fonts.icons_small, L"\uE73E", RECT{ 0, 0, CS(36), h }, DT_CENTER,
                             theme.accent);
             }
+            // Windows draws the native submenu arrow for items with MIIM_SUBMENU;
+            // keep the right margin clear and do not paint a second chevron.
             const int text_right = std::max(CS(36), w - (data->has_submenu ? CS(36) : CS(12)));
             canvas.text(fonts.body, data->text, RECT{ CS(36), 0, text_right, h },
                         DT_LEFT | DT_END_ELLIPSIS, fg);
-            if (data->has_submenu) {
-                canvas.text(fonts.icons_small, glyph::kChevronRight,
-                            RECT{ w - CS(32), 0, w, h }, DT_CENTER, fg2);
-            }
+            (void)fg2;
         }
         canvas.end(dis->rcItem.left, dis->rcItem.top);
         return true;

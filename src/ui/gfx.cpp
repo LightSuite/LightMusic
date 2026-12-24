@@ -1,6 +1,7 @@
 #include "gfx.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 namespace {
@@ -12,6 +13,101 @@ inline uint32_t pixel_value(COLORREF color)
            static_cast<uint32_t>(GetBValue(color));
 }
 
+void release_gdi(HDC& dc, HBITMAP& bitmap, HGDIOBJ& old_bitmap, uint32_t*& pixels,
+                 IDWriteBitmapRenderTarget*& target)
+{
+    if (target) {
+        text_release_render_target(target);
+        target = nullptr;
+    }
+    if (dc) {
+        if (old_bitmap)
+            SelectObject(dc, old_bitmap);
+        if (bitmap)
+            DeleteObject(bitmap);
+        DeleteDC(dc);
+    }
+    dc = nullptr;
+    bitmap = nullptr;
+    old_bitmap = nullptr;
+    pixels = nullptr;
+}
+
+// Owns one GDI DIB surface and its DirectWrite render target. The thread-local
+// cache keeps the common case alive across begin/end calls of the same size.
+struct Surface {
+    HDC dc = nullptr;
+    HBITMAP bitmap = nullptr;
+    HGDIOBJ old_bitmap = nullptr;
+    uint32_t* pixels = nullptr;
+    IDWriteBitmapRenderTarget* target = nullptr;
+    int width = 0;
+    int height = 0;
+
+    void release()
+    {
+        release_gdi(dc, bitmap, old_bitmap, pixels, target);
+        width = 0;
+        height = 0;
+    }
+
+    bool create(HDC reference, int w, int h)
+    {
+        release();
+
+        HDC new_dc = CreateCompatibleDC(reference);
+        if (!new_dc)
+            return false;
+
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = w;
+        info.bmiHeader.biHeight = -h;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        info.bmiHeader.biCompression = BI_RGB;
+
+        void* bits = nullptr;
+        HBITMAP new_bitmap = CreateDIBSection(reference, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+        if (!new_bitmap) {
+            DeleteDC(new_dc);
+            return false;
+        }
+
+        dc = new_dc;
+        bitmap = new_bitmap;
+        pixels = static_cast<uint32_t*>(bits);
+        old_bitmap = SelectObject(dc, bitmap);
+        target = text_create_render_target(dc, w, h);
+        width = w;
+        height = h;
+        return true;
+    }
+
+    bool prepare(HDC reference, int w, int h)
+    {
+        if (dc && width == w && height == h) {
+            if (!target && pixels)
+                target = text_create_render_target(dc, w, h);
+            return true;
+        }
+        return create(reference, w, h);
+    }
+};
+
+struct ThreadSurfaceCache {
+    Surface surface;
+    bool in_use = false;
+
+    ~ThreadSurfaceCache() { surface.release(); }
+};
+
+ThreadSurfaceCache& thread_cache()
+{
+    thread_local ThreadSurfaceCache cache;
+    return cache;
+}
+
 } // namespace
 
 Canvas::~Canvas()
@@ -19,29 +115,37 @@ Canvas::~Canvas()
     cleanup();
 }
 
+void Canvas::release_thread_cache()
+{
+    ThreadSurfaceCache& cache = thread_cache();
+    if (!cache.in_use)
+        cache.surface.release();
+}
+
 void Canvas::cleanup()
 {
-    if (text_target_) {
-        text_release_render_target(text_target_);
-        text_target_ = nullptr;
+    if (using_cache_) {
+        thread_cache().in_use = false;
+        using_cache_ = false;
     }
-    if (dc_) {
-        if (old_bitmap_)
-            SelectObject(dc_, old_bitmap_);
-        if (bitmap_)
-            DeleteObject(bitmap_);
-        DeleteDC(dc_);
+    if (owns_surface_) {
+        release_gdi(dc_, bitmap_, old_bitmap_, pixels_, text_target_);
+        owns_surface_ = false;
     }
     target_ = nullptr;
     dc_ = nullptr;
     bitmap_ = nullptr;
     old_bitmap_ = nullptr;
     pixels_ = nullptr;
+    text_target_ = nullptr;
     w_ = 0;
     h_ = 0;
+    ox_ = 0;
+    oy_ = 0;
 }
 
-bool Canvas::begin(HDC target, int width, int height, COLORREF background, int dpi)
+bool Canvas::begin(HDC target, int width, int height, COLORREF background, int dpi,
+                   int origin_x, int origin_y)
 {
     if (width <= 0 || height <= 0)
         return false;
@@ -50,33 +154,46 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
     target_ = target;
     w_ = width;
     h_ = height;
+    ox_ = origin_x;
+    oy_ = origin_y;
     dpi_ = dpi > 0 ? dpi : 96;
 
-    dc_ = CreateCompatibleDC(target);
-    if (!dc_)
-        return false;
-
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = w_;
-    info.bmiHeader.biHeight = -h_;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    info.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    bitmap_ = CreateDIBSection(target, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (!bitmap_) {
-        cleanup();
-        return false;
+    ThreadSurfaceCache& cache = thread_cache();
+    if (!cache.in_use) {
+        cache.in_use = true;
+        using_cache_ = true;
+        if (!cache.surface.prepare(target, width, height)) {
+            cleanup();
+            return false;
+        }
+        dc_ = cache.surface.dc;
+        bitmap_ = cache.surface.bitmap;
+        old_bitmap_ = cache.surface.old_bitmap;
+        pixels_ = cache.surface.pixels;
+        text_target_ = cache.surface.target;
+    } else {
+        // Nested begin on the same thread: keep a private surface so the
+        // outer Canvas's cached surface is not overwritten.
+        Surface surface;
+        if (!surface.prepare(target, width, height)) {
+            cleanup();
+            return false;
+        }
+        dc_ = surface.dc;
+        bitmap_ = surface.bitmap;
+        old_bitmap_ = surface.old_bitmap;
+        pixels_ = surface.pixels;
+        text_target_ = surface.target;
+        surface.dc = nullptr;
+        surface.bitmap = nullptr;
+        surface.old_bitmap = nullptr;
+        surface.pixels = nullptr;
+        surface.target = nullptr;
+        owns_surface_ = true;
     }
-    pixels_ = static_cast<uint32_t*>(bits);
-    old_bitmap_ = SelectObject(dc_, bitmap_);
-    text_target_ = text_create_render_target(dc_, w_, h_);
 
     const uint32_t value = pixel_value(background);
-    for (int i = 0; i < w_ * h_; ++i)
-        pixels_[i] = value;
+    std::fill_n(pixels_, static_cast<size_t>(width) * static_cast<size_t>(height), value);
     return true;
 }
 
@@ -88,6 +205,8 @@ void Canvas::end(int x, int y)
     }
     GdiFlush();
     BitBlt(target_, x, y, w_, h_, dc_, 0, 0, SRCCOPY);
+    // Flush before the cached surface is reused by a later begin().
+    GdiFlush();
     cleanup();
 }
 
@@ -98,6 +217,10 @@ void Canvas::discard()
 
 void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
 {
+    l -= ox_;
+    t -= oy_;
+    r -= ox_;
+    b -= oy_;
     l = std::max(l, 0);
     t = std::max(t, 0);
     r = std::min(r, w_);
@@ -116,6 +239,10 @@ void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
 
 void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
 {
+    l -= ox_;
+    t -= oy_;
+    r -= ox_;
+    b -= oy_;
     if (r <= l || b <= t || !pixels_)
         return;
     if (radius < 0)
@@ -200,6 +327,13 @@ void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT
 {
     if (!dc_ || !pixels_ || !text_target_)
         return;
+    if (rect.right <= ox_ || rect.left >= ox_ + w_ || rect.bottom <= oy_ ||
+        rect.top >= oy_ + h_)
+        return;
+    rect.left -= ox_;
+    rect.top -= oy_;
+    rect.right -= ox_;
+    rect.bottom -= oy_;
     text_draw(text_target_, dc_, w_, h_, font, value, rect,
               format | DT_VCENTER | DT_SINGLELINE, color);
 }

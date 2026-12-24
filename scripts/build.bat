@@ -8,19 +8,7 @@ windres -I "%ROOT%\src" LightMusic.rc -O coff -o "%ROOT%\build\LightMusic.res"
 if errorlevel 1 (popd & exit /b 1)
 popd
 
-set "CXXFLAGS=-std=c++17 -O2 -Wall -Wextra -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -Isrc -Isrc/core -Isrc/platform -Isrc/ui -Ithird_party -Ithird_party\ogg\include -Ithird_party\opus\include -Ithird_party\opusfile\include"
-set "LDLIBS=-lmfplat -lmfreadwrite -lmf -lmfuuid -lpropsys -lgdiplus -ldwrite -lgdi32 -luser32 -lshell32 -lshlwapi -lcomdlg32 -lcomctl32 -lole32 -loleaut32 -luuid -ladvapi32 -ldwmapi -lavrt -lwindowscodecs"
-
-set "GUI_SRC="
-for %%f in ("%ROOT%\src\*.cpp") do set "GUI_SRC=!GUI_SRC! "%%~ff""
-for %%f in ("%ROOT%\src\core\*.cpp") do set "GUI_SRC=!GUI_SRC! "%%~ff""
-for %%f in ("%ROOT%\src\platform\*.cpp") do set "GUI_SRC=!GUI_SRC! "%%~ff""
-for %%f in ("%ROOT%\src\ui\*.cpp") do set "GUI_SRC=!GUI_SRC! "%%~ff""
-
-set "TEST_SRC="
-for %%f in ("%ROOT%\src\tests\*.cpp") do set "TEST_SRC=!TEST_SRC! "%%~ff""
-for %%f in ("%ROOT%\src\core\*.cpp") do set "TEST_SRC=!TEST_SRC! "%%~ff""
-for %%f in ("%ROOT%\src\platform\*.cpp") do set "TEST_SRC=!TEST_SRC! "%%~ff""
+REM Compile flags and source lists live in scripts\build-incremental.ps1.
 
 pushd "%ROOT%"
 
@@ -38,26 +26,8 @@ call :build_opusfile
 if errorlevel 1 (popd & exit /b 1)
 :opusfile_built
 
-gcc -O2 -w -c -Ithird_party "third_party\stb_vorbis_wrap.c" -o "build\stb_vorbis.o"
-if errorlevel 1 (popd & exit /b 1)
-
-g++ %CXXFLAGS% -municode -mwindows -specs="%ROOT%\scripts\no-default-manifest.specs" -static-libgcc -static-libstdc++ -o "build\LightMusic.exe" ^
-  !GUI_SRC! ^
-  "build\stb_vorbis.o" ^
-  "build\LightMusic.res" ^
-  "%ROOT%\build\third_party\libopusfile.a" ^
-  "%ROOT%\build\third_party\libopus.a" ^
-  "%ROOT%\build\third_party\libogg.a" ^
-  %LDLIBS%
-if errorlevel 1 (popd & exit /b 1)
-
-g++ %CXXFLAGS% -static-libgcc -static-libstdc++ -o "build\LightMusic-tests.exe" ^
-  !TEST_SRC! ^
-  "build\stb_vorbis.o" ^
-  "%ROOT%\build\third_party\libopusfile.a" ^
-  "%ROOT%\build\third_party\libopus.a" ^
-  "%ROOT%\build\third_party\libogg.a" ^
-  %LDLIBS%
+REM Incremental compile+link: only changed objects are rebuilt (see .ps1).
+powershell -NoProfile -ExecutionPolicy Bypass -File "%ROOT%\scripts\build-incremental.ps1"
 if errorlevel 1 (popd & exit /b 1)
 
 "build\LightMusic-tests.exe"

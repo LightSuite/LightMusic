@@ -1,7 +1,9 @@
 #include "settings.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <cwchar>
 #include <limits>
 
 #include "format.h"
@@ -64,6 +66,33 @@ void apply_bool(const std::wstring& value, bool fallback, bool& target)
     target = parse_bool(value, parsed) ? parsed : fallback;
 }
 
+bool parse_double(const std::wstring& value, double& out)
+{
+    if (value.empty())
+        return false;
+    errno = 0;
+    wchar_t* end = nullptr;
+    const double parsed = std::wcstod(value.c_str(), &end);
+    if (end == value.c_str() || *end != L'\0' || errno == ERANGE)
+        return false;
+    out = parsed;
+    return true;
+}
+
+void apply_double_clamped(const std::wstring& value, double lo, double hi, double fallback,
+                          double& target)
+{
+    double parsed = 0.0;
+    if (!parse_double(value, parsed))
+        target = fallback;
+    else if (parsed < lo)
+        target = lo;
+    else if (parsed > hi)
+        target = hi;
+    else
+        target = parsed;
+}
+
 void apply_window_pos(const std::wstring& value, int fallback, int& target)
 {
     long long parsed = 0;
@@ -112,6 +141,26 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"explorer_view", settings.explorer_view ? 1 : 0);
     int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
     int_line(L"visible_columns", static_cast<long long>(settings.visible_columns & 0x1FFu));
+    int_line(L"theme_mode", settings.theme_mode);
+    int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
+    int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
+    int_line(L"shortcut_desktop", settings.shortcut_desktop ? 1 : 0);
+    int_line(L"log_volume", settings.log_volume ? 1 : 0);
+    int_line(L"fade_enabled", settings.fade_enabled ? 1 : 0);
+    int_line(L"fade_seconds", settings.fade_seconds);
+    int_line(L"zoom_percent", settings.zoom_percent);
+    auto db_line = [&line](const wchar_t* key, double value) {
+        wchar_t buf[32];
+        swprintf(buf, 32, L"%.2f", value);
+        line(key, buf);
+    };
+    int_line(L"rg_enabled", settings.replaygain_enabled ? 1 : 0);
+    db_line(L"rg_default_db", settings.replaygain_default_db);
+    int_line(L"rg_analyse", settings.replaygain_analyse_on_fly ? 1 : 0);
+    db_line(L"rg_preamp_analyse_db", settings.replaygain_preamp_analyse_db);
+    int_line(L"rg_use_tags", settings.replaygain_use_tags ? 1 : 0);
+    db_line(L"rg_preamp_tags_db", settings.replaygain_preamp_tags_db);
+    int_line(L"rg_album_source", settings.replaygain_album_source ? 1 : 0);
     for (const std::wstring& root : settings.library_roots) {
         line(L"root", root);
     }
@@ -129,6 +178,7 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
     if (!ini_text.empty() && ini_text[0] == 0xFEFF) {
         pos = 1;
     }
+    bool has_zoom_percent = false;
 
     while (pos < ini_text.size()) {
         size_t newline = ini_text.find(L'\n', pos);
@@ -181,6 +231,48 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             } else {
                 settings.visible_columns = 0x1FFu;
             }
+        } else if (key == L"theme_mode") {
+            apply_int_clamped(value, 0, 2, 0, settings.theme_mode);
+        } else if (key == L"tray_enabled") {
+            apply_bool(value, true, settings.tray_enabled);
+        } else if (key == L"shortcut_start_menu") {
+            apply_bool(value, false, settings.shortcut_start_menu);
+        } else if (key == L"shortcut_desktop") {
+            apply_bool(value, false, settings.shortcut_desktop);
+        } else if (key == L"log_volume") {
+            apply_bool(value, false, settings.log_volume);
+        } else if (key == L"fade_enabled") {
+            apply_bool(value, false, settings.fade_enabled);
+        } else if (key == L"fade_seconds") {
+            apply_int_clamped(value, 0, 30, 3, settings.fade_seconds);
+        } else if (key == L"zoom_percent") {
+            long long parsed = 110;
+            if (parse_int(value, parsed)) {
+                settings.zoom_percent = std::clamp(static_cast<int>(parsed), 70, 130);
+                has_zoom_percent = true;
+            }
+        } else if (key == L"font_scale") {
+            // Legacy config: 0 small, 1 medium, 2 large (110 = medium/default).
+            if (!has_zoom_percent) {
+                long long legacy = 1;
+                if (parse_int(value, legacy)) {
+                    settings.zoom_percent = legacy == 0 ? 97 : (legacy == 2 ? 128 : 110);
+                }
+            }
+        } else if (key == L"rg_enabled") {
+            apply_bool(value, false, settings.replaygain_enabled);
+        } else if (key == L"rg_default_db") {
+            apply_double_clamped(value, -30.0, 30.0, 0.0, settings.replaygain_default_db);
+        } else if (key == L"rg_analyse") {
+            apply_bool(value, false, settings.replaygain_analyse_on_fly);
+        } else if (key == L"rg_preamp_analyse_db") {
+            apply_double_clamped(value, -30.0, 30.0, 0.0, settings.replaygain_preamp_analyse_db);
+        } else if (key == L"rg_use_tags") {
+            apply_bool(value, true, settings.replaygain_use_tags);
+        } else if (key == L"rg_preamp_tags_db") {
+            apply_double_clamped(value, -30.0, 30.0, 0.0, settings.replaygain_preamp_tags_db);
+        } else if (key == L"rg_album_source") {
+            apply_bool(value, false, settings.replaygain_album_source);
         } else if (key == L"root") {
             if (!value.empty()) {
                 settings.library_roots.push_back(value);

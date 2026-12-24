@@ -18,6 +18,20 @@ struct PlayerInfo {
     std::wstring error;
 };
 
+// String-free snapshot for high-frequency UI polling (timer, transport paint,
+// taskbar buttons): no wstring copies under the player mutex. media_seq
+// increments whenever a new file/format is loaded; error_seq increments
+// whenever the error text changes.
+struct PlayerFastInfo {
+    PlayerState state = PlayerState::Stopped;
+    double position_sec = 0.0;
+    double duration_sec = 0.0;
+    uint32_t sample_rate = 0;
+    uint32_t channels = 0;
+    uint64_t media_seq = 0;
+    uint64_t error_seq = 0;
+};
+
 // Thread-safe playback engine: decode worker + WASAPI shared-mode output.
 // All public methods may be called from the UI thread and return quickly.
 class Player {
@@ -36,8 +50,14 @@ public:
     bool seek(double seconds);
     void set_volume(float volume); // 0..1
     float volume() const;
+    // Per-track linear gain multiplier (ReplayGain), clamped to 0..8.
+    // Applied together with the user volume; 1.0 = unity.
+    void set_track_gain(float linear_gain);
+    // Fade-in/out duration in milliseconds; 0 disables fading.
+    void set_fade_ms(int fade_ms);
 
     PlayerInfo info() const;
+    PlayerFastInfo info_fast() const;
 
     // True exactly once after the current track reaches its natural end.
     bool take_track_finished();

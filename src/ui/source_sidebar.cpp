@@ -1,6 +1,7 @@
 #include "source_sidebar.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 
 #include "format.h"
@@ -95,6 +96,15 @@ SmartGroupKind SourceSidebar::smart_slot_kind(int slot)
 void SourceSidebar::set_dpi(int dpi)
 {
     dpi_ = dpi > 0 ? dpi : 96;
+    rebuild();
+}
+
+void SourceSidebar::set_font_scale(double scale)
+{
+    const double clamped = std::clamp(scale, 0.6, 1.4);
+    if (std::abs(clamped - font_scale_) < 0.001)
+        return;
+    font_scale_ = clamped;
     rebuild();
 }
 
@@ -407,9 +417,12 @@ void SourceSidebar::rebuild()
         return;
 
     auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+    auto H = [this](int v) {
+        return MulDiv(static_cast<int>(std::lround(v * font_scale_)), dpi_, 96);
+    };
     const int row_left = bounds_.left + S(6);
     const int row_right = bounds_.right - S(6);
-    int y = bounds_.top + S(8);
+    int y = bounds_.top + H(8);
 
     auto push_section = [&](Row::Type type, int height) {
         Row row;
@@ -418,14 +431,14 @@ void SourceSidebar::rebuild()
         rows_.push_back(row);
         y += height;
     };
-    push_section(Row::SectionLibrary, S(28));
+    push_section(Row::SectionLibrary, H(28));
 
     {
         Row row;
         row.type = Row::AllTracks;
-        row.rect = { row_left, y, row_right, y + S(30) };
+        row.rect = { row_left, y, row_right, y + H(30) };
         rows_.push_back(row);
-        y += S(30);
+        y += H(30);
     }
 
     for (int slot = 0; slot < 3; ++slot) {
@@ -433,18 +446,18 @@ void SourceSidebar::rebuild()
         Row section;
         section.type = Row::SectionSmart;
         section.smart_kind = kind;
-        section.rect = { row_left, y, row_right, y + S(32) };
+        section.rect = { row_left, y, row_right, y + H(32) };
         rows_.push_back(section);
-        y += S(32);
+        y += H(32);
         if (!smart_expanded_[slot])
             continue;
         if (smart_items_[slot].empty()) {
             Row empty;
             empty.type = Row::SmartEmpty;
             empty.smart_kind = kind;
-            empty.rect = { row_left, y, row_right, y + S(28) };
+            empty.rect = { row_left, y, row_right, y + H(28) };
             rows_.push_back(empty);
-            y += S(28);
+            y += H(28);
             continue;
         }
         for (size_t i = 0; i < smart_items_[slot].size(); ++i) {
@@ -452,42 +465,42 @@ void SourceSidebar::rebuild()
             row.type = Row::SmartGroupRow;
             row.smart_kind = kind;
             row.smart_index = i;
-            row.rect = { row_left, y, row_right, y + S(30) };
+            row.rect = { row_left, y, row_right, y + H(30) };
             rows_.push_back(row);
-            y += S(30);
+            y += H(30);
         }
     }
 
-    y += S(10);
-    push_section(Row::SectionPlaylists, S(32));
+    y += H(10);
+    push_section(Row::SectionPlaylists, H(32));
 
     if (playlists_.empty()) {
         Row row;
         row.type = Row::PlaylistsEmpty;
-        row.rect = { row_left, y, row_right, y + S(28) };
+        row.rect = { row_left, y, row_right, y + H(28) };
         rows_.push_back(row);
-        y += S(28);
+        y += H(28);
     } else {
         for (size_t p = 0; p < playlists_.size(); ++p) {
             Row row;
             row.type = Row::PlaylistRow;
             row.playlist = p;
-            row.rect = { row_left, y, row_right, y + S(30) };
+            row.rect = { row_left, y, row_right, y + H(30) };
             rows_.push_back(row);
-            y += S(30);
+            y += H(30);
         }
     }
 
-    y += S(10);
-    push_section(Row::SectionFolders, S(32));
+    y += H(10);
+    push_section(Row::SectionFolders, H(32));
 
     for (size_t r = 0; r < roots_.size(); ++r) {
         Row row;
         row.type = Row::RootRow;
         row.root = r;
-        row.rect = { row_left, y, row_right, y + S(30) };
+        row.rect = { row_left, y, row_right, y + H(30) };
         rows_.push_back(row);
-        y += S(30);
+        y += H(30);
         if (!roots_[r].expanded)
             continue;
         for (size_t c = 0; c < roots_[r].children.size(); ++c) {
@@ -495,13 +508,13 @@ void SourceSidebar::rebuild()
             child.type = Row::ChildRow;
             child.root = r;
             child.child = c;
-            child.rect = { row_left, y, row_right, y + S(28) };
+            child.rect = { row_left, y, row_right, y + H(28) };
             rows_.push_back(child);
-            y += S(28);
+            y += H(28);
         }
     }
 
-    const int total_h = (y - bounds_.top) + S(8);
+    const int total_h = (y - bounds_.top) + H(8);
     const int view_h = bounds_.bottom - bounds_.top;
     need_scrollbar_ = total_h > view_h;
     if (need_scrollbar_) {
@@ -559,15 +572,22 @@ void SourceSidebar::scroll_rows(int delta)
 
 bool SourceSidebar::thumb_hit(POINT pt) const
 {
-    return need_scrollbar_ && point_in(rc_thumb_, pt);
+    if (!need_scrollbar_)
+        return false;
+    // The painted thumb is only a few px wide; the grab strip is wider so
+    // hold-dragging is actually possible (same gutter the track list uses).
+    const RECT strip{ bounds_.right - MulDiv(16, dpi_, 96), rc_thumb_.top, bounds_.right,
+                      rc_thumb_.bottom };
+    return point_in(strip, pt);
 }
 
 bool SourceSidebar::scrollbar_track_hit(POINT pt) const
 {
     if (!need_scrollbar_)
         return false;
-    const RECT track{ rc_thumb_.left, bounds_.top, rc_thumb_.right, bounds_.bottom };
-    return point_in(track, pt) && !point_in(rc_thumb_, pt);
+    const RECT track{ bounds_.right - MulDiv(16, dpi_, 96), bounds_.top, bounds_.right,
+                      bounds_.bottom };
+    return point_in(track, pt) && !thumb_hit(pt);
 }
 
 void SourceSidebar::scroll_from_thumb_top(int thumb_top)

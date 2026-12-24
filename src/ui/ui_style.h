@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <string>
 
 #include "gfx.h"
@@ -25,27 +26,46 @@ struct UiFonts {
     UiFont time;         // 12 text regular (transport times)
 };
 
-inline UiFonts make_ui_fonts(int dpi)
+// zoom_percent: UI zoom level, 70..130; 110 is the default 1:1 size.
+// Scales text sizes; icon fonts (transport glyphs) keep their sizes.
+inline UiFonts make_ui_fonts(int dpi, int zoom_percent = 110)
 {
     const wchar_t* display = L"Segoe UI Variable Display";
     const wchar_t* body = L"Segoe UI Variable Text";
+    const int zoom = zoom_percent < 70 ? 70 : (zoom_percent > 130 ? 130 : zoom_percent);
+    const double factor = static_cast<double>(zoom) / 110.0;
+    auto px = [factor](int logical) {
+        return std::max(6, static_cast<int>(logical * factor + 0.5));
+    };
     UiFonts f;
-    f.wordmark = make_ui_font(15, 600, display, dpi);
-    f.title = make_ui_font(15, 600, display, dpi);
-    f.subtitle = make_ui_font(12, 400, body, dpi);
-    f.section = make_ui_font(11, 600, body, dpi);
-    f.body = make_ui_font(13, 400, body, dpi);
-    f.body_strong = make_ui_font(13, 600, body, dpi);
-    f.small = make_ui_font(11, 400, body, dpi);
-    f.small_strong = make_ui_font(11, 600, body, dpi);
-    f.button = make_ui_font(12, 600, body, dpi);
-    f.column = make_ui_font(11, 600, body, dpi);
+    f.wordmark = make_ui_font(px(15), 600, display, dpi);
+    f.title = make_ui_font(px(15), 600, display, dpi);
+    f.subtitle = make_ui_font(px(12), 400, body, dpi);
+    f.section = make_ui_font(px(11), 600, body, dpi);
+    f.body = make_ui_font(px(13), 400, body, dpi);
+    f.body_strong = make_ui_font(px(13), 600, body, dpi);
+    f.small = make_ui_font(px(11), 400, body, dpi);
+    f.small_strong = make_ui_font(px(11), 600, body, dpi);
+    f.button = make_ui_font(px(12), 600, body, dpi);
+    f.column = make_ui_font(px(11), 600, body, dpi);
     f.icons = make_icon_font(14, dpi);
     f.icons_small = make_icon_font(10, dpi);
     f.icons_large = make_icon_font(18, dpi);
     f.icons_play = make_icon_font(20, dpi);
-    f.time = make_ui_font(12, 400, body, dpi);
+    f.time = make_ui_font(px(12), 400, body, dpi);
     return f;
+}
+
+// Effective UI scale derived from the chosen global font size (0.88 / 1.0 /
+// 1.16) relative to the medium baseline at the current DPI. Layouts use it to
+// scale row heights and fixed column widths so larger text never clips.
+inline double ui_font_scale_from_fonts(const UiFonts& fonts, int dpi)
+{
+    const double base = 13.0 * static_cast<double>(dpi > 0 ? dpi : 96) / 96.0;
+    if (fonts.body.pixel_size <= 0.0f || base <= 0.0)
+        return 1.0;
+    const double scale = static_cast<double>(fonts.body.pixel_size) / base;
+    return scale < 0.6 ? 0.6 : (scale > 1.4 ? 1.4 : scale);
 }
 
 // Native Fluent icon glyphs (identical code points in Segoe MDL2 Assets).

@@ -39,7 +39,7 @@ public:
 
     static constexpr int kSidebarDefaultLogical = 230;
     static constexpr int kSidebarMinLogical = 160;
-    static constexpr int kSidebarMaxLogical = 400;
+    static constexpr int kSidebarMaxLogical = 420;
     static constexpr int kPlaylistDefaultLogical = 280;
     static constexpr int kPlaylistMinLogical = 200;
     static constexpr int kPlaylistMaxLogical = 420;
@@ -74,6 +74,7 @@ public:
     HICON tray_icon() const { return themed_icon_big_ ? themed_icon_big_ : themed_icon_small_; }
     const UiFonts& fonts() const { return fonts_; }
     int dpi() const { return dpi_; }
+    void on_font_scale_changed();
 
 private:
     enum ControlId {
@@ -90,6 +91,8 @@ private:
         ID_TOGGLE_EXPLORER,
         ID_TOGGLE_FULL,
         ID_TOGGLE_MINIMAL,
+        ID_MINIMAL_FOLDERS,
+        ID_OPTIONS,
         ID_UP
     };
 
@@ -118,7 +121,7 @@ private:
     void recreate_fonts();
     void destroy_fonts();
     void layout();
-    void paint(HDC target, int width, int height);
+    void paint(HDC target, int width, int height, const RECT& dirty);
     void paint_toolbar(Canvas& canvas, const Theme& theme);
     void paint_pane_header(Canvas& canvas, const Theme& theme);
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
@@ -179,6 +182,7 @@ private:
     void show_explorer_folder_menu(POINT screen_pt, int row);
     void show_playlist_menu(POINT screen_pt, int row);
     void show_column_menu(POINT screen_pt);
+    void show_playlist_column_menu(POINT screen_pt);
     void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
     void show_smart_group_menu(POINT screen_pt, const SidebarHit& hit);
     void show_playlists_header_menu(POINT screen_pt);
@@ -208,9 +212,11 @@ private:
     RECT rc_wordmark_{};
     RECT rc_btn_add_{};
     RECT rc_btn_rescan_{};
+    RECT rc_btn_minimal_folders_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
     RECT rc_chip_{};
+    RECT rc_options_{};
     RECT rc_sidebar_{};
     RECT rc_splitter_{};
     RECT rc_pane_{};
@@ -245,6 +251,7 @@ private:
     bool playlist_scrollbar_hot_ = false;
     bool search_focused_ = false;
     bool playlist_active_ = false;
+    bool minimal_folders_ = false; // Music Folders sidebar open in Minimal mode
     bool mouse_tracking_ = false;
     DragMode drag_ = DRAG_NONE;
     int drag_start_x_ = 0;

@@ -241,4 +241,46 @@ void run_smart_views_tests()
     CHECK(sort_genres[0].name == L"Unknown Genre");
     CHECK_EQ(sort_genres[0].track_count, 4u);
     CHECK(tracks_for_genre(sort_tracks, L"Unknown Genre") == std::vector<uint32_t>({0, 1, 2, 3}));
+
+    // --- Canonical keys: generic tag-mess tolerance ---
+    CHECK(smart_view_artist_key(L"Artist feat. Guest") == smart_view_artist_key(L"Artist"));
+    CHECK(smart_view_artist_key(L"Artist (ft. Guest)") == smart_view_artist_key(L"Artist"));
+    CHECK(smart_view_artist_key(L"B & A") == smart_view_artist_key(L"A, B"));
+    CHECK(smart_view_artist_key(L"Beyonc\u00E9") == smart_view_artist_key(L"Beyonce"));
+    CHECK(smart_view_artist_key(L"The Beatles") == smart_view_artist_key(L"Beatles"));
+    CHECK(smart_view_artist_key(L"VA") == smart_view_artist_key(L"Various Artists"));
+    CHECK(smart_view_artist_key(L"Unknown") == smart_view_artist_key(L"Unknown Artist"));
+    CHECK(smart_view_artist_key(L"AC/DC") != smart_view_artist_key(L"A & C & DC"));
+    CHECK(smart_view_album_key(L"The Wall") == smart_view_album_key(L"Wall"));
+    CHECK(smart_view_genre_key(L"Rock ") == smart_view_genre_key(L"rock"));
+    CHECK(smart_view_genre_key(L"R&B") == smart_view_genre_key(L"R and B"));
+
+    // --- Folder fallback (grouping layer only) ---
+    const std::vector<std::wstring> roots = { L"C:\\Music" };
+    Track f1 = make_track(L"C:\\Music\\Pink Floyd\\Animals\\01.mp3", L"", L"", L"", L"", 1.0, 1);
+    f1.root_id = 0;
+    Track f2 = make_track(L"C:\\Music\\Pink Floyd\\Animals\\02.mp3", L"Pink Floyd", L"", L"", L"",
+                          1.0, 1);
+    f2.root_id = 0;
+    Track f3 = make_track(L"C:\\Music\\loose.mp3", L"", L"", L"", L"", 1.0, 1);
+    f3.root_id = 0;
+    const std::vector<Track> folder_tracks = { f1, f2, f3 };
+    const SmartViewOptions with_folders{ &roots, true };
+
+    const std::vector<SmartGroup> folder_artists =
+        build_smart_groups(folder_tracks, SmartGroupKind::Artist, with_folders);
+    CHECK_EQ(folder_artists.size(), 2u);
+    CHECK(find_group(folder_artists, L"Pink Floyd", L"Pink Floyd") != nullptr);
+    CHECK_EQ(find_group(folder_artists, L"Pink Floyd", L"Pink Floyd")->track_count, 2u);
+    CHECK(find_group(folder_artists, L"Unknown Artist", L"Unknown Artist") != nullptr);
+    CHECK(tracks_for_artist(folder_tracks, L"Pink Floyd", with_folders) ==
+          std::vector<uint32_t>({ 0, 1 }));
+    // Without roots there is no folder fallback: only the tagged track matches.
+    CHECK(tracks_for_artist(folder_tracks, L"Pink Floyd") == std::vector<uint32_t>({ 1 }));
+
+    const std::vector<SmartGroup> folder_albums =
+        build_smart_groups(folder_tracks, SmartGroupKind::Album, with_folders);
+    CHECK_EQ(folder_albums.size(), 2u);
+    CHECK(find_group(folder_albums, L"Animals", L"Pink Floyd") != nullptr);
+    CHECK_EQ(find_group(folder_albums, L"Animals", L"Pink Floyd")->track_count, 2u);
 }

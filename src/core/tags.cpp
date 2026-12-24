@@ -416,6 +416,36 @@ uint32_t parse_leading_uint(const std::wstring& text)
     return static_cast<uint32_t>(std::min<uint64_t>(value, 0xFFFFFFFFull));
 }
 
+// ReplayGain values look like "-7.32 dB". Returns false when no number leads.
+bool parse_gain_db(const std::wstring& text, double& out)
+{
+    size_t i = 0;
+    while (i < text.size() && (text[i] == L' ' || text[i] == L'\t'))
+        ++i;
+    if (i >= text.size())
+        return false;
+    wchar_t* end = nullptr;
+    const double value = std::wcstod(text.c_str() + i, &end);
+    if (end == text.c_str() + i)
+        return false;
+    out = value;
+    return true;
+}
+
+void apply_replaygain_value(const std::wstring& lowered_name, const std::wstring& value, Track& out)
+{
+    double db = 0.0;
+    if (!parse_gain_db(value, db))
+        return;
+    if (lowered_name == L"replaygain_track_gain" && !out.has_replaygain_track) {
+        out.has_replaygain_track = true;
+        out.replaygain_track_gain_db = db;
+    } else if (lowered_name == L"replaygain_album_gain" && !out.has_replaygain_album) {
+        out.has_replaygain_album = true;
+        out.replaygain_album_gain_db = db;
+    }
+}
+
 uint32_t parse_year(const std::wstring& text)
 {
     size_t i = 0;
@@ -594,6 +624,44 @@ uint64_t parse_id3v2_buffer(const uint8_t* d, size_t len, Track& out)
             if (out.track_no == 0) out.track_no = parse_leading_uint(decode_id3_text(data, data_size));
         } else if (std::memcmp(frame, "TYER", 4) == 0 || std::memcmp(frame, "TDRC", 4) == 0) {
             if (out.year == 0) out.year = parse_year(decode_id3_text(data, data_size));
+        } else if (std::memcmp(frame, "TXXX", 4) == 0 && data_size >= 2) {
+            // TXXX: encoding byte, description, separator, value. Only the
+            // ReplayGain descriptions are read; everything else is skipped.
+            const uint8_t enc = data[0];
+            size_t desc_end = std::wstring::npos;
+            size_t value_start = std::wstring::npos;
+            if (enc == 1 || enc == 2) {
+                size_t start = 1;
+                if (enc == 1 && data_size >= 3 &&
+                    ((data[1] == 0xFF && data[2] == 0xFE) || (data[1] == 0xFE && data[2] == 0xFF)))
+                    start = 3;
+                for (size_t i = start; i + 1 < data_size; i += 2) {
+                    if (data[i] == 0 && data[i + 1] == 0) {
+                        desc_end = i;
+                        value_start = i + 2;
+                        break;
+                    }
+                }
+            } else {
+                for (size_t i = 1; i < data_size; ++i) {
+                    if (data[i] == 0) {
+                        desc_end = i;
+                        value_start = i + 1;
+                        break;
+                    }
+                }
+            }
+            if (desc_end != std::wstring::npos && value_start < data_size) {
+                const std::wstring desc =
+                    to_lower_ascii(decode_id3_text(data, desc_end + 1));
+                if (desc == L"replaygain_track_gain" || desc == L"replaygain_album_gain") {
+                    std::vector<uint8_t> buf;
+                    buf.reserve(data_size - value_start + 1);
+                    buf.push_back(enc);
+                    buf.insert(buf.end(), data + value_start, data + data_size);
+                    apply_replaygain_value(desc, decode_id3_text(buf.data(), buf.size()), out);
+                }
+            }
         }
         pos += frame_size;
     }
@@ -623,6 +691,10 @@ void apply_comment_field(const std::string& key, const std::wstring& value, Trac
         if (out.track_no == 0) out.track_no = parse_leading_uint(value);
     } else if (key == "date" || key == "year") {
         if (out.year == 0) out.year = parse_year(value);
+    } else if (key == "replaygain_track_gain" || key == "replaygain_album_gain") {
+        apply_replaygain_value(key == "replaygain_track_gain" ? L"replaygain_track_gain"
+                                                              : L"replaygain_album_gain",
+                                value, out);
     }
 }
 
@@ -1498,6 +1570,36 @@ void mp4_parse_ilst(const Source& src, const Atom& ilst, Track& out)
         if (item.header != 8) {
             return true;
         }
+        if (std::memcmp(item.type, "----", 4) == 0) {
+            // Freeform item (mean/name/data): ReplayGain lives here.
+            std::wstring name;
+            std::vector<uint8_t> value;
+            uint32_t dtype = 0;
+            bool have_value = false;
+            for_each_child(src, item.payload(), item.end(), [&](const Atom& child) -> bool {
+                if (atom_type_is(child, "name")) {
+                    const size_t len = static_cast<size_t>(std::min<uint64_t>(child.size - child.header, 4096));
+                    const std::vector<uint8_t> raw = src.read_vec(child.payload(), len);
+                    name = to_lower_ascii(sanitize_text(decode_utf8(raw.data(), raw.size())));
+                } else if (atom_type_is(child, "data")) {
+                    const uint64_t dlen = child.size - child.header;
+                    if (dlen >= 8) {
+                        uint8_t dh[8];
+                        if (src.read_exact(child.payload(), dh, 8)) {
+                            dtype = rd32be(dh);
+                            const size_t vlen =
+                                static_cast<size_t>(std::min<uint64_t>(dlen - 8, 65536));
+                            value = src.read_vec(child.payload() + 8, vlen);
+                            have_value = true;
+                        }
+                    }
+                }
+                return true;
+            });
+            if (have_value)
+                apply_replaygain_value(name, decode_mp4_text(value.data(), value.size(), dtype), out);
+            return true;
+        }
         for_each_child(src, item.payload(), item.end(), [&](const Atom& data) -> bool {
             if (!atom_type_is(data, "data")) {
                 return true;
@@ -1866,6 +1968,9 @@ void parse_asf_file(const Source& src, Track& out)
                         if (out.genre.empty()) out.genre = sanitize_text(decode_utf16(value, value_len, false, false));
                     } else if (name == L"wm/year") {
                         if (out.year == 0) out.year = parse_year(sanitize_text(decode_utf16(value, value_len, false, false)));
+                    } else if (name == L"replaygain_track_gain" || name == L"replaygain_album_gain") {
+                        apply_replaygain_value(
+                            name, sanitize_text(decode_utf16(value, value_len, false, false)), out);
                     } else if (name == L"wm/tracknumber") {
                         if (out.track_no == 0) {
                             if (value_type == 3 && value_len >= 4) {

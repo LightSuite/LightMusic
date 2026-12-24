@@ -1,4 +1,5 @@
 #include "text.h"
+#include "gfx.h"
 
 #include <algorithm>
 #include <cmath>
@@ -29,6 +30,14 @@ struct FormatEntry {
    UI draws a few hundred cells per frame, so keep one entry per distinct
    font/alignment combination instead of recreating them for every cell. */
 std::vector<FormatEntry> g_formats;
+size_t g_last_format_index = static_cast<size_t>(-1);
+
+bool format_matches(const FormatEntry& entry, const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
+                    DWRITE_PARAGRAPH_ALIGNMENT vertical)
+{
+    return entry.weight == font.weight && entry.pixel_size == font.pixel_size &&
+           entry.horizontal == horizontal && entry.vertical == vertical && entry.face == font.face;
+}
 
 bool family_available(const wchar_t* face)
 {
@@ -45,11 +54,16 @@ FormatEntry* get_format(const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
     if (!g_factory || font.face.empty() || font.pixel_size <= 0.0f)
         return nullptr;
 
-    for (FormatEntry& entry : g_formats) {
-        if (entry.weight == font.weight && entry.pixel_size == font.pixel_size &&
-            entry.horizontal == horizontal && entry.vertical == vertical &&
-            entry.face == font.face)
-            return &entry;
+    if (g_last_format_index < g_formats.size() &&
+        format_matches(g_formats[g_last_format_index], font, horizontal, vertical)) {
+        return &g_formats[g_last_format_index];
+    }
+
+    for (size_t i = 0; i < g_formats.size(); ++i) {
+        if (format_matches(g_formats[i], font, horizontal, vertical)) {
+            g_last_format_index = i;
+            return &g_formats[i];
+        }
     }
 
     IDWriteTextFormat* format = nullptr;
@@ -72,6 +86,7 @@ FormatEntry* get_format(const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
     entry.format = format;
     g_factory->CreateEllipsisTrimmingSign(format, &entry.ellipsis);
     g_formats.push_back(std::move(entry));
+    g_last_format_index = g_formats.size() - 1;
     return &g_formats.back();
 }
 
@@ -196,6 +211,7 @@ bool text_init()
 
 void text_shutdown()
 {
+    Canvas::release_thread_cache();
     for (FormatEntry& entry : g_formats) {
         if (entry.ellipsis)
             entry.ellipsis->Release();
@@ -203,6 +219,7 @@ void text_shutdown()
             entry.format->Release();
     }
     g_formats.clear();
+    g_last_format_index = static_cast<size_t>(-1);
     if (g_rendering_params) {
         g_rendering_params->Release();
         g_rendering_params = nullptr;

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
+#include <string>
+#include <vector>
 
 #include "gfx.h"
 #include "theme.h"
@@ -47,8 +50,15 @@ public:
     };
 
     void set_dpi(int dpi);
+    void set_fonts(const UiFonts& fonts); // scales rows/columns/header with the font size
     void set_bounds(const RECT& bounds);
+    // Rebuilds automatic album/folder section headers when the queue changes.
+    void sync_rows(const QueueRowModel& model, uint64_t revision);
     void set_full_mode(bool on);
+    // Full-mode column visibility (one bit per FullColumn), driven by the
+    // shared visible_columns setting; hidden columns collapse to zero width.
+    void set_columns_mask(uint32_t mask);
+    uint32_t columns_mask() const { return columns_mask_; }
     bool full_mode() const { return full_mode_; }
 
     RECT bounds() const { return bounds_; }
@@ -82,13 +92,29 @@ public:
 
 private:
     void relayout();
+    struct DisplayRow {
+        bool header = false;
+        int queue_index = -1;
+        std::wstring label;
+    };
+    int total_rows(size_t count) const;
+    int display_index_for_queue(int queue_row) const;
+
+    std::vector<DisplayRow> display_rows_;
+    std::vector<int> queue_to_display_;
+    uint64_t synced_revision_ = 0;
+    size_t synced_count_ = 0;
+    bool synced_ = false;
 
     int dpi_ = 96;
+    UiFonts fonts_{};
+    double font_scale_ = 1.0;
     RECT bounds_{};
     RECT clear_rect_{};
     RECT columns_rect_{};
     RECT full_cols_[FCOL_COUNT]{};
     bool full_mode_ = false;
+    uint32_t columns_mask_ = 0x3Fu; // bits per FullColumn, default all visible
     int row_h_ = 26;
     int header_h_ = 40;
     int columns_h_ = 0;

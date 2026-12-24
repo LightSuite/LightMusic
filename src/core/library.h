@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -22,8 +23,14 @@ struct LibraryStats {
 
 class Library {
 public:
+    Library();
+
     void clear();
     void set_tracks(std::vector<Track>&& tracks);
+    // Shared immutable snapshot: the UI and a background rescan can read the
+    // same vector without copying every Track.
+    void set_snapshot(std::shared_ptr<const std::vector<Track>> snapshot);
+    std::shared_ptr<const std::vector<Track>> snapshot() const { return tracks_; }
     const std::vector<Track>& tracks() const;
     size_t size() const;
 
@@ -33,5 +40,5 @@ public:
     LibraryStats stats() const;
 
 private:
-    std::vector<Track> tracks_;
+    std::shared_ptr<const std::vector<Track>> tracks_;
 };

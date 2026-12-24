@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
+#include <memory>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -827,6 +828,7 @@ void test_settings()
     s.window_w = 1400;
     s.window_h = 900;
     s.library_roots = {L"C:\\M\u00FAsica\\\u00DCn\u00EFcode \u97F3\u697D", L"D:\\Library\\Rock & Roll"};
+    s.zoom_percent = 125;
     const std::wstring ini = settings_to_ini(s);
     CHECK(ini.find(L"root=C:\\M\u00FAsica") != std::wstring::npos);
     const AppSettings back = settings_from_ini(ini);
@@ -840,6 +842,7 @@ void test_settings()
     CHECK_EQ(back.window_y, s.window_y);
     CHECK_EQ(back.window_w, s.window_w);
     CHECK_EQ(back.window_h, s.window_h);
+    CHECK_EQ(back.zoom_percent, 125);
     CHECK(back.library_roots == s.library_roots);
 
     const std::wstring text = L"\uFEFFvolume = 150\r\n"
@@ -883,6 +886,15 @@ void test_settings()
     const AppSettings c4 = settings_from_ini(L"");
     CHECK_EQ(c4.volume, 80);
     CHECK_EQ(c4.window_w, 1120);
+
+    CHECK_EQ(settings_from_ini(L"zoom_percent=200\n").zoom_percent, 130);
+    CHECK_EQ(settings_from_ini(L"zoom_percent=10\n").zoom_percent, 70);
+    CHECK_EQ(settings_from_ini(L"zoom_percent=110\n").zoom_percent, 110);
+    CHECK_EQ(settings_from_ini(L"font_scale=0\n").zoom_percent, 97);
+    CHECK_EQ(settings_from_ini(L"font_scale=1\n").zoom_percent, 110);
+    CHECK_EQ(settings_from_ini(L"font_scale=2\n").zoom_percent, 128);
+    CHECK_EQ(settings_from_ini(L"font_scale=2\nzoom_percent=105\n").zoom_percent, 105);
+    CHECK_EQ(AppSettings{}.zoom_percent, 110);
 }
 
 void test_scan()
@@ -1087,6 +1099,10 @@ void test_cache()
     a.file_size = 1234567890123ull;
     a.mtime_unix = -1234567890;
     a.root_id = -1;
+    a.has_replaygain_track = true;
+    a.replaygain_track_gain_db = -7.321;
+    a.has_replaygain_album = true;
+    a.replaygain_album_gain_db = 2.5;
 
     Track b;
     b.path = L"D:\\Music\\plain.wav";
@@ -1097,7 +1113,7 @@ void test_cache()
 
     const std::vector<Track> tracks = {a, b};
     const std::string data = serialize_library_cache(tracks);
-    CHECK(data.rfind("LMCACHE 1\n2\n", 0) == 0);
+    CHECK(data.rfind("LMCACHE 2\n2\n", 0) == 0);
 
     std::vector<Track> back;
     CHECK(deserialize_library_cache(data, back));
@@ -1120,6 +1136,11 @@ void test_cache()
         CHECK_EQ(back[0].file_size, a.file_size);
         CHECK_EQ(back[0].mtime_unix, a.mtime_unix);
         CHECK_EQ(back[0].root_id, a.root_id);
+        CHECK(back[0].has_replaygain_track);
+        CHECK(std::fabs(back[0].replaygain_track_gain_db - a.replaygain_track_gain_db) < 1e-9);
+        CHECK(back[0].has_replaygain_album);
+        CHECK(std::fabs(back[0].replaygain_album_gain_db - a.replaygain_album_gain_db) < 1e-9);
+        CHECK(!back[1].has_replaygain_track);
         CHECK(back[1].path == b.path);
         CHECK(back[1].title == b.title);
         CHECK(back[1].artist.empty());
@@ -1151,27 +1172,27 @@ void test_cache()
         return !ok && sentinel.size() == 1 && sentinel[0].title == L"sentinel";
     };
     CHECK(rejects(""));
-    CHECK(rejects("LMCACHE 2\n0\n"));
-    CHECK(rejects("LMCACHE 1\n"));
-    CHECK(rejects("LMCACHE 1\nx\n"));
-    CHECK(rejects("LMCACHE 1\n1\n"));
-    CHECK(rejects("LMCACHE 1\n999999999999999999999\n"));
-    CHECK(rejects("LMCACHE 1\n3\n" + data.substr(data.find('\n', data.find('\n') + 1) + 1)));
-    CHECK(rejects("LMCACHE 1\n1\nonly\tone\tfield\n"));
+    CHECK(rejects("LMCACHE 3\n0\n"));
+    CHECK(rejects("LMCACHE 2\n"));
+    CHECK(rejects("LMCACHE 2\nx\n"));
+    CHECK(rejects("LMCACHE 2\n1\n"));
+    CHECK(rejects("LMCACHE 2\n999999999999999999999\n"));
+    CHECK(rejects("LMCACHE 2\n3\n" + data.substr(data.find('\n', data.find('\n') + 1) + 1)));
+    CHECK(rejects("LMCACHE 2\n1\nonly\tone\tfield\n"));
 
     const std::string one = serialize_library_cache({b});
     const std::string one_body = one.substr(one.find('\n', one.find('\n') + 1) + 1);
-    CHECK(rejects("LMCACHE 1\n1\n" + one_body + "garbage\n"));
-    CHECK(rejects("LMCACHE 1\n1\n" + one_body.substr(0, one_body.size() / 2)));
+    CHECK(rejects("LMCACHE 2\n1\n" + one_body + "garbage\n"));
+    CHECK(rejects("LMCACHE 2\n1\n" + one_body.substr(0, one_body.size() / 2)));
 
     // Drop a field and corrupt a number.
     {
         std::string line = one_body;
         while (!line.empty() && (line.back() == '\n' || line.back() == '\r')) line.pop_back();
         std::string fewer = line.substr(0, line.rfind('\t'));
-        CHECK(rejects("LMCACHE 1\n1\n" + fewer + "\n"));
+        CHECK(rejects("LMCACHE 2\n1\n" + fewer + "\n"));
         std::string more = line + "\textra";
-        CHECK(rejects("LMCACHE 1\n1\n" + more + "\n"));
+        CHECK(rejects("LMCACHE 2\n1\n" + more + "\n"));
         std::string bad_num = line;
         const size_t tab7 = [&line]() {
             size_t pos = 0;
@@ -1179,13 +1200,13 @@ void test_cache()
             return pos;
         }();
         bad_num.replace(tab7, 1, "x");
-        CHECK(rejects("LMCACHE 1\n1\n" + bad_num + "\n"));
+        CHECK(rejects("LMCACHE 2\n1\n" + bad_num + "\n"));
         std::string bad_dur = line;
         size_t pos = 0;
         for (int i = 0; i < 13; ++i) pos = bad_dur.find('\t', pos) + 1;
         const size_t end = bad_dur.find('\t', pos);
         bad_dur.replace(pos, end - pos, "nan");
-        CHECK(rejects("LMCACHE 1\n1\n" + bad_dur + "\n"));
+        CHECK(rejects("LMCACHE 2\n1\n" + bad_dur + "\n"));
     }
 }
 
@@ -1414,7 +1435,7 @@ void test_queue_mutations()
     CHECK_EQ(iq.size(), static_cast<size_t>(5));
     CHECK_EQ(iq.current_index(), 1);
     CHECK(iq.current()->title == L"T1");
-    CHECK(iq.items()[2].title == L"T99");
+    CHECK(iq.track_at(2) != nullptr && iq.track_at(2)->title == L"T99");
     CHECK(iq.order() == std::vector<int>({0, 1, 2, 3, 4}));
     CHECK(iq.advance(false));
     CHECK_EQ(iq.current_index(), 2);
@@ -1459,7 +1480,7 @@ void test_queue_mutations()
     CHECK_EQ(sq.current_index(), 2);
     CHECK_EQ(sq.order()[0], 2);
     CHECK_EQ(sq.order()[1], 3);
-    CHECK(sq.items()[3].title == L"T99");
+    CHECK(sq.track_at(3) != nullptr && sq.track_at(3)->title == L"T99");
     CHECK_EQ(sq.order()[2], old_order[1] > 2 ? old_order[1] + 1 : old_order[1]);
     CHECK(sq.advance(false));
     CHECK_EQ(sq.current_index(), 3);
@@ -1536,6 +1557,168 @@ void test_queue_mutations()
     CHECK_EQ(nr.current_index(), -1);
     CHECK(nr.order().empty());
     CHECK(!nr.advance(false));
+}
+
+void test_queue_snapshot()
+{
+    auto snapshot = std::make_shared<const std::vector<Track>>(make_queue_items(7));
+    const std::vector<uint32_t> indices = {5, 2, 6, 1};
+
+    // Snapshot-backed queue with filtered/sorted indices.
+    PlayQueue q;
+    q.set_snapshot_items(snapshot, indices, 2); // row 2 -> source track T6
+    CHECK_EQ(q.size(), static_cast<size_t>(4));
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.current() != nullptr && q.current()->title == L"T6");
+    CHECK(q.order() == std::vector<int>({0, 1, 2, 3}));
+    CHECK(q.track_at(0) != nullptr && q.track_at(0)->title == L"T5");
+    CHECK(q.track_at(1) != nullptr && q.track_at(1)->title == L"T2");
+    CHECK(q.track_at(3) != nullptr && q.track_at(3)->title == L"T1");
+    CHECK(q.track_at(4) == nullptr);
+
+    // Advance/previous/repeat across snapshot entries.
+    CHECK(q.advance(false));
+    CHECK_EQ(q.current_index(), 3);
+    CHECK(q.current()->title == L"T1");
+    CHECK(!q.advance(false));
+    CHECK_EQ(q.current_index(), 3);
+    q.set_repeat(RepeatMode::All);
+    CHECK(q.advance(true));
+    CHECK_EQ(q.current_index(), 0);
+    CHECK(q.current()->title == L"T5");
+    CHECK(q.previous());
+    CHECK_EQ(q.current_index(), 3);
+    CHECK(q.current()->title == L"T1");
+    CHECK(q.previous());
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.current()->title == L"T6");
+    q.set_repeat(RepeatMode::Off);
+
+    // Invalid indices are skipped and the current row maps to its track.
+    PlayQueue filtered;
+    filtered.set_snapshot_items(snapshot, {1, 99, 3}, 2);
+    CHECK_EQ(filtered.size(), static_cast<size_t>(2));
+    CHECK_EQ(filtered.current_index(), 1);
+    CHECK(filtered.current() != nullptr && filtered.current()->title == L"T3");
+
+    // Mixed queue: snapshot entries plus owned ad-hoc tracks.
+    q.set_shuffle(false);
+    q.set_current(2);
+    const Track extra = make_queue_track(99);
+    const uint64_t rev_before = q.revision();
+    q.append(extra);
+    CHECK(q.revision() > rev_before);
+    CHECK_EQ(q.size(), static_cast<size_t>(5));
+    CHECK(q.order() == std::vector<int>({0, 1, 2, 3, 4}));
+    CHECK(q.track_at(4) != nullptr && q.track_at(4)->title == L"T99");
+    CHECK(q.current() != nullptr && q.current()->title == L"T6");
+
+    q.insert_next(make_queue_track(98));
+    CHECK_EQ(q.size(), static_cast<size_t>(6));
+    CHECK(q.order() == std::vector<int>({0, 1, 2, 3, 4, 5}));
+    CHECK(q.track_at(3) != nullptr && q.track_at(3)->title == L"T98");
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.advance(false));
+    CHECK_EQ(q.current_index(), 3);
+    CHECK(q.current()->title == L"T98");
+    CHECK(q.previous());
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.current()->title == L"T6");
+
+    // Removing the current owned item continues with the next playable row.
+    q.advance(false); // current row 3 (owned T98)
+    q.remove_at(3);
+    CHECK_EQ(q.size(), static_cast<size_t>(5));
+    CHECK_EQ(q.current_index(), 3);
+    CHECK(q.current() != nullptr && q.current()->title == L"T1");
+    CHECK(q.order() == std::vector<int>({0, 1, 2, 3, 4}));
+
+    // Remove snapshot entries around the current row.
+    q.remove_at(0); // removes T5, current shifts to row 2 (T1)
+    CHECK_EQ(q.size(), static_cast<size_t>(4));
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.current()->title == L"T1");
+    q.remove_at(2); // removes current T1, continues with owned T99
+    CHECK_EQ(q.size(), static_cast<size_t>(3));
+    CHECK_EQ(q.current_index(), 2);
+    CHECK(q.current()->title == L"T99");
+    q.remove_at(0); // removes T2, current shifts to row 1 (T99)
+    CHECK_EQ(q.size(), static_cast<size_t>(2));
+    CHECK_EQ(q.current_index(), 1);
+    CHECK(q.current()->title == L"T99");
+    q.remove_at(1); // removes last owned item, current becomes T6
+    CHECK_EQ(q.size(), static_cast<size_t>(1));
+    CHECK_EQ(q.current_index(), 0);
+    CHECK(q.current() != nullptr && q.current()->title == L"T6");
+    const std::vector<Track> flat = q.materialize();
+    CHECK_EQ(flat.size(), static_cast<size_t>(1));
+    CHECK(flat[0].title == L"T6");
+
+    // Shuffle with snapshot + owned append, then remove the current snapshot row.
+    PlayQueue sq;
+    sq.set_shuffle(true);
+    sq.set_snapshot_items(snapshot, {0, 1, 2, 3, 4}, 1);
+    CHECK(is_permutation(sq.order(), 5));
+    CHECK_EQ(sq.order()[0], 1);
+    CHECK(sq.current() != nullptr && sq.current()->title == L"T1");
+    const std::vector<int> order = sq.order();
+    sq.append(make_queue_track(50));
+    CHECK_EQ(sq.size(), static_cast<size_t>(6));
+    CHECK(is_permutation(sq.order(), 6));
+    CHECK_EQ(sq.order().back(), 5);
+    CHECK_EQ(sq.order()[0], 1);
+    sq.remove_at(1);
+    CHECK_EQ(sq.size(), static_cast<size_t>(5));
+    CHECK(is_permutation(sq.order(), 5));
+    const int expected_next = order[1] > 1 ? order[1] - 1 : order[1];
+    CHECK_EQ(sq.current_index(), expected_next);
+    CHECK(sq.current() != nullptr);
+
+    // set_current keeps items/order alive and rebuilds order around the row.
+    PlayQueue jump;
+    jump.set_snapshot_items(snapshot, {0, 1, 2, 3}, 0);
+    jump.set_shuffle(true);
+    jump.set_current(2);
+    CHECK_EQ(jump.size(), static_cast<size_t>(4));
+    CHECK_EQ(jump.current_index(), 2);
+    CHECK_EQ(jump.order()[0], 2);
+    CHECK(is_permutation(jump.order(), 4));
+    CHECK(jump.current() != nullptr && jump.current()->title == L"T2");
+
+    // Queue keeps its snapshot alive after the caller/library replaces it.
+    auto old_snapshot = std::make_shared<const std::vector<Track>>(make_queue_items(3));
+    PlayQueue life;
+    life.set_snapshot_items(old_snapshot, {2, 0}, 0);
+    const Track* pinned = life.current();
+    CHECK(pinned != nullptr && pinned->title == L"T2");
+    old_snapshot.reset();
+    auto replacement = std::make_shared<const std::vector<Track>>(make_queue_items(5));
+    CHECK(life.current() == pinned);
+    CHECK(life.current()->title == L"T2");
+    CHECK(life.track_at(1) != nullptr && life.track_at(1)->title == L"T0");
+    life.set_snapshot_items(replacement, {4, 1}, 1);
+    CHECK(life.current() != nullptr && life.current()->title == L"T1");
+
+    // Owned fallback compaction on repeated removals keeps remaining rows valid.
+    PlayQueue big;
+    big.set_items(make_queue_items(120), 0);
+    for (int i = 0; i < 117; ++i) {
+        big.remove_at(0);
+    }
+    CHECK_EQ(big.size(), static_cast<size_t>(3));
+    CHECK_EQ(big.current_index(), 0);
+    CHECK(big.track_at(0) != nullptr && big.track_at(0)->title == L"T117");
+    CHECK(big.track_at(1) != nullptr && big.track_at(1)->title == L"T118");
+    CHECK(big.track_at(2) != nullptr && big.track_at(2)->title == L"T119");
+    const std::vector<Track> remaining = big.materialize();
+    CHECK_EQ(remaining.size(), static_cast<size_t>(3));
+    CHECK(remaining[0].title == L"T117");
+    CHECK(remaining[2].title == L"T119");
+    big.append(make_queue_track(121));
+    CHECK_EQ(big.size(), static_cast<size_t>(4));
+    CHECK(big.track_at(3) != nullptr && big.track_at(3)->title == L"T121");
+    big.clear();
+    CHECK(big.empty());
 }
 
 void test_tags_media()
@@ -1969,5 +2152,6 @@ void run_core_tests()
     test_queue_basic();
     test_queue_shuffle();
     test_queue_mutations();
+    test_queue_snapshot();
     test_tags_media();
 }

@@ -103,6 +103,14 @@ private:
     HBITMAP insert_entry(Key key, BitmapPtr bitmap);
     void evict_over_limit();
 
+    // One-entry memo for the currently displayed track: skips the per-repaint
+    // file stat and LRU lookup (transport repaints 10x/s while playing).
+    std::wstring last_path_;
+    int last_edge_ = 0;
+    bool last_valid_ = false;
+    HBITMAP last_bitmap_ = nullptr;
+    BitmapPtr last_owner_;
+
     EntryList entries_; // most recently used first
     EntryMap map_;
     IWICImagingFactory* factory_ = nullptr;

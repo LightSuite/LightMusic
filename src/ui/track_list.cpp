@@ -160,6 +160,17 @@ void TrackList::set_dpi(int dpi)
     relayout();
 }
 
+void TrackList::set_fonts(const UiFonts& fonts)
+{
+    const double next_scale = ui_font_scale_from_fonts(fonts, dpi_);
+    const bool pixels_changed = fonts_.body.pixel_size != fonts.body.pixel_size ||
+                                fonts_.column.pixel_size != fonts.column.pixel_size;
+    fonts_ = fonts;
+    font_scale_ = next_scale;
+    if (pixels_changed)
+        relayout();
+}
+
 void TrackList::set_bounds(const RECT& bounds)
 {
     bounds_ = bounds;
@@ -201,8 +212,12 @@ bool TrackList::column_visible(int column) const
 
 void TrackList::relayout()
 {
-    row_h_ = MulDiv(kRowLogical, dpi_, 96);
-    header_h_ = MulDiv(kHeaderLogical, dpi_, 96);
+    const double fs = font_scale_;
+    auto sy = [this, fs](int logical) {
+        return std::max(1, static_cast<int>(std::lround(logical * fs * dpi_ / 96.0)));
+    };
+    row_h_ = sy(kRowLogical);
+    header_h_ = sy(kHeaderLogical);
     gutter_ = MulDiv(kGutterLogical, dpi_, 96);
 
     for (int i = 0; i < COL_COUNT; ++i)
@@ -216,7 +231,7 @@ void TrackList::relayout()
 
     // Compact fixed widths when the pane is narrow (minimum window size) so
     // the flexible columns keep a readable share of the row.
-    const bool compact = avail < MulDiv(640, dpi_, 96);
+    const bool compact = avail < static_cast<int>(640.0 * fs * dpi_ / 96.0);
     const bool exp = explorer_mode_;
     const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
     static const int kCompactFixed[COL_COUNT] = { 34, 0, 0, 0, 60, 48, 62, 60, 0 };
@@ -224,10 +239,44 @@ void TrackList::relayout()
     static const int kExpCompactFixed[kExplorerColumnCount] = { 0, 0, 0, 0, 52, 46, 60, 58 };
     static const int kExpWeight[kExplorerColumnCount] = { 36, 26, 20, 20, 0, 0, 0, 0 };
 
-    auto fixed_for = [&](int i) -> int {
+    auto base_fixed_for = [&](int i) -> int {
         if (exp)
             return compact ? kExpCompactFixed[i] : kExpFixed[i];
         return compact ? kCompactFixed[i] : kFixedLogical[i];
+    };
+    auto sample_for = [&](int i) -> const wchar_t* {
+        if (exp) {
+            switch (i) {
+            case 4: return L"1:29:45";
+            case 5: return L"FLAC";
+            case 6: return L"1024 kbps";
+            case 7: return L"32.2 MB";
+            default: return nullptr;
+            }
+        }
+        switch (i) {
+        case 0: return L"9999";
+        case 4: return L"1:29:45";
+        case 5: return L"FLAC";
+        case 6: return L"1024 kbps";
+        case 7: return L"32.2 MB";
+        default: return nullptr;
+        }
+    };
+    auto fixed_for = [&](int i) -> int {
+        const int scaled = sy(base_fixed_for(i));
+        const bool have_fonts = fonts_.column.pixel_size > 0.0f && fonts_.body.pixel_size > 0.0f;
+        if (!have_fonts)
+            return scaled;
+        int need = 0;
+        const wchar_t* label = exp ? kExplorerLabels[i].c_str() : kColumnLabels[i].c_str();
+        need = static_cast<int>(text_measure(fonts_.column, label).cx);
+        if (const wchar_t* sample = sample_for(i)) {
+            need = std::max(need, static_cast<int>(text_measure(fonts_.body, sample).cx));
+        }
+        // column_text_rect pads 6 px per side; keep 2 extra px of air.
+        const int pad = MulDiv(14, dpi_, 96);
+        return std::max(scaled, need + pad);
     };
     auto weight_for = [&](int i) -> int { return exp ? kExpWeight[i] : kFlexWeight[i]; };
 
@@ -239,10 +288,12 @@ void TrackList::relayout()
         if (!column_visible(i))
             continue;
         last_visible = i;
-        if (weight_for(i) > 0)
+        if (weight_for(i) > 0) {
+            weight_total += weight_for(i);
             last_flex_visible = i;
-        fixed_total += MulDiv(fixed_for(i), dpi_, 96);
-        weight_total += weight_for(i);
+        } else {
+            fixed_total += fixed_for(i);
+        }
     }
     if (last_visible < 0)
         return;
@@ -266,7 +317,7 @@ void TrackList::relayout()
         if (weight_total > 0 && weight_for(i) > 0) {
             w = flex * weight_for(i) / static_cast<int>(weight_total);
         } else {
-            w = MulDiv(fixed_for(i), dpi_, 96);
+            w = fixed_for(i);
         }
         if (i == last_flex_visible)
             w += remainder;

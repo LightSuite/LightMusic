@@ -93,12 +93,14 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
         std::min(static_cast<double>(avail_w) / bw, static_cast<double>(avail_h) / bh);
     int dw = std::clamp(static_cast<int>(std::lround(bw * scale)), 1, avail_w);
     int dh = std::clamp(static_cast<int>(std::lround(bh * scale)), 1, avail_h);
-    const int dx = inner.left + (avail_w - dw) / 2;
-    const int dy = inner.top + (avail_h - dh) / 2;
+    const int ox = canvas.origin_x();
+    const int oy = canvas.origin_y();
+    const int dx = inner.left + (avail_w - dw) / 2 - ox;
+    const int dy = inner.top + (avail_h - dh) / 2 - oy;
 
     const int inner_radius = std::max(0, radius - edge);
-    HRGN rgn = CreateRoundRectRgn(inner.left, inner.top, inner.right, inner.bottom,
-                                  inner_radius * 2, inner_radius * 2);
+    HRGN rgn = CreateRoundRectRgn(inner.left - ox, inner.top - oy, inner.right - ox,
+                                  inner.bottom - oy, inner_radius * 2, inner_radius * 2);
     HDC target = canvas.dc();
     HDC mem = CreateCompatibleDC(target);
     if (mem != nullptr) {
@@ -109,8 +111,8 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
         if (rgn != nullptr) {
             saved_dc = SaveDC(target);
             SelectClipRgn(target, rgn);
-            IntersectClipRect(target, 0, 0, canvas.width(), canvas.height());
         }
+        IntersectClipRect(target, 0, 0, canvas.width(), canvas.height());
         const AlphaBlendFn blend = alpha_blend_fn();
         if (blend != nullptr) {
             BLENDFUNCTION bf{};
