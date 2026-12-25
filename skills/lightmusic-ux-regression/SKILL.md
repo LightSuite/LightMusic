@@ -35,7 +35,8 @@ matrix in one pass, not only the surface named in the request.
   (before the scrollbar): hover shows neutral `+`, liked shows accent check.
   Keep this position in Library, custom/YouTube playlists, Player queue and
   right playlist sidebar; never move the check inline after title/artist.
-- `+` adds to the source's Liked Songs; check opens the multi-playlist picker.
+- `+` adds to the source's saved list (`Liked Songs`, or `Liked Radios` for
+  radio stations); check opens the multi-playlist picker.
 - **YouTube playlist search rows are playlists, not songs/stations**:
   - `+` = Save Playlist: import/save in background **without navigating away
     from search results** (`open_after=false`), so several playlists can be
@@ -49,6 +50,11 @@ matrix in one pass, not only the surface named in the request.
 - Saved YouTube playlist management (`Rename...`, `Remove`) lives in the
   sidebar right-click menu, not as pane-header buttons. Keep `Rename...` on
   the YouTube sidebar context menu; `Liked Songs` stays protected.
+- Local and YouTube sidebar playlist rows support Ctrl+click toggle and
+  Shift+click range multi-selection (skipping protected `Liked Songs`); the
+  multi-item context menu (`Delete N Playlists` / `Remove N Playlists`) and
+  `Delete` key confirm once and remove only the selected playlists. Right-click
+  outside the selection clears it and targets only that row.
 - All context menus derive their label from live state: `Remove from Liked
   Songs` when the clicked track/selection is liked, otherwise `Add to Liked
   Songs`; the action must toggle/remove/add accordingly. Check row text, album
@@ -60,8 +66,8 @@ matrix in one pass, not only the surface named in the request.
 - List/queue rows: trailing action strip (section 2), click opens picker.
 - Transport now-playing block: compact check inline after title/artist line,
   never wrapping to a second floating badge.
-- Player workspace big chip: `Liked` / `Add to Liked Songs`; its playlist
-  picker opens **above-right** of the chip (left aligned, extending right)
+- Player workspace big chip: `Liked` / `Add to Liked Songs` (`Add to Liked
+  Radios` for radio); its playlist picker opens **above-right** of the chip (left aligned, extending right)
   with below fallback only when there is no room above; never drop over the
   album art/bottom edge.
 - Row `+`/check hit rects, cursor, hover repaint, click and double-click guards
@@ -102,9 +108,11 @@ matrix in one pass, not only the surface named in the request.
 - No decorative discs/glows behind covers unless explicitly requested; hard
   circles read as plates and eat surrounding space.
 - Player workspace (`player_mode`, replaces old Minimal): standard Full layout
-  is the single shell, `Player`/`Library` toggle, large cover + now-playing
-  info + liked chip left, queue right; responsive stacked strip below ~860
-  logical px. Do not reintroduce `minimal_mode` or Full|Minimal switch.
+  is the single shell; the caption bar carries a text-only `Player`/`Library`
+  switch left of minimize with a wide gap to avoid misclicks (queue toggle
+  hidden in Player transport), large cover + now-playing info + liked chip
+  left, queue right; responsive stacked strip below ~860 logical px. Do not
+  reintroduce `minimal_mode` or Full|Minimal switch.
 
 ## 7. Mandatory live verification before reporting done
 

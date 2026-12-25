@@ -20,8 +20,9 @@ Only run when the user explicitly asks for commit, push, merge or release.
 
 - Single source of truth: `src\app_version.h` (`MAJOR/MINOR/PATCH`, `ANSI`,
   `WIDE`). Bump patch for incremental fixes/releases.
-- Keep `src\app.manifest` `assemblyIdentity version` in sync (`<version>.0`);
-  `scripts\release-local.ps1` also syncs it at release time.
+- Keep `src\app.manifest` and `src\setup\setup.manifest` `assemblyIdentity
+  version` in sync (`<version>.0`); `scripts\release-local.ps1` also syncs
+  both at release time.
 - Commit code fix(es) separately from `chore(release): prepare v<version>`.
   Conventional Commits, English, imperative, lowercase, no trailing period.
 
@@ -33,15 +34,16 @@ Only run when the user explicitly asks for commit, push, merge or release.
 2. Push `main`: `git push origin main`.
 3. Create and push annotated/lightweight tag: `git tag vX.Y.Z` then
    `git push origin vX.Y.Z`. The `Release` workflow on tag runs
-   `scripts\release-local.ps1` and publishes setup/zip/sha256 to GitHub
-   Releases; `CI` runs on `main`.
+   `scripts\release-local.ps1` and publishes the custom setup/zip/sha256 to
+   GitHub Releases (`build\LightMusicSetup.exe` is produced by `scripts\build.bat`,
+   no Inno Setup); `CI` runs on `main`.
 4. Watch both workflows to completion (`gh run list`, `gh run watch <id>
    --exit-status --interval 10`). Require success for CI and Release.
 5. Verify published assets with `gh release view vX.Y.Z --json url,assets`.
-6. Copy `build\LightMusic.exe` to
-   `%LOCALAPPDATA%\Programs\LightMusic\LightMusic.exe` (user's installed
-   copy), start it, and verify `MainWindowTitle` shows the new version and the
-   process is running. Leave it open for the user.
+6. Leave the freshly built `build\LightMusic.exe` running and verify its
+   `MainWindowTitle` shows the new version. The custom all-users setup
+   installs to `%ProgramFiles%\LightMusic`; the local installed copy is only
+   replaced when a full local install/setup run is requested.
 7. Verify `git status -sb` shows clean `main` synced with `origin/main`.
 
 ## Tooling safety (learned the hard way)

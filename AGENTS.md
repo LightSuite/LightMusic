@@ -4,18 +4,22 @@ LightMusic is a tiny, native C++17/Win32 local music player for the Light
 suite. Songbird / classic iTunes / Windows Media Player layout: source sidebar
 left, virtual library track table in the main pane, transport/now-playing bar
 at the bottom, compact top toolbar with instant search. Portable single exe,
-no installer, service, driver or admin rights; optional read-only integration
-with LightAPO when installed.
+no service, driver or admin rights required by the app; optional all-users
+custom Win32 setup/uninstaller (`build\LightMusicSetup.exe`, per-machine
+install with UAC elevation); optional read-only integration with LightAPO when
+installed.
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `scripts\build.bat` | Build `build\LightMusic.exe` and `build\LightMusic-tests.exe`, then run the tests (`TEST_OK`, `BUILD_OK`) |
+| `scripts\build.bat` | Build `build\LightMusic.exe`, `build\LightMusic-tests.exe` and `build\LightMusicSetup.exe`, then run the tests (`TEST_OK`, `BUILD_OK`) |
 | `build\LightMusic.exe` | Launch the app |
 | `build\LightMusic.exe --minimized` | Start hidden in the tray |
 | `build\LightMusic-tests.exe` | Run pure logic + decoder smoke tests directly |
-| `scripts\release-local.ps1 -BackupDir <dir>` | Build, test, package portable zip + `.sha256` |
+| `build\LightMusicSetup.exe` | Custom installer UI (elevates on Install); `--uninstall` opens the uninstaller UI |
+| `build\LightMusicSetup.exe --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch]` | Silent install for QA/sandbox |
+| `scripts\release-local.ps1 -BackupDir <dir>` | Build, test, package portable zip + custom setup + `.sha256` |
 
 ## Versioning
 
@@ -23,8 +27,9 @@ with LightAPO when installed.
   `LIGHTMUSIC_VERSION_ANSI`, `LIGHTMUSIC_VERSION_WIDE`).
 - Window title shows `LightMusic v<version>`; resource VERSIONINFO uses the
   same header. Bump only `app_version.h`; `scripts\release-local.ps1` syncs the
-  `src\app.manifest` identity version to `<version>.0` automatically at release
-  time, and CI validates only `app_version.h` against the tag.
+  `src\app.manifest` and `src\setup\setup.manifest` identity versions to
+  `<version>.0` automatically at release time, and CI validates only
+  `app_version.h` against the tag.
 
 ## Architecture
 
@@ -49,7 +54,7 @@ with LightAPO when installed.
   - `format.*` - duration, sizes, bitrate, sample rate formatting.
   - `settings.*` - `AppSettings` INI parse/format (`playlist_sidebar`,
     `sidebar_width`, `playlist_sidebar_width`, `explorer_view`, `player_mode`,
-    `visible_columns`, `imported_file`).
+    `visible_columns`, `tray_quick_panel`, `imported_file`).
   - `youtube.*` - pure YouTube URL parsing, `youtube:<videoId>` track paths,
     yt-dlp listing parsing (JSON-escaped fields) and `youtube_playlists.txt`
     serialization.
@@ -103,19 +108,35 @@ with LightAPO when installed.
     in-app toolbar, taskbar/titlebar (`WM_SETICON`) and tray, regenerated on
     ImmersiveColorSet and DPI changes. The exe file icon stays the fixed
     resource artwork.
-  - `tray.*` - tray icon/menu wrapper.
+  - `tray.*` - tray icon wrapper (NIM_ADD/MODIFY/DELETE).
+  - `tray_panel.*` - custom-drawn compact tray quick panel (class
+    `LightMusic.TrayPanel`, 324 logical px): header with icon, name, version
+    and compact status chip; now playing (title, artist, time), prev /
+    play-pause / next transport, 5-step volume slider and `Clear queue` with
+    inline `Are you sure? [Yes] [No]` confirmation (Escape/No cancels);
+    `Open LightMusic` and `Rescan library` rows. Clamped bottom-right of the
+    cursor monitor work area with 8 px DPI-scaled margin, scrolls on short
+    screens. Single tray left-click opens it after the system double-click
+    delay; double-click opens the main window; right-click opens the themed
+    tray menu with checkable `Show quick panel` (`tray_quick_panel`, default
+    ON) and `Quit`. With the setting off left-click does nothing. Always closes
+    on outside click (any mouse button), `WM_ACTIVATE` inactive,
+    `WM_CAPTURECHANGED`, Escape and `WM_CLOSE`, plus a 200 ms foreground/capture
+    watchdog; re-entry guarded and close handlers armed after show/focus.
   - `themed_menu.*` - owner-drawn Win11-style popup menus (track, playlist,
     column, sidebar, tray) painted from `Theme` with the system handling
     keyboard/submenu behaviour; no classic square Win32 menus. The
     prompt/confirm dialogs (`playlist_prompt.*`) are borderless
     custom-caption windows with the same styling (never `MessageBoxW`).
 - Player workspace (`player_mode` in config.ini): the single Full layout is
-  always the default; the toolbar `Player` button (or tray `Player mode`,
-  Ctrl+M) switches to a dedicated two-pane listening view: large rounded cover,
+  always the default; the caption-bar `Player`/`Library` text switch (left of
+  the minimize button with a wide 32 logical px gap; or `Ctrl+M`) switches to
+  a dedicated two-pane listening view: large rounded cover,
   title/artist/album/metadata and clickable `Add to Liked Songs`/`Liked` chip on
   the left, full-height Spotify-style queue table on the right; narrow windows
   stack a compact cover strip above the queue. Player mode replaces the library
-  sidebar/search with a `Library` back button, has no library keyboard
+  sidebar/search; the caption switch shows `Library` in Player (the transport
+  queue toggle is hidden there), has no library keyboard
   shortcuts, and returns to Full when opening a folder/artist/album from a
   queue menu. The old Full | Minimal toggle and `minimal_mode` setting are gone.
 - Drag-and-drop targets: queue, saved playlist row, library/imported files.
@@ -142,6 +163,30 @@ with LightAPO when installed.
   headers use only a subtle band + top border (no vertical rail); the accent
   left rail belongs exclusively to the playing row (with equalizer bars and
   accent title) so headers and now-playing rows stay visually distinct.
+- `src\setup\setup.cpp` + `src\setup\setup.manifest` + `resources\LightMusicSetup.rc` -
+  self-contained custom Win32 installer/uninstaller in the LightCleaner visual
+  style (560x396 logical themed window, app icon tile, `LightMusic Setup`
+  title, version/author subtitle, all-users install hint, install location box,
+  Desktop / Start Menu / Launch checkboxes, Cancel / Install buttons; icon and
+  version resource 101, embedded app payload RCDATA 501). The UI starts
+  `asInvoker`; clicking Install/Update with UAC relaunches elevated with
+  internal `--auto-install`, and the elevated process starts installing
+  immediately and shows the result/Done screen without a second click.
+  The app is NOT launched when installation finishes: on the Done screen it is
+  launched unelevated (shell-token `CreateProcessWithTokenW`, explorer fallback)
+  only when the user clicks `Finish`, and only if the install succeeded and
+  `Launch LightMusic after installing` was checked (`--no-launch` disables it).
+  Closing Done with X skips the launch; failed installs never launch.
+  `--unattended` (silent QA/sandbox) never launches the app; `--no-launch` is
+  accepted there for symmetry. `--uninstall` similarly elevates with
+  `--auto-uninstall` and runs the cleanup from a temp copy so `Uninstall.exe`
+  can be removed. Installs `LightMusic.exe` + `Uninstall.exe` to
+  `%ProgramFiles%\LightMusic`, registers the HKLM `...\Uninstall\LightMusic`
+  entry, creates the selected shortcuts, and removes shortcuts, Open-with
+  registration, HKLM entry and optional `%APPDATA%\LightMusic` +
+  `%LOCALAPPDATA%\LightMusic` data on uninstall. The old Inno Setup `.iss` was
+  removed; `scripts\build.bat` builds `build\LightMusicSetup.exe` and
+  `release-local.ps1` packages it as `LightMusic-v<version>-win64-setup.exe`.
 - `third_party\stb_vorbis.c` - vendored Ogg Vorbis decoder (public domain/MIT).
 - `src\tests\` - `test_main.cpp`, `test_core.cpp`, `test_audio.cpp`.
 
@@ -185,6 +230,13 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - Header actions live with the surface they affect: Save Playlist for a preview
   is in the right queue/sidebar header; saved YouTube playlists rename/remove
   from the sidebar context menu (no Rename/Delete pane-header buttons).
+- Left-sidebar local and YouTube playlist rows support multi-selection for
+  batch removal: Ctrl+click toggles a row, Shift+click selects a range from
+  the last clicked row (skipping protected `Liked Songs`), selected rows use
+  the shared sidebar selection tint, and `Delete` or the multi-item context
+  menu (`Delete N Playlists` / `Remove N Playlists`) confirms once and removes
+  all selected non-protected playlists. Clicking elsewhere, switching tabs or
+  changing the playlist list clears the multi-selection.
 - Artwork paints edge-to-edge with rounded clip, no card/border ring and 1:1
   blit from the thumbnail decoded at the target edge; visible-first worker pool
   for row thumbs. Section headers have no vertical rail; the accent rail is
@@ -213,8 +265,10 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   after resize/DPI/mode/sidebar changes.
 - No hardcoded user paths or drive letters. Use shell known folders,
   `%APPDATA%`, `%ProgramData%` and repo-relative paths.
-- Never require admin. Portable single exe with only Windows system DLLs and
-  statically compiled decoders; no web runtime.
+- The app itself never requires admin: portable single exe with only Windows
+  system DLLs and statically compiled decoders; no web runtime. Only the
+  optional all-users installer/uninstaller elevates via UAC to write
+  `%ProgramFiles%\LightMusic` and the HKLM Uninstall key.
 - Never write LightAPO files (`config.txt`, `active_profile.txt`) from
   LightMusic; integration is read-only (Tier 1).
 - LightAPO is always optional: when absent, no chip, no errors, no slowdown.
@@ -310,16 +364,18 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab keeps
-  `Search stations...` above `LightMusic Radios` / `Liked Songs`. Radio columns
+  `Search stations...` above `LightMusic Radios` / `Liked Radios`. Radio columns
   (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
   Tags / Country / Format` (default `# / Station / Format`) and are resizable
-  via `show_radio_column_menu`. Selecting a search result shows
-  `Add to Liked Songs` (hidden once saved), and `Liked Songs` rows show
-  `Rename...` / `Delete` pane-header actions (`ID_HEADER_ACTION1/2`). The
+  via `show_radio_column_menu`. Radio search result rows offer
+  `Add to Liked Radios` through the row `+` and right-click menu only (no
+  pane-header button); `Liked Radios` rows show `Rename...` / `Delete`
+  pane-header actions (`ID_HEADER_ACTION1/2`) when selected. The
   leading row `+` button and context menus add local tracks, YouTube tracks
-  and radio stations to their source's default `Liked Songs`; local saved
-  `Liked Songs` is auto-created and protected from rename/delete, and radio
-  `user_radios` are presented as `Liked Songs`. Sidebar source tabs switch the
+  and radio stations to their source's default list (`Liked Songs` for local
+  and YouTube, `Liked Radios` for radio); local saved `Liked Songs` is
+  auto-created and protected from rename/delete, and radio `user_radios` are
+  presented as `Liked Radios`. Sidebar source tabs switch the
   main view too (YouTube opens search, Radio opens the catalog, Local returns
   to All Tracks), and `Library | Explorer` is only ever painted for local
   views. Playing a radio station

@@ -87,8 +87,9 @@ UI change as done based only on compilation or "it looked fine after a second".
   radio stations`), clear/Esc handling, running indicator in the pane header,
   transport status and source-specific empty-state copy.
 - Every main track row has a hover-only neutral `+` at the far right (before
-  the scrollbar) that adds the row to the source's default `Liked Songs` and
-  becomes a green `✓`. Clicking the green `✓` opens the themed playlist picker
+  the scrollbar) that adds the row to the source's default `Liked Songs`
+  (radio stations go to `Liked Radios`) and becomes a green `✓`. Clicking the
+  green `✓` opens the themed playlist picker
   popover (`Add to playlist`): search, `New playlist`, `Saved in` Liked Songs,
   `Your playlists`, multi-select toggles and Cancel/Done; Done applies all
   add/remove changes at once so a track can live in multiple playlists. The
@@ -122,17 +123,20 @@ UI change as done based only on compilation or "it looked fine after a second".
   extending right) instead of dropping over the art/bottom edge. Section
   headers are a subtle band + top border with no vertical rail; the accent
   left rail is exclusive to the playing row (plus equalizer and accent title),
-  so album/section headers and the playing row are clearly differentiated. Player workspace: large cover + now-playing info +
-  Liked chip left, queue right; narrow windows stack the compact cover strip
-  above the queue.
+  so album/section headers and the playing row are clearly differentiated.
+  Player workspace: caption bar carries a text-only `Player`/`Library` switch
+  left of minimize with a wide 32 logical px gap (transport queue toggle
+  hidden in Player); large cover + now-playing info + Liked chip left, queue
+  right; narrow windows stack the compact cover strip above the queue.
 - **Playing or opening a search result never auto-saves it to the sidebar.**
   YouTube song results play on double-click (single result queues only that
   song) and right-click offers Add to YouTube Playlist / New Playlist...;
   playlist results double-click to open a temporary preview (`youtube_preview_`)
   that is not persisted and does not appear in the sidebar, with `Save Playlist`
   in the **right queue/sidebar header** (left of Clear). Radio search
-  double-click plays immediately; selecting a result shows `Save Station` in
-  the pane header (hidden when already in My Radios/defaults).
+  double-click plays immediately; the row `+` button and right-click menu offer
+  `Add to Liked Radios` (no pane-header add button; radio search rows never
+  show a pane-header save action).
 - **Saved-item management / playlist actions:**
   - YouTube playlist search rows: `+` saves the playlist in background and
     stays in the search results (no navigation, so several can be saved in a
@@ -141,19 +145,20 @@ UI change as done based only on compilation or "it looked fine after a second".
     song/radio like.
   - Saved YouTube playlists: `Rename...` and `Remove` live in the sidebar
     right-click menu (no Rename/Delete buttons in the library pane header);
-    `My Radios` rows keep `Rename...` / `Delete` pane-header actions when
+    `Liked Radios` rows keep `Rename...` / `Delete` pane-header actions when
     selected. Destructive actions confirm through `confirm_dialog`; renames
     use `prompt_text`.
   - YouTube playlists are editable: `Add to YouTube Playlist` (existing or
     `New Playlist...`) from search results/tracks, `Remove from Playlist` inside
     a saved playlist, `+` offers `New Playlist...` and `Add Playlist by URL...`.
-  - Default `Liked Songs` (Local saved playlist, YouTube `local_liked` playlist,
-    Radio user list) is auto-created, protected from rename/delete and is the
-    default target of the row `+` button and `Add to Liked Songs` menu action;
-    row action for songs is `+` -> Liked, check -> playlist picker, with the
-    button at the far right on every list/queue surface. Context menu label
-    switches to `Remove from Liked Songs` when liked and toggles/removes
-    accordingly.
+  - Default `Liked Songs` (Local saved playlist, YouTube `local_liked` playlist)
+    and `Liked Radios` (radio user list) are auto-created, protected from
+    rename/delete and are the default target of the row `+` button and
+    `Add to Liked Songs` menu action (radio uses `Add to Liked Radios` /
+    `Remove from Liked Radios`); row action for songs is `+` -> Liked, check ->
+    playlist picker, with the button at the far right on every list/queue
+    surface. Context menu label switches to `Remove from Liked Songs` when
+    liked and toggles/removes accordingly.
   - `Save Playlist` / `Rename...` / `Delete` actions belong to the surface they
     affect: queue header for preview save, sidebar context menu for saved
     playlist management.
@@ -180,14 +185,19 @@ UI change as done based only on compilation or "it looked fine after a second".
   (`SourceSidebar::set_tab`), auto-selected from the view mode; clicking a tab
   also switches the main view to that source. Only the active source's rows
   scroll below it. Each online source keeps its `Search ...` row above its
-  saved items (`Liked Songs` is the default item in Local/YouTube/Radio); `+` is
-  the only add button. Playlist rows use a neutral playlist glyph (never a play
+  saved items (`Liked Songs` is the default item in Local/YouTube; Radio shows
+  `Liked Radios`); `+` is the only add button. Playlist rows use a neutral playlist glyph (never a play
   triangle) and local/YouTube playlists can be drag-reordered, persisted in
   settings/store. Every reorderable playlist row shows a 2x3 dot grip at the
   far right (stronger on hover/selection, accent while dragging); the accent
   insertion line must be painted for every drop position **regardless of
   whether the tab needs a scrollbar** (never hide it inside a
   `need_scrollbar_` branch); cursor becomes `IDC_SIZEALL` once dragging.
+  Local and YouTube playlist rows support multi-selection (Ctrl+click toggle,
+  Shift+click range from the last clicked row, skipping protected `Liked
+  Songs`); selected rows share the single sidebar selection tint and one
+  context-menu/Delete confirmation removes all selected non-protected
+  playlists. Clicking elsewhere, tab switches and list changes clear it.
   `Library | Explorer` must never be painted for Radio or YouTube views.
 - Playing source marker: solid `theme.accent` icon + semibold label, no filled
   row background, no hardcoded colors. YouTube playlist rows use the solid play

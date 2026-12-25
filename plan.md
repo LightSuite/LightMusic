@@ -147,8 +147,11 @@ web runtime, no installer required and no cloud or telemetry.
   - Volume snaps to 5-point steps, mouse wheel over it changes in 5% steps,
     and a floating percentage indicator appears while dragging/wheeling
     (hides shortly after the change).
-- **Tray**: close hides to tray (setting, default on); tray menu has
-  Play/Pause, Next, Previous, Show window, Quit. `--minimized` starts hidden.
+- **Tray**: close hides to tray (setting, default on). Single left-click opens
+  the compact custom quick panel (now playing, prev / play-pause / next, volume,
+  Clear queue with inline Yes/No confirmation, Open LightMusic, Rescan library),
+  double-click opens the main window, right-click menu has checkable Show quick
+  panel (`tray_quick_panel`, default on) and Quit. `--minimized` starts hidden.
 - **Hotkeys**: Space play/pause, arrows seek/prev/next, Enter play selection,
   `Ctrl+F` focus filter, `Ctrl+O` add folder, `Ctrl+Shift+Q` toggle queue.
   Optional global media-key handling via `WM_APPCOMMAND` / `RegisterHotKey`.
@@ -223,7 +226,12 @@ LightMusic/
       playlist_sidebar.*  right PLAYLIST (queue) sidebar
       transport.*         centered transport, glow, seek/volume indicator
       theme.* text.* gfx.* tray.*   shared suite patterns
-  resources/              icon + VERSIONINFO
+    setup/
+      setup.cpp           custom Win32 setup/uninstaller (LightCleaner style,
+                          embeds the app as RCDATA 501, elevated auto-continue,
+                          launches the app unelevated only on Done > Finish;
+                          --unattended never launches)
+  resources/              icon + VERSIONINFO + LightMusicSetup.rc
   scripts/                build.bat, release-local.ps1
   src/tests/              pure logic + decoder smoke tests
   docs/                   screenshots, README assets

@@ -106,8 +106,9 @@ not acceptable behavior.
   `radio_visible_columns` (default `0x23`, allowed `0x2F`),
   `library_column_widths`, `explorer_column_widths`, `playlist_column_widths`,
   `youtube_column_widths`, `youtube_search_column_widths`,
-  `youtube_song_search_column_widths`, `radio_column_widths`, `library_roots`,
-  sort, volume, shuffle/repeat, window rect. Each new column-bearing view adds
+  `youtube_song_search_column_widths`, `radio_column_widths`, `tray_quick_panel`
+  (default ON), `library_roots`, sort, volume, shuffle/repeat, window rect.
+  Each new column-bearing view adds
   its own mask + widths pair with the same clamp/fallback tests.
 - `%APPDATA%\LightMusic\config.ini` and `library.cache` writes are atomic
   (temp + replace in `src/platform/storage.*`). Never hardcode paths.
