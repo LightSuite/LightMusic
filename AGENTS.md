@@ -77,8 +77,12 @@ installed.
   - `lightapo_bridge.*` - optional LightAPO detection/status/open; read-only.
   - `lightlink.*` - vendored LightLink bus (`%LOCALAPPDATA%\LightSuite\link`):
     publishes the `music` state (`playing`, `paused`, `track`, `artist`,
-    `position`, `duration`, `volume`) and drains `music` commands
-    (`play_pause`, `next`, `prev`, `stop`, `volume_set`, `seek`) on the UI timer.
+    `position`, `duration`, `volume`, `queue_count`, `shuffle`, `repeat`,
+    `log_volume`, `replaygain_enabled`, `visible`) and drains `music` commands
+    (`play_pause`, `next`, `prev`, `stop`, `volume_set`, `seek`,
+    `toggle_shuffle`, `toggle_repeat`, `toggle_log_volume`,
+    `toggle_replaygain`, `show_window`) on the UI timer; the toggle commands
+    reuse the same App actions as the tray quick panel switches.
   - `youtube_store.*` - load/save imported YouTube playlists under
     `%APPDATA%\LightMusic\youtube_playlists.txt`.
   - `radio_browser.*` - HTTPS GET via WinHTTP against
@@ -115,10 +119,11 @@ installed.
   - `tray.*` - tray icon wrapper (NIM_ADD/MODIFY/DELETE).
   - `tray_panel.*` - custom-drawn compact tray quick panel (class
     `LightMusic.TrayPanel`, 324 logical px): header with icon, name, version
-    and compact status chip; now playing (title, artist, time), prev /
-    play-pause / next transport, 5-step volume slider and `Clear queue` with
-    inline `Are you sure? [Yes] [No]` confirmation (Escape/No cancels);
-    `Open LightMusic` and `Rescan library` rows. Clamped bottom-right of the
+    and compact status chip; `Log volume` / `ReplayGain` toggles in one shared
+    row ABOVE the player card (short titles; same settings as Options, only
+    the switches toggle); now playing (album art, title, artist, time), prev /
+    play-pause / next transport, 5-step volume slider and the `Open LightMusic`
+    row LAST (bottom row of every Light quick panel). Clamped bottom-right of the
     cursor monitor work area with 8 px DPI-scaled margin, scrolls on short
     screens. Single tray left-click opens it after the system double-click
     delay; double-click opens the main window; right-click opens the themed
@@ -278,8 +283,9 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - LightAPO is always optional: when absent, no chip, no errors, no slowdown.
 - LightLink is optional: init/publish/poll failures stay silent and never
   block the UI thread. Transport/volume/seek commands reuse the same App
-  actions as the transport controls; `seek` is ignored while stopped/radio or
-  when duration is unknown.
+  actions as the transport controls, and `toggle_log_volume` /
+  `toggle_replaygain` reuse the tray panel switch actions; `seek` is ignored
+  while stopped/radio or when duration is unknown.
 - YouTube playback uses the optional external `yt-dlp.exe` (never bundled):
   prefer `yt-dlp.exe` next to LightMusic.exe, then
   `%LOCALAPPDATA%\LightMusic\youtube\tools\yt-dlp.exe`, then PATH; download it

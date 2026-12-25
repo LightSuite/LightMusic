@@ -590,9 +590,10 @@ int App::find_visible_row_by_path(const std::wstring& path) const
 // Startup / shutdown
 // ---------------------------------------------------------------------------
 
-bool App::init(HINSTANCE instance, bool start_minimized)
+bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
 {
     instance_ = instance;
+    silent_ = start_silent;
     youtube_cleanup_temp();
 
     theme_ = load_theme();
@@ -844,7 +845,7 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     if (!settings_.library_roots.empty() || !settings_.imported_files.empty())
         rescan();
 
-    if (!start_minimized)
+    if (!start_minimized && !silent_)
         main_window_.show(settings_.window_maximized);
     update_taskbar_buttons(true);
     return true;
@@ -927,6 +928,12 @@ void App::show_main()
 {
     if (quitting_)
         return;
+    if (silent_) {
+        // Leaving --silent startup: restore the tray and republish visible=1.
+        silent_ = false;
+        apply_tray_visibility();
+        last_lightlink_publish_ms_ = 0;
+    }
     main_window_.show();
     taskbar_buttons_.shutdown();
     update_taskbar_buttons(true);
@@ -1126,7 +1133,7 @@ void App::apply_tray_visibility()
     HWND hwnd = main_window_.hwnd();
     if (!hwnd)
         return;
-    if (settings_.tray_enabled) {
+    if (settings_.tray_enabled && !silent_) {
         if (!tray_.added()) {
             tray_.add(hwnd,
                       main_window_.tray_icon() ? main_window_.tray_icon()
@@ -5381,6 +5388,20 @@ void App::toggle_mute()
     }
 }
 
+void App::toggle_log_volume()
+{
+    settings_.log_volume = !settings_.log_volume;
+    save_settings_now();
+    apply_audio_settings();
+}
+
+void App::toggle_replaygain()
+{
+    settings_.replaygain_enabled = !settings_.replaygain_enabled;
+    save_settings_now();
+    apply_audio_settings();
+}
+
 void App::toggle_shuffle()
 {
     settings_.shuffle = !settings_.shuffle;
@@ -6311,6 +6332,12 @@ void App::publish_lightlink_state(uint64_t now_ms)
     lightlink_state_set_int(&st, "position", position);
     lightlink_state_set_int(&st, "duration", duration);
     lightlink_state_set_int(&st, "volume", std::clamp(settings_.volume, 0, 100));
+    lightlink_state_set_int(&st, "queue_count", static_cast<long long>(queue_.size()));
+    lightlink_state_set(&st, "shuffle", settings_.shuffle ? "1" : "0");
+    lightlink_state_set_int(&st, "repeat", std::clamp(settings_.repeat_mode, 0, 2));
+    lightlink_state_set(&st, "log_volume", settings_.log_volume ? "1" : "0");
+    lightlink_state_set(&st, "replaygain_enabled", settings_.replaygain_enabled ? "1" : "0");
+    lightlink_state_set(&st, "visible", silent_ ? "0" : "1");
     lightlink_publish("music", &st);
 }
 
@@ -6352,6 +6379,16 @@ void App::handle_lightlink_command(const char* cmd, const char* arg)
         const double target = std::clamp(static_cast<double>(value), 0.0, ts.duration_sec);
         seek_to(target);
         persist_session();
+    } else if (std::strcmp(cmd, "toggle_shuffle") == 0) {
+        toggle_shuffle();
+    } else if (std::strcmp(cmd, "toggle_repeat") == 0) {
+        cycle_repeat();
+    } else if (std::strcmp(cmd, "toggle_log_volume") == 0) {
+        toggle_log_volume();
+    } else if (std::strcmp(cmd, "toggle_replaygain") == 0) {
+        toggle_replaygain();
+    } else if (std::strcmp(cmd, "show_window") == 0) {
+        show_main();
     }
 }
 
@@ -6431,7 +6468,8 @@ void App::show_quick_panel()
     cb.next = [this]() { next_track(); };
     cb.prev = [this]() { prev_track(); };
     cb.set_volume = [this](int volume, bool commit) { set_volume(volume, commit); };
-    cb.clear_queue = [this]() { clear_queue(); };
+    cb.toggle_log_volume = [this]() { toggle_log_volume(); };
+    cb.toggle_replaygain = [this]() { toggle_replaygain(); };
 
     const TrayPanelRow choice =
         show_tray_panel(theme_, main_window_.fonts(), main_window_.dpi(), cb);
@@ -6439,8 +6477,6 @@ void App::show_quick_panel()
         return;
     if (choice == TrayPanelRow::Open)
         show_main();
-    else if (choice == TrayPanelRow::Rescan)
-        rescan();
 }
 
 TrayPanelState App::tray_panel_state() const
@@ -6450,8 +6486,12 @@ TrayPanelState App::tray_panel_state() const
     out.has_track = ts.has_track;
     out.player_state = ts.player_state;
     out.volume = settings_.volume;
+    out.log_volume = settings_.log_volume;
+    out.replaygain_enabled = settings_.replaygain_enabled;
     if (ts.has_track) {
         out.title = ts.now_title.empty() ? L"Unknown title" : ts.now_title;
+        if (const Track* current = queue_.current())
+            out.art_path = resolved_play_path(*current);
         out.artist = !ts.now_artist.empty()
                          ? ts.now_artist
                          : (!ts.info_line.empty() ? ts.info_line : L"Unknown artist");
@@ -6483,6 +6523,5 @@ TrayPanelState App::tray_panel_state() const
     out.can_play = ts.has_track || has_queue;
     out.can_prev = ts.has_track;
     out.can_next = ts.has_track || has_queue;
-    out.can_clear = !queue_.empty() && !radio_active_;
     return out;
 }

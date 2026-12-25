@@ -269,9 +269,17 @@ bool is_elevated()
     return ok;
 }
 
+void notify_shell_item(DWORD event, const std::wstring& path)
+{
+    if (!path.empty())
+        SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, path.c_str(), nullptr);
+}
+
 bool create_link(const std::wstring& lnk, const std::wstring& target, const std::wstring& workdir,
                  const std::wstring& desc, const std::wstring& icon)
 {
+    if (lnk.empty() || target.empty())
+        return false;
     IShellLinkW* link = nullptr;
     if (FAILED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW,
                                 reinterpret_cast<void**>(&link))) ||
@@ -284,13 +292,17 @@ bool create_link(const std::wstring& lnk, const std::wstring& target, const std:
         link->SetDescription(desc.c_str());
     if (!icon.empty())
         link->SetIconLocation(icon.c_str(), 0);
+    link->SetShowCmd(SW_SHOWNORMAL);
     IPersistFile* file = nullptr;
     bool ok = false;
     if (SUCCEEDED(link->QueryInterface(IID_IPersistFile, reinterpret_cast<void**>(&file))) && file) {
+        SetFileAttributesW(lnk.c_str(), FILE_ATTRIBUTE_NORMAL);
         ok = SUCCEEDED(file->Save(lnk.c_str(), TRUE));
         file->Release();
     }
     link->Release();
+    if (ok)
+        notify_shell_item(SHCNE_UPDATEITEM, lnk);
     return ok;
 }
 
@@ -448,15 +460,25 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
     std::wstring werr;
     if (!write_payload(exe, werr))
         return fail(werr);
+    notify_shell_item(SHCNE_UPDATEITEM, exe);
     const std::wstring self = module_path();
     if (lower_ws(self) != lower_ws(uninst)) {
         if (!CopyFileW(self.c_str(), uninst.c_str(), FALSE))
             return fail(L"Could not install the uninstaller to " + uninst);
     }
-    if (create_desktop)
-        create_link(desktop_lnk(), exe, dir, L"LightMusic", exe);
-    if (create_startmenu)
-        create_link(startmenu_lnk(), exe, dir, L"LightMusic", exe);
+    bool shortcuts_changed = false;
+    if (create_desktop) {
+        if (!create_link(desktop_lnk(), exe, dir, L"LightMusic", exe))
+            return fail(L"Could not create the Desktop shortcut.");
+        shortcuts_changed = true;
+    }
+    if (create_startmenu) {
+        if (!create_link(startmenu_lnk(), exe, dir, L"LightMusic", exe))
+            return fail(L"Could not create the Start Menu shortcut.");
+        shortcuts_changed = true;
+    }
+    if (shortcuts_changed)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
     if (elevated_allowed_system) {
         wchar_t date[16] = L"";
         SYSTEMTIME st{};
@@ -515,8 +537,40 @@ void remove_openwith_registration()
         }
         const std::wstring progid_key = std::wstring(L"Software\\Classes\\") + progid;
         RegDeleteTreeW(HKEY_CURRENT_USER, progid_key.c_str());
+        // Clear per-user default choices only when they still point at our ProgID.
+        const std::wstring file_exts =
+            std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") +
+            ext;
+        const std::wstring latest = file_exts + L"\\UserChoiceLatest";
+        wchar_t choice[256] = L"";
+        DWORD choice_size = sizeof(choice);
+        bool latest_ours = false;
+        if (RegGetValueW(HKEY_CURRENT_USER, (latest + L"\\ProgId").c_str(), L"ProgId",
+                         RRF_RT_REG_SZ, nullptr, choice, &choice_size) == ERROR_SUCCESS &&
+            progid == choice)
+            latest_ours = true;
+        choice_size = sizeof(choice);
+        if (!latest_ours &&
+            RegGetValueW(HKEY_CURRENT_USER, latest.c_str(), L"ProgId", RRF_RT_REG_SZ, nullptr,
+                         choice, &choice_size) == ERROR_SUCCESS &&
+            progid == choice)
+            latest_ours = true;
+        if (latest_ours)
+            RegDeleteTreeW(HKEY_CURRENT_USER, latest.c_str());
+        choice_size = sizeof(choice);
+        if (RegGetValueW(HKEY_CURRENT_USER, (file_exts + L"\\UserChoice").c_str(), L"ProgId",
+                         RRF_RT_REG_SZ, nullptr, choice, &choice_size) == ERROR_SUCCESS &&
+            progid == choice)
+            RegDeleteTreeW(HKEY_CURRENT_USER, (file_exts + L"\\UserChoice").c_str());
     }
     RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\LightMusic.exe");
+    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightMusic");
+    HKEY registered = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, KEY_SET_VALUE,
+                      &registered) == ERROR_SUCCESS) {
+        RegDeleteValueW(registered, L"LightMusic");
+        RegCloseKey(registered);
+    }
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
 }
 
@@ -525,11 +579,17 @@ bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool remove_sy
 {
     close_running_app();
     bool ok = true;
-    if (!remove_shortcuts) {
-        if (!delete_file_if_exists(desktop_lnk()))
+    if (remove_shortcuts) {
+        const std::wstring desktop = desktop_lnk();
+        if (!delete_file_if_exists(desktop))
             ok = false;
-        if (!delete_file_if_exists(startmenu_lnk()))
+        else
+            notify_shell_item(SHCNE_DELETE, desktop);
+        const std::wstring startmenu = startmenu_lnk();
+        if (!delete_file_if_exists(startmenu))
             ok = false;
+        else
+            notify_shell_item(SHCNE_DELETE, startmenu);
     }
     remove_openwith_registration();
     if (remove_system)

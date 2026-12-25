@@ -117,7 +117,7 @@ public:
     App(const App&) = delete;
     App& operator=(const App&) = delete;
 
-    bool init(HINSTANCE instance, bool start_minimized);
+    bool init(HINSTANCE instance, bool start_minimized, bool start_silent = false);
     void shutdown();
 
     // TrackRowModel: rows of the current main-pane view.
@@ -359,6 +359,8 @@ public:
     void toggle_mute();
     void toggle_shuffle();
     void cycle_repeat();
+    void toggle_log_volume();
+    void toggle_replaygain();
 
     // Saved playlists.
     const std::vector<SavedPlaylist>& saved_playlists() const { return saved_playlists_; }
@@ -661,6 +663,7 @@ private:
     uint64_t last_lightlink_poll_ms_ = 0;
     uint64_t last_lightlink_publish_ms_ = 0;
     bool lightlink_ready_ = false;
+    bool silent_ = false; // --silent startup: no window, no tray until show_main
     uint64_t last_session_save_ms_ = 0;
     uint64_t last_taskbar_init_ms_ = 0;
     std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)

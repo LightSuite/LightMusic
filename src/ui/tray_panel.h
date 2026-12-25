@@ -8,14 +8,15 @@
 #include "theme.h"
 #include "ui_style.h"
 
-// Compact tray quick panel: now playing + transport + volume + Clear queue
-// (inline Yes/No confirmation) + Open LightMusic / Rescan library rows.
+// Compact tray quick panel: now playing (with album art) + transport +
+// volume + Open LightMusic row + logarithmic-volume / ReplayGain toggles.
 // Advanced options stay in the main window. Drawn with the app Theme and
 // closed on outside click, deactivation, capture loss, Escape or WM_CLOSE.
 
 struct TrayPanelState {
     std::wstring title;
     std::wstring artist;
+    std::wstring art_path; // resolved local file for album art; empty = glyph tile
     std::wstring time_text;
     std::wstring status_label;
     int status_kind = 0; // 0 neutral, 1 playing/active accent, 2 error
@@ -24,8 +25,9 @@ struct TrayPanelState {
     bool can_play = false;
     bool can_prev = false;
     bool can_next = false;
-    bool can_clear = false;
     int volume = 80;
+    bool log_volume = false;
+    bool replaygain_enabled = false;
 };
 
 struct TrayPanelCallbacks {
@@ -34,13 +36,13 @@ struct TrayPanelCallbacks {
     std::function<void()> next;
     std::function<void()> prev;
     std::function<void(int volume, bool commit)> set_volume;
-    std::function<void()> clear_queue;
+    std::function<void()> toggle_log_volume;
+    std::function<void()> toggle_replaygain;
 };
 
 enum class TrayPanelRow {
     None = 0,
     Open = 1,
-    Rescan = 2,
 };
 
 // Shows the quick panel anchored bottom-right of the cursor monitor's work

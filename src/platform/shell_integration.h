@@ -1,29 +1,38 @@
 #pragma once
 
+#include <windows.h>
+
 #include <string>
 #include <vector>
 
 // Per-user shell integration (HKCU + known folders only, never admin):
-// Start Menu / Desktop shortcuts and "Open with" file associations.
+// Start Menu / Desktop shortcuts and Open-with / default-app file associations.
 // Everything is opt-in via the Options dialog (or reconciled silently at
 // startup when the persisted toggle is already on).
 
 namespace shell_integration {
 
-// True when an association for ext (e.g. L".mp3") currently points at us
-// (OpenWithProgids value, or legacy default-ProgID from older builds).
+// True when the effective Windows default handler for ext (e.g. L".mp3") is
+// LightMusic (queried through Windows, not just our "Open with" registration).
 bool ext_associated_with_us(const wchar_t* ext);
 
-// Registers/unregisters one extension: OpenWithProgids value + ProgID key
-// (open command, icon, display name, AppUserModelID) and, while any
-// association is active, the Applications\<exe> key that makes the app
-// appear in the Windows "Open with" dialog. Never writes the extension's
-// default value (Windows 10/11 default-app choice is user-controlled).
-void set_ext_association(const wchar_t* ext, bool on);
+// Associates (on=true) or releases (on=false) one extension for the current
+// user. Associating writes the ProgID, OpenWithProgids/capabilities
+// registration and the per-user default choice (UserChoiceLatest / legacy
+// UserChoice) directly in HKCU, so Windows opens the format with LightMusic
+// with no extra prompt. Releasing only clears the choice when it points at us.
+// Returns the resulting effective state (true when LightMusic is the default).
+bool set_ext_association(const wchar_t* ext, bool on);
 
-// Rewrites the Applications\<exe> registration (open command, SupportedTypes)
-// for exe moves/renames; deletes it when no extension is associated anymore.
+// Rewrites the per-user candidate registration (Applications\<exe>,
+// RegisteredApplications capabilities, ProgIDs, OpenWithProgids) for all
+// supported formats so LightMusic stays listed in Windows Default apps.
 void ensure_openwith_registration();
+
+// Fallback when the direct registry write is refused by a future Windows
+// hash scheme: opens the system "Select a default app" picker for ext on a
+// worker thread and posts notify_msg to notify_hwnd when it closes.
+void open_default_app_picker_async(HWND notify_hwnd, UINT notify_msg, const wchar_t* ext);
 
 // True when the .lnk in the Start Menu (start_menu=true) or on the Desktop
 // exists and points at the current exe.

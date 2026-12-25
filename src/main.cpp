@@ -68,6 +68,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     InitCommonControlsEx(&controls);
 
     bool start_minimized = false;
+    bool start_silent = false;
     std::vector<std::wstring> open_paths;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -75,6 +76,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         for (int i = 1; i < argc; ++i) {
             if (wcscmp(argv[i], L"--minimized") == 0 || wcscmp(argv[i], L"--tray") == 0) {
                 start_minimized = true;
+            } else if (wcscmp(argv[i], L"--silent") == 0) {
+                start_silent = true;
             } else if (argv[i][0] != L'-') {
                 open_paths.emplace_back(argv[i]);
             }
@@ -86,7 +89,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         const UINT show_message = app_show_main_message();
         HWND existing = FindWindowW(MainWindow::kClassName, nullptr);
-        if (existing && show_message) {
+        if (existing && show_message && !start_silent) {
             if (IsIconic(existing))
                 ShowWindow(existing, SW_RESTORE);
             PostMessageW(existing, show_message, 0, 0);
@@ -133,7 +136,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     int exit_code = 0;
     {
         App app;
-        if (app.init(instance, start_minimized)) {
+        if (app.init(instance, start_minimized, start_silent)) {
             if (!open_paths.empty())
                 app.open_external_paths(open_paths);
             MSG msg{};

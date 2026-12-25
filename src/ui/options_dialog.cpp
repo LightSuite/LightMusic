@@ -20,6 +20,7 @@
 namespace {
 
 constexpr wchar_t kOptionsClass[] = L"LightMusic.OptionsWindow";
+constexpr UINT kAssocRefreshMessage = WM_APP + 41;
 constexpr int kAssocCount = 10;
 const wchar_t* const kAssocExts[kAssocCount] = {
     L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
@@ -42,6 +43,7 @@ enum RowId {
     R_SHORTCUT_START,
     R_SHORTCUT_DESKTOP,
     R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
+    R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
     R_NONE = -1,
 };
 
@@ -157,9 +159,15 @@ bool ext_associated_with_us(const wchar_t* ext)
     return shell_integration::ext_associated_with_us(ext);
 }
 
-void set_ext_association(const wchar_t* ext, bool on)
+bool set_ext_association(const wchar_t* ext, bool on)
 {
-    shell_integration::set_ext_association(ext, on);
+    return shell_integration::set_ext_association(ext, on);
+}
+
+void refresh_assoc_flags(OptionsState* state)
+{
+    for (int i = 0; i < kAssocCount; ++i)
+        state->assoc[static_cast<size_t>(i)] = ext_associated_with_us(kAssocExts[i]);
 }
 
 // ---- Row metadata -----------------------------------------------------------
@@ -174,10 +182,20 @@ const wchar_t* seg_label(int id)
     }
 }
 
+bool all_formats_associated(const OptionsState* state)
+{
+    for (int i = 0; i < kAssocCount; ++i) {
+        if (!state->assoc[static_cast<size_t>(i)])
+            return false;
+    }
+    return true;
+}
+
 bool row_checked(const OptionsState* state, int id)
 {
     const AppSettings& s = state->working;
     switch (id) {
+    case R_ASSOC_ALL: return all_formats_associated(state);
     case R_LOGVOL: return s.log_volume;
     case R_FADE_EN: return s.fade_enabled;
     case R_THEME_SYS: return s.theme_mode == 0;
@@ -458,6 +476,17 @@ void layout_dialog(OptionsState* state)
         const int ir = inner_right(right_x);
         state->rc_assoc_desc = { lx, y_right, ir, y_right + S(18) };
         y_right += S(18) + S(6);
+        {
+            const int all_h = S(24);
+            Row all;
+            all.kind = RowKind::Assoc;
+            all.id = R_ASSOC_ALL;
+            all.label = L"Select all";
+            all.hit = { lx, y_right, ir, y_right + all_h };
+            all.label_rect = { lx + S(26), y_right, ir, y_right + all_h };
+            state->rows.push_back(all);
+            y_right += all_h + S(2);
+        }
         const int cell_w = (ir - lx - S(12)) / 2;
         const int cell_h = S(26);
         for (int i = 0; i < kAssocCount; ++i) {
@@ -732,7 +761,7 @@ void paint_dialog(OptionsState* state, HDC dc)
     // File associations hint.
     if (state->rc_assoc_desc.right > state->rc_assoc_desc.left) {
         canvas.text(state->fonts.small,
-                    L"Shown in the Windows \"Open with\" list for these formats.",
+                    L"Click a format to make LightMusic its default app.",
                     state->rc_assoc_desc, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     }
 
@@ -894,6 +923,16 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         layout_dialog(state);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) != WA_INACTIVE) {
+            refresh_assoc_flags(state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        break;
+    case kAssocRefreshMessage:
+        refresh_assoc_flags(state);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1041,12 +1080,33 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (GetCapture() == hwnd)
             ReleaseCapture();
         if (pressed != R_NONE && row_at_point(state, pt) == pressed) {
-            if (pressed >= R_ASSOC0 && pressed < R_ASSOC0 + kAssocCount) {
-                toggle_row(state, pressed);
+            if (pressed == R_ASSOC_ALL) {
+                const bool want = !all_formats_associated(state);
+                int fallback_index = -1;
+                for (int i = 0; i < kAssocCount; ++i) {
+                    const size_t slot = static_cast<size_t>(i);
+                    if (state->assoc[slot] == want)
+                        continue;
+                    const bool now = set_ext_association(kAssocExts[i], want);
+                    state->assoc[slot] = now;
+                    if (want && !now && fallback_index < 0)
+                        fallback_index = i;
+                }
+                refresh_assoc_flags(state);
+                if (fallback_index >= 0) {
+                    shell_integration::open_default_app_picker_async(
+                        hwnd, kAssocRefreshMessage, kAssocExts[fallback_index]);
+                }
+            } else if (pressed >= R_ASSOC0 && pressed < R_ASSOC0 + kAssocCount) {
                 const int index = pressed - R_ASSOC0;
-                set_ext_association(kAssocExts[index],
-                                    state->assoc[static_cast<size_t>(index)]);
-                shell_integration::ensure_openwith_registration();
+                const size_t slot = static_cast<size_t>(index);
+                const bool want = !state->assoc[slot];
+                const bool now = set_ext_association(kAssocExts[index], want);
+                state->assoc[slot] = now;
+                if (want && !now) {
+                    shell_integration::open_default_app_picker_async(hwnd, kAssocRefreshMessage,
+                                                                     kAssocExts[index]);
+                }
             } else {
                 const bool theme_clicked = is_theme_option(pressed);
                 const bool rg_clicked = pressed == R_RG_EN;
@@ -1160,9 +1220,7 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     state.font_factor = ui_font_scale_from_fonts(fonts, dpi);
     state.working = current;
     state.on_change = on_change;
-    for (int i = 0; i < kAssocCount; ++i) {
-        state.assoc[static_cast<size_t>(i)] = ext_associated_with_us(kAssocExts[i]);
-    }
+    refresh_assoc_flags(&state);
     state.shortcut_start = shell_integration::shortcut_is_current(true);
     state.shortcut_desktop = shell_integration::shortcut_is_current(false);
     sync_shortcut_settings(&state);

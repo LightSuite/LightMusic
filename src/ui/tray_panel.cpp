@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "app_version.h"
+#include "cover_art.h"
 
 namespace {
 
@@ -15,14 +16,12 @@ constexpr UINT_PTR kTimerWatch = 2;
 enum PanelHit {
     kHitNone = -1,
     kRowOpen = 1,
-    kRowRescan = 2,
     kHitPrev = 10,
     kHitPlayPause = 11,
     kHitNext = 12,
     kHitVolume = 13,
-    kHitClear = 14,
-    kHitConfirmYes = 15,
-    kHitConfirmNo = 16,
+    kHitToggleLogVol = 17,
+    kHitToggleRg = 18,
     kHitScrollbar = 90,
 };
 
@@ -41,13 +40,13 @@ struct PanelState {
     int pressed = kHitNone;
     int dragging = kHitNone;
     int scroll_drag_off = 0;
-    bool confirm_clear = false;
     int drag_volume = 0;
     bool volume_dragging = false;
     bool armed = false;
     bool done = false;
     TrayPanelRow chosen = TrayPanelRow::None;
     TrayPanelCallbacks cb;
+    CoverArt cover_art; // background-decoded album art for the now-playing tile
 
     RECT rc_tile{};
     RECT rc_header_title{};
@@ -65,10 +64,9 @@ struct PanelState {
     RECT rc_volume_hit{};
     RECT rc_volume_track{};
     RECT rc_volume_value{};
-    RECT rc_clear{};
-    RECT rc_confirm_yes{};
-    RECT rc_confirm_no{};
-    RECT rc_rows[2]{};
+    RECT rc_rows[2]{};    // [0] = Open LightMusic row (below-card action rows)
+    RECT rc_tog_rows[2]{}; // logarithmic volume / ReplayGain toggle rows
+    RECT rc_switches[2]{}; // toggle switch rects inside rc_tog_rows
 
     int s(int v) const { return MulDiv(v, dpi, 96); }
 };
@@ -82,11 +80,12 @@ RECT shifted(const PanelState& st, RECT r)
 
 bool same_snapshot(const TrayPanelState& a, const TrayPanelState& b)
 {
-    return a.title == b.title && a.artist == b.artist && a.time_text == b.time_text &&
-           a.status_label == b.status_label && a.status_kind == b.status_kind &&
-           a.player_state == b.player_state && a.has_track == b.has_track &&
-           a.can_play == b.can_play && a.can_prev == b.can_prev && a.can_next == b.can_next &&
-           a.can_clear == b.can_clear && a.volume == b.volume;
+    return a.title == b.title && a.artist == b.artist && a.art_path == b.art_path &&
+           a.time_text == b.time_text && a.status_label == b.status_label &&
+           a.status_kind == b.status_kind && a.player_state == b.player_state &&
+           a.has_track == b.has_track && a.can_play == b.can_play && a.can_prev == b.can_prev &&
+           a.can_next == b.can_next && a.volume == b.volume && a.log_volume == b.log_volume &&
+           a.replaygain_enabled == b.replaygain_enabled;
 }
 
 bool refresh_snapshot(PanelState& st)
@@ -99,8 +98,6 @@ bool refresh_snapshot(PanelState& st)
     st.snap = std::move(next);
     if (!st.volume_dragging)
         st.drag_volume = st.snap.volume;
-    if (st.confirm_clear && !st.snap.can_clear)
-        st.confirm_clear = false;
     return true;
 }
 
@@ -122,8 +119,25 @@ void panel_layout(PanelState& st)
     st.rc_header_title = RECT{ hx, pad, hr, pad + st.s(18) };
     st.rc_header_version = RECT{ hx, pad + st.s(17), hr, pad + st.s(33) };
 
-    // Main card: now playing, transport, volume, Clear queue confirmation.
-    const int card_top = pad + st.s(40) + st.s(12);
+    // Playback toggles ABOVE the player card: one compact shared row
+    // ("Log volume" / "ReplayGain", short titles only — the full names live
+    // in Options). Only the switches toggle; the label area is inert.
+    const int tog_y = pad + st.s(40);
+    {
+        const RECT row{ pad - st.s(4), tog_y, st.width - pad + st.s(4), tog_y + st.s(30) };
+        st.rc_tog_rows[0] = row;
+        st.rc_tog_rows[1] = row;
+        const int cy = (row.top + row.bottom) / 2;
+        const int half_w = (row.right - row.left - st.s(8)) / 2;
+        for (int i = 0; i < 2; ++i) {
+            const int seg_r = row.left + (i + 1) * half_w + i * st.s(8);
+            st.rc_switches[i] = RECT{ seg_r - st.s(10) - st.s(40), cy - st.s(10),
+                                      seg_r - st.s(10), cy + st.s(10) };
+        }
+    }
+
+    // Main (media player) card: now playing, transport, volume.
+    const int card_top = tog_y + st.s(30) + st.s(8);
     const int art = st.s(40);
     const int art_top = card_top + cpad;
     st.rc_art = RECT{ cx0, art_top, cx0 + art, art_top + art };
@@ -151,20 +165,13 @@ void panel_layout(PanelState& st)
     st.rc_volume_value = RECT{ cx1 - st.s(44), vy, cx1, vy + row_h };
     st.rc_volume_track = RECT{ cx0 + st.s(28), vy + st.s(10), cx1 - st.s(52), vy + st.s(14) };
 
-    const int clear_y = vy + row_h + st.s(10);
-    st.rc_clear = RECT{ cx0, clear_y, cx1, clear_y + st.s(32) };
-    st.rc_confirm_yes = RECT{ st.rc_clear.right - st.s(132), clear_y + st.s(4),
-                              st.rc_clear.right - st.s(70), clear_y + st.s(28) };
-    st.rc_confirm_no = RECT{ st.rc_clear.right - st.s(64), clear_y + st.s(4),
-                             st.rc_clear.right - st.s(4), clear_y + st.s(28) };
-    st.rc_card = RECT{ pad, card_top, st.width - pad, clear_y + st.s(32) + cpad };
+    st.rc_card = RECT{ pad, card_top, st.width - pad, vy + row_h + cpad };
 
-    // Action rows below the card.
+    // Below the card: only the Open row LAST — the bottom row of every
+    // Light quick panel is always "Open Light<app>".
     int y = st.rc_card.bottom + st.s(10);
-    for (int i = 0; i < 2; ++i) {
-        st.rc_rows[i] = RECT{ pad - st.s(4), y, st.width - pad + st.s(4), y + st.s(38) };
-        y += st.s(38);
-    }
+    st.rc_rows[0] = RECT{ pad - st.s(4), y, st.width - pad + st.s(4), y + st.s(38) };
+    y += st.s(38);
     st.content_h = y + st.s(10);
     st.height = st.content_h;
     st.scroll_max = 0;
@@ -200,13 +207,6 @@ int panel_hit(const PanelState& st, POINT pt)
     if (st.scroll_max > 0 && pt.x >= st.width - st.s(10))
         return kHitScrollbar;
     POINT cp{ pt.x, pt.y + st.scroll_y };
-    if (st.confirm_clear) {
-        if (point_in(st.rc_confirm_yes, cp))
-            return kHitConfirmYes;
-        if (point_in(st.rc_confirm_no, cp))
-            return kHitConfirmNo;
-        return kHitNone;
-    }
     if (st.snap.can_prev && point_in(st.rc_prev, cp))
         return kHitPrev;
     if (st.snap.can_play && point_in(st.rc_play_pause, cp))
@@ -215,12 +215,12 @@ int panel_hit(const PanelState& st, POINT pt)
         return kHitNext;
     if (point_in(st.rc_volume_hit, cp))
         return kHitVolume;
-    if (st.snap.can_clear && point_in(st.rc_clear, cp))
-        return kHitClear;
     if (point_in(st.rc_rows[0], cp))
         return kRowOpen;
-    if (point_in(st.rc_rows[1], cp))
-        return kRowRescan;
+    if (point_in(st.rc_switches[0], cp))
+        return kHitToggleLogVol;
+    if (point_in(st.rc_switches[1], cp))
+        return kHitToggleRg;
     return kHitNone;
 }
 
@@ -277,11 +277,14 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
     const RECT card = shifted(st, st.rc_card);
     c.boxed(card.left, card.top, card.right, card.bottom, S(8), theme.bg, theme.border);
 
-    // Now playing tile, title, artist and time.
+    // Now playing tile, title, artist and time. Real album art (background
+    // decoded) paints edge-to-edge over the glyph fallback tile.
     const RECT art = shifted(st, st.rc_art);
     const COLORREF art_bg = blend_color(theme.bg, theme.accent, theme.dark ? 0.20 : 0.12);
     c.round_fill(art.left, art.top, art.right, art.bottom, S(8), art_bg);
     c.text(fonts.icons_large, glyph::kMusicNote, art, DT_CENTER, theme.accent);
+    if (!st.snap.art_path.empty())
+        st.cover_art.paint(c, theme, st.snap.art_path, art, 8);
     c.text(fonts.body_strong, st.snap.title, shifted(st, st.rc_title),
            DT_LEFT | DT_END_ELLIPSIS, st.snap.has_track ? theme.text : theme.text2);
     c.text(fonts.small, st.snap.artist, shifted(st, st.rc_artist),
@@ -354,50 +357,34 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
                DT_RIGHT, theme.text);
     }
 
-    // Clear queue button; transforms inline into "Are you sure? [Yes] [No]".
-    const RECT rb = shifted(st, st.rc_clear);
-    if (st.confirm_clear) {
-        c.boxed(rb.left, rb.top, rb.right, rb.bottom, S(6), theme.control, theme.border);
-        const RECT yes = shifted(st, st.rc_confirm_yes);
-        const RECT no = shifted(st, st.rc_confirm_no);
-        c.text(fonts.body, L"Are you sure?",
-               RECT{ rb.left + S(10), rb.top, yes.left - S(4), rb.bottom },
-               DT_LEFT | DT_END_ELLIPSIS, theme.text);
-        const bool yes_hot = st.hover == kHitConfirmYes || st.pressed == kHitConfirmYes;
-        c.round_fill(yes.left, yes.top, yes.right, yes.bottom, S(5),
-                     yes_hot ? style_accent_hover(theme) : theme.accent);
-        c.text(fonts.button, L"Yes", yes, DT_CENTER, theme.on_accent);
-        const bool no_hot = st.hover == kHitConfirmNo || st.pressed == kHitConfirmNo;
-        c.boxed(no.left, no.top, no.right, no.bottom, S(5),
-                no_hot ? style_hover_fill(theme) : theme.bg,
-                no_hot ? theme.accent : theme.border);
-        c.text(fonts.button, L"No", no, DT_CENTER, theme.text);
-    } else {
-        const bool enabled = st.snap.can_clear;
-        const bool hot = enabled && st.hover == kHitClear;
-        const bool down = enabled && st.pressed == kHitClear;
-        c.boxed(rb.left, rb.top, rb.right, rb.bottom, S(6),
-                style_neutral_fill(theme, hot, down), theme.border);
-        c.text(fonts.button, L"Clear queue", rb, DT_CENTER,
-               enabled ? theme.text : style_disabled(theme));
-    }
-
-    // Action rows.
-    static const wchar_t* const kRowLabels[2] = { L"Open LightMusic", L"Rescan library" };
-    static const wchar_t* const kRowGlyphs[2] = { L"\uE8A7", L"\uE72C" };
-    const int row_ids[2] = { kRowOpen, kRowRescan };
-    for (int i = 0; i < 2; ++i) {
-        const RECT r = shifted(st, st.rc_rows[i]);
-        const bool hot = st.hover == row_ids[i];
-        if (hot) {
+    // Open row.
+    {
+        const RECT r = shifted(st, st.rc_rows[0]);
+        if (st.hover == kRowOpen) {
             c.round_fill(r.left, r.top + S(1), r.right, r.bottom - S(1), S(6),
                          style_hover_card(theme));
         }
-        c.text(fonts.icons, kRowGlyphs[i],
+        c.text(fonts.icons, L"\uE8A7",
                RECT{ r.left + S(10), r.top, r.left + S(34), r.bottom }, DT_CENTER, theme.text2);
-        c.text(fonts.body, kRowLabels[i],
+        c.text(fonts.body, L"Open LightMusic",
                RECT{ r.left + S(40), r.top, r.right - S(10), r.bottom },
                DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    }
+
+    // Playback toggles: both in the SAME row, short title + switch per half.
+    static const wchar_t* const kTogLabels[2] = { L"Log volume", L"ReplayGain" };
+    const bool tog_on[2] = { st.snap.log_volume, st.snap.replaygain_enabled };
+    {
+        const RECT r = shifted(st, st.rc_tog_rows[0]);
+        const int half_w = (r.right - r.left - S(8)) / 2;
+        for (int i = 0; i < 2; ++i) {
+            const RECT sw = shifted(st, st.rc_switches[i]);
+            const int seg_l = r.left + i * (half_w + S(8));
+            c.text(fonts.body, kTogLabels[i],
+                   RECT{ seg_l + S(6), r.top, sw.left - S(8), r.bottom },
+                   DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            paint_switch(c, theme, sw, tog_on[i], true);
+        }
     }
 
     // Thin scrollbar only when the work area clamps the panel height.
@@ -435,20 +422,19 @@ void activate_hit(PanelState& st, int hit)
         if (st.cb.next)
             st.cb.next();
         break;
-    case kHitClear:
-        if (st.snap.can_clear)
-            st.confirm_clear = true;
-        break;
     case kRowOpen:
         st.chosen = TrayPanelRow::Open;
         st.done = true;
         PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
         return;
-    case kRowRescan:
-        st.chosen = TrayPanelRow::Rescan;
-        st.done = true;
-        PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
-        return;
+    case kHitToggleLogVol:
+        if (st.cb.toggle_log_volume)
+            st.cb.toggle_log_volume();
+        break;
+    case kHitToggleRg:
+        if (st.cb.toggle_replaygain)
+            st.cb.toggle_replaygain();
+        break;
     default:
         return;
     }
@@ -539,11 +525,6 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_LBUTTONDOWN: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
         const int hit = panel_hit(*st, pt);
-        if (st->confirm_clear) {
-            st->pressed = hit;
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        }
         if (hit == kHitScrollbar) {
             const RECT th = scroll_thumb(*st);
             if (point_in(th, pt)) {
@@ -590,15 +571,6 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         const int hit = panel_hit(*st, pt);
         const int pressed = st->pressed;
         st->pressed = kHitNone;
-        if (st->confirm_clear) {
-            const bool yes = hit == kHitConfirmYes;
-            st->confirm_clear = false;
-            if (yes && st->cb.clear_queue)
-                st->cb.clear_queue();
-            refresh_snapshot(*st);
-            InvalidateRect(hwnd, nullptr, FALSE);
-            return 0;
-        }
         if (hit != kHitNone && hit == pressed) {
             activate_hit(*st, hit);
         } else {
@@ -620,8 +592,6 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
         ScreenToClient(hwnd, &pt);
         const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
-        if (st->confirm_clear)
-            return 0;
         if (panel_hit(*st, pt) == kHitVolume) {
             const int cur = st->snap.volume;
             const int next = snap_step(cur + (delta > 0 ? 5 : -5), 5, 0, 100);
@@ -653,15 +623,10 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_KEYDOWN:
         if (wparam == VK_ESCAPE) {
-            if (st->confirm_clear) {
-                st->confirm_clear = false;
-                InvalidateRect(hwnd, nullptr, FALSE);
-            } else {
-                st->done = true;
-                PostMessageW(hwnd, WM_CLOSE, 0, 0);
-            }
+            st->done = true;
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
         } else if (wparam == VK_SPACE) {
-            if (st->snap.can_play && !st->confirm_clear && st->cb.toggle_play_pause) {
+            if (st->snap.can_play && st->cb.toggle_play_pause) {
                 st->cb.toggle_play_pause();
                 refresh_snapshot(*st);
                 InvalidateRect(hwnd, nullptr, FALSE);
@@ -733,6 +698,11 @@ TrayPanelRow show_tray_panel(const Theme& theme, const UiFonts& fonts, int dpi,
     st.hover = kHitNone;
     st.pressed = kHitNone;
     st.dragging = kHitNone;
+    // Album art decodes on the CoverArt worker; repaint when it lands.
+    st.cover_art.set_on_ready([&st]() {
+        if (st.hwnd)
+            InvalidateRect(st.hwnd, nullptr, FALSE);
+    });
     panel_layout(st);
     st.snap = st.cb.snapshot();
     st.drag_volume = st.snap.volume;
