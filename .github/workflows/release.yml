@@ -49,11 +49,6 @@ jobs:
           key: ${{ runner.os }}-lightmusic-thirdparty-v2-${{ hashFiles('third_party/**', 'scripts/build-thirdparty.ps1') }}
           restore-keys: |
             ${{ runner.os }}-lightmusic-thirdparty-v2-
-      - name: Install Inno Setup
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-          if ($LASTEXITCODE -ne 0) { throw "Inno Setup install failed" }
       - name: Build, test and package
         shell: pwsh
         run: |

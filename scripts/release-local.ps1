@@ -28,6 +28,18 @@ if ($ManifestUpdated -ne $Manifest) {
     [System.IO.File]::WriteAllText($ManifestPath, $ManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
     Log-Step "Synced app.manifest version to $Version.0"
 }
+$SetupManifestPath = Join-Path $Root "src\setup\setup.manifest"
+if (Test-Path $SetupManifestPath) {
+    $SetupManifest = Get-Content $SetupManifestPath -Raw
+    $SetupManifestUpdated = [regex]::Replace(
+        $SetupManifest,
+        '(assemblyIdentity[^>]*?version=")[^"]+(")',
+        '${1}' + $Version + '.0${2}')
+    if ($SetupManifestUpdated -ne $SetupManifest) {
+        [System.IO.File]::WriteAllText($SetupManifestPath, $SetupManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
+        Log-Step "Synced setup.manifest version to $Version.0"
+    }
+}
 
 Log-Step "Stopping LightMusic if running"
 Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -75,29 +87,14 @@ $ZipHash = (Get-FileHash $Zip -Algorithm SHA256).Hash.ToLower()
 Set-Content -Path "$Zip.sha256" -Value "$ZipHash  $(Split-Path $Zip -Leaf)" -Encoding ASCII
 Write-Output "Package: $Zip"
 
-$Iscc = @(
-    (Get-Command iscc -ErrorAction SilentlyContinue | Select-Object -First 1).Source
-    (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
-    (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
-    (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe")
-) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
-$Setup = $null
-Log-Step "Building setup.exe (ISCC: $(if ($Iscc) { $Iscc } else { 'not found, skipping' }))"
-if ($Iscc) {
-    & $Iscc "/DAppVersion=$Version" (Join-Path $Root "installer\LightMusic.iss")
-    if ($LASTEXITCODE -ne 0) { throw "Setup packaging failed" }
-    $Setup = Join-Path (Join-Path $Root "dist") "LightMusic-v$Version-win64-setup.exe"
-    if (-not (Test-Path $Setup)) { throw "Setup output missing" }
-    if ((Split-Path $Setup -Parent) -ne (Resolve-Path $OutDir).Path) {
-        Copy-Item $Setup $OutDir -Force
-        $Setup = Join-Path $OutDir (Split-Path $Setup -Leaf)
-    }
-    $SetupHash = (Get-FileHash $Setup -Algorithm SHA256).Hash.ToLower()
-    Set-Content -Path "$Setup.sha256" -Value "$SetupHash  $(Split-Path $Setup -Leaf)" -Encoding ASCII
-    Write-Output "Setup: $Setup"
-} else {
-    Write-Warning "Inno Setup not found; skipping setup.exe (portable zip still built)"
-}
+Log-Step "Packaging setup.exe (custom Win32 setup/uninstaller)"
+$BuiltSetup = Join-Path $Root "build\LightMusicSetup.exe"
+if (-not (Test-Path $BuiltSetup)) { throw "Setup output missing: $BuiltSetup" }
+$Setup = Join-Path $OutDir "LightMusic-v$Version-win64-setup.exe"
+Copy-Item $BuiltSetup $Setup -Force
+$SetupHash = (Get-FileHash $Setup -Algorithm SHA256).Hash.ToLower()
+Set-Content -Path "$Setup.sha256" -Value "$SetupHash  $(Split-Path $Setup -Leaf)" -Encoding ASCII
+Write-Output "Setup: $Setup"
 
 if ($BackupDir -and $BackupDir -ne $OutDir) {
     New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
