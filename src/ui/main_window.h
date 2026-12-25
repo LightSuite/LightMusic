@@ -98,6 +98,7 @@ private:
         ID_SEARCH_CLEAR,
         ID_CHIP,
         ID_CLEAR_PLAYLIST,
+        ID_SAVE_YOUTUBE_PREVIEW,
         ID_EMPTY_ACTION,
         ID_SPLITTER,
         ID_SPLITTER_RIGHT,

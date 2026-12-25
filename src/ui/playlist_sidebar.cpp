@@ -76,6 +76,14 @@ void PlaylistSidebar::set_full_mode(bool on)
     relayout();
 }
 
+void PlaylistSidebar::set_header_action(const std::wstring& label)
+{
+    if (header_action_label_ == label)
+        return;
+    header_action_label_ = label;
+    relayout();
+}
+
 void PlaylistSidebar::relayout()
 {
     const double fs = font_scale_;
@@ -87,6 +95,7 @@ void PlaylistSidebar::relayout()
     columns_h_ = full_mode_ ? sy(kColumnsLogical) : 0;
     gutter_ = MulDiv(kGutterLogical, dpi_, 96);
     clear_rect_ = RECT{};
+    header_action_rect_ = RECT{};
     columns_rect_ = RECT{};
     for (RECT& r : full_cols_)
         r = RECT{};
@@ -99,6 +108,18 @@ void PlaylistSidebar::relayout()
     const int bh = sy(26);
     clear_rect_ = { bounds_.right - margin - bw, cy - bh / 2,
                     bounds_.right - margin, cy + bh / 2 };
+    if (!header_action_label_.empty()) {
+        const int gap = MulDiv(8, dpi_, 96);
+        const int max_left = bounds_.left + margin;
+        int aw = static_cast<int>(text_measure(fonts_.button, header_action_label_).cx) +
+                 MulDiv(24, dpi_, 96);
+        aw = std::max(aw, MulDiv(48, dpi_, 96));
+        const int right = clear_rect_.left - gap;
+        const int left = std::max(max_left, right - aw);
+        if (right - left >= MulDiv(40, dpi_, 96)) {
+            header_action_rect_ = { left, cy - bh / 2, right, cy + bh / 2 };
+        }
+    }
     if (!full_mode_)
         return;
 
@@ -778,7 +799,8 @@ void PlaylistSidebar::set_scrollbar_active(bool hot, bool dragging)
 
 void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                             const QueueRowModel& model, bool clear_hover, bool clear_pressed,
-                            bool playing, int playing_phase) const
+                            bool playing, int playing_phase, bool action_hover,
+                            bool action_pressed) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
@@ -851,10 +873,18 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const std::wstring count_text =
             format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
         const int count_left = left + title_sz.cx + S(10);
-        const int count_right = clear_rect_.left - S(8);
+        const int meta_right =
+            header_action_rect_.right > header_action_rect_.left ? header_action_rect_.left
+                                                                 : clear_rect_.left;
+        const int count_right = meta_right - S(8);
         if (count_right - count_left > S(28)) {
             RECT cr{ count_left, header.top, count_right, header.bottom };
             canvas.text(fonts.small, count_text, cr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+        }
+
+        if (header_action_rect_.right > header_action_rect_.left) {
+            paint_neutral_button(canvas, theme, fonts.button, header_action_rect_,
+                                 header_action_label_, action_hover, action_pressed, S(8));
         }
 
         const bool enabled = count > 0;

@@ -57,6 +57,10 @@ public:
     // Rebuilds automatic album/folder section headers when the queue changes.
     void sync_rows(const QueueRowModel& model, uint64_t revision);
     void set_full_mode(bool on);
+    // Optional secondary header action (e.g. Save Playlist for a YouTube
+    // playlist preview), placed left of Clear.
+    void set_header_action(const std::wstring& label);
+    RECT header_action_rect() const { return header_action_rect_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
@@ -107,7 +111,8 @@ public:
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                const QueueRowModel& model, bool clear_hover, bool clear_pressed,
-               bool playing = false, int playing_phase = 0) const;
+               bool playing = false, int playing_phase = 0, bool action_hover = false,
+               bool action_pressed = false) const;
 
 private:
     void relayout();
@@ -130,6 +135,8 @@ private:
     double font_scale_ = 1.0;
     RECT bounds_{};
     RECT clear_rect_{};
+    RECT header_action_rect_{};
+    std::wstring header_action_label_;
     RECT columns_rect_{};
     RECT full_cols_[FCOL_COUNT]{};
     bool full_mode_ = false;

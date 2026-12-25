@@ -681,6 +681,10 @@ void MainWindow::layout()
     if (app_)
         playlist_.set_columns_mask(app_->settings().visible_columns & kPlaylistVisibleColumnsMask);
     playlist_.set_column_widths(app_->settings().playlist_column_widths);
+    playlist_.set_header_action(
+        app_->view_mode() == ViewMode::YouTubePlaylist && app_->youtube_preview_active()
+            ? L"Save Playlist"
+            : L"");
     playlist_.set_bounds(rc_playlist_);
     if (app_)
         playlist_.sync_rows(*app_, app_->queue_revision());
@@ -1726,6 +1730,7 @@ void MainWindow::invalidate_for_control(int id)
         InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
         break;
     case ID_CLEAR_PLAYLIST:
+    case ID_SAVE_YOUTUBE_PREVIEW:
         InvalidateRect(hwnd_, &rc_playlist_, FALSE);
         break;
     case ID_EMPTY_ACTION:
@@ -2255,22 +2260,7 @@ void MainWindow::layout_header_actions()
     std::wstring action1;
     std::wstring action2;
     const ViewMode mode = app_->view_mode();
-    if (mode == ViewMode::YouTubePlaylist) {
-        if (app_->youtube_preview_active()) {
-            action1 = L"Save Playlist";
-        } else {
-            const int index = app_->active_youtube_playlist();
-            const bool liked =
-                index >= 0 &&
-                static_cast<size_t>(index) < app_->youtube_playlists().size() &&
-                app_->youtube_playlists()[static_cast<size_t>(index)].id ==
-                    kYouTubeLikedPlaylistId;
-            if (index >= 0 && !liked) {
-                action1 = L"Rename...";
-                action2 = L"Delete";
-            }
-        }
-    } else if (mode == ViewMode::RadioSearch) {
+    if (mode == ViewMode::RadioSearch) {
         const int focus = track_list_.focus_row();
         const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
         if (track && !track->path.empty()) {
@@ -2562,7 +2552,10 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
         const bool queue_playing = app_->player_state() == PlayerState::Playing;
         playlist_.paint(canvas, theme, fonts_, *app_, hover_id_ == ID_CLEAR_PLAYLIST,
                         pressed_id_ == ID_CLEAR_PLAYLIST && hover_id_ == ID_CLEAR_PLAYLIST,
-                        queue_playing, playing_phase_);
+                        queue_playing, playing_phase_,
+                        hover_id_ == ID_SAVE_YOUTUBE_PREVIEW,
+                        pressed_id_ == ID_SAVE_YOUTUBE_PREVIEW &&
+                            hover_id_ == ID_SAVE_YOUTUBE_PREVIEW);
     }
     if (rc_sidebar_.right > rc_sidebar_.left && hits(rc_sidebar_)) {
         sidebar_.paint(canvas, theme, fonts_, hover_sidebar_);
@@ -2613,6 +2606,11 @@ int MainWindow::control_at(POINT pt) const
         return ID_OPTIONS;
     if (app_->lightapo().installed && rc_chip_.right > rc_chip_.left && point_in(rc_chip_, pt))
         return ID_CHIP;
+    if (playlist_visible() && playlist_.header_action_rect().right >
+                                     playlist_.header_action_rect().left &&
+        point_in(playlist_.header_action_rect(), pt)) {
+        return ID_SAVE_YOUTUBE_PREVIEW;
+    }
     if (app_->explorer_mode()) {
         if (app_->explorer_can_go_up() && point_in(rc_up_, pt))
             return ID_UP;
@@ -2682,22 +2680,7 @@ void MainWindow::activate_control(int id)
         return;
     case ID_HEADER_ACTION1: {
         const ViewMode mode = app_->view_mode();
-        if (mode == ViewMode::YouTubePlaylist) {
-            if (app_->youtube_preview_active()) {
-                app_->save_youtube_preview();
-            } else {
-                const int index = app_->active_youtube_playlist();
-                if (index >= 0 &&
-                    static_cast<size_t>(index) < app_->youtube_playlists().size()) {
-                    std::wstring name;
-                    if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name",
-                                    app_->youtube_playlists()[static_cast<size_t>(index)].title,
-                                    L"Save", name)) {
-                        app_->rename_youtube_playlist(index, name);
-                    }
-                }
-            }
-        } else if (mode == ViewMode::RadioSearch) {
+        if (mode == ViewMode::RadioSearch) {
             const int focus = track_list_.focus_row();
             const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
             if (track) {
@@ -2720,17 +2703,7 @@ void MainWindow::activate_control(int id)
     }
     case ID_HEADER_ACTION2: {
         const ViewMode mode = app_->view_mode();
-        if (mode == ViewMode::YouTubePlaylist) {
-            const int index = app_->active_youtube_playlist();
-            if (index >= 0 && static_cast<size_t>(index) < app_->youtube_playlists().size()) {
-                const std::wstring title =
-                    app_->youtube_playlists()[static_cast<size_t>(index)].title;
-                if (confirm_dialog(hwnd_, app_->theme(), L"Delete Playlist",
-                                   L"Remove \"" + title + L"\" from YouTube?")) {
-                    app_->remove_youtube_playlist(index);
-                }
-            }
-        } else if (mode == ViewMode::Radio && app_->radio_user_view()) {
+        if (mode == ViewMode::Radio && app_->radio_user_view()) {
             const int focus = track_list_.focus_row();
             const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
             if (track &&
@@ -2743,6 +2716,10 @@ void MainWindow::activate_control(int id)
     }
     case ID_CLEAR_PLAYLIST:
         app_->clear_queue();
+        break;
+    case ID_SAVE_YOUTUBE_PREVIEW:
+        if (app_->view_mode() == ViewMode::YouTubePlaylist && app_->youtube_preview_active())
+            app_->save_youtube_preview();
         break;
     case ID_TOGGLE_LIBRARY:
         if (app_->view_mode() == ViewMode::Radio || app_->radio_active()) {
@@ -5324,14 +5301,16 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
     if (index < 0 || index >= static_cast<int>(app_->youtube_playlists().size()))
         return;
     const YouTubePlaylist& playlist = app_->youtube_playlists()[static_cast<size_t>(index)];
+    const std::wstring title = playlist.title;
     const bool local = is_youtube_local_playlist_id(playlist.id);
     const bool liked = playlist.id == kYouTubeLikedPlaylistId;
-    enum { CMD_PLAY = 1, CMD_REFRESH, CMD_REMOVE };
+    enum { CMD_PLAY = 1, CMD_REFRESH, CMD_RENAME, CMD_REMOVE };
     std::vector<ThemedMenuSpec> specs = {{ L"Play", CMD_PLAY }};
     if (!local)
         specs.push_back({ L"Refresh", CMD_REFRESH });
     if (!liked) {
         specs.push_back({ L"", 0, true });
+        specs.push_back({ L"Rename...", CMD_RENAME });
         specs.push_back({ L"Remove", CMD_REMOVE });
     }
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
@@ -5342,6 +5321,14 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
     case CMD_REFRESH:
         app_->refresh_youtube_playlist(index);
         break;
+    case CMD_RENAME: {
+        std::wstring value;
+        if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name", title,
+                        L"Rename", value)) {
+            app_->rename_youtube_playlist(index, value);
+        }
+        break;
+    }
     case CMD_REMOVE:
         app_->remove_youtube_playlist(index);
         break;
