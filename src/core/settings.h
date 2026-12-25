@@ -15,9 +15,14 @@ inline constexpr int kWindowDefaultWidth = 1120;
 inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;
 inline constexpr int kSortColumnMax = 5;
-inline constexpr uint32_t kVisibleColumnsDefault = 0x1FFu;
-inline constexpr uint32_t kYouTubeColumnsDefault = 0x1Fu;        // # Title Channel Playlist Duration
-inline constexpr uint32_t kYouTubeSearchColumnsDefault = 0x107u; // # Playlist Channel Link
+inline constexpr uint32_t kVisibleColumnsAllowed = 0x1FFu;
+inline constexpr uint32_t kVisibleColumnsDefault = 0x1FBu; // # Title Album Duration Format Bitrate Size Path
+inline constexpr uint32_t kYouTubeColumnsAllowed = 0x1Fu;
+inline constexpr uint32_t kYouTubeColumnsDefault = 0x1Bu; // # Title Playlist Duration
+inline constexpr uint32_t kYouTubeSearchColumnsAllowed = 0x107u;
+inline constexpr uint32_t kYouTubeSearchColumnsDefault = 0x103u; // # Playlist Link
+inline constexpr uint32_t kYouTubeSongSearchColumnsAllowed = 0x17u;
+inline constexpr uint32_t kYouTubeSongSearchColumnsDefault = 0x13u; // # Title Duration
 inline constexpr uint32_t kRadioColumnsDefault = 0x23u;          // # Station Format
 inline constexpr uint32_t kRadioColumnsAllowed = 0x2Fu;          // # Station Tags Country Format
 inline constexpr int kSidebarWidthDefault = 230;
@@ -54,6 +59,7 @@ struct AppSettings {
     uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all
     uint32_t youtube_visible_columns = kYouTubeColumnsDefault;
     uint32_t youtube_search_visible_columns = kYouTubeSearchColumnsDefault;
+    uint32_t youtube_song_search_visible_columns = kYouTubeSongSearchColumnsDefault;
     uint32_t radio_visible_columns = kRadioColumnsDefault;
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool tray_enabled = true; // systray icon shown
@@ -63,6 +69,7 @@ struct AppSettings {
     bool fade_enabled = false; // fade between tracks
     int fade_seconds = 3; // 0..30
     int zoom_percent = kZoomDefaultPercent; // UI zoom level, 90..110% (100 = default baseline)
+    int layout_version = 0; // 2 = Spotify-style two-line Title cell (migrated on load)
     // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
     // present, on-the-fly analysis otherwise, default gain as last resort.
     bool replaygain_enabled = false;
@@ -76,11 +83,13 @@ struct AppSettings {
     std::vector<int> library_column_widths;  // TrackListColumn order
     std::vector<int> explorer_column_widths; // Explorer column order
     std::vector<int> playlist_column_widths; // PlaylistSidebar::FullColumn order
-    std::vector<int> youtube_column_widths;        // YouTube playlist TrackListColumn order
-    std::vector<int> youtube_search_column_widths; // YouTube search TrackListColumn order
+    std::vector<int> youtube_column_widths;             // YouTube playlist TrackListColumn order
+    std::vector<int> youtube_search_column_widths;      // YouTube playlist search TrackListColumn order
+    std::vector<int> youtube_song_search_column_widths; // YouTube song search TrackListColumn order
     std::vector<int> radio_column_widths;          // Radio / RadioSearch TrackListColumn order
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
+    std::vector<std::wstring> saved_playlist_order; // user drag order of local saved playlists
     std::vector<UserRadio> user_radios;       // stations added from the Radio section
 };
 

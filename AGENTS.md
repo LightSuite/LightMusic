@@ -94,6 +94,10 @@ with LightAPO when installed.
     (5-step snapping + percentage indicator), cover art, playlist toggle.
   - `cover_art.*` - rounded cover-art thumbnail widget over `artwork_cache`.
   - `playlist_prompt.*` - themed modal text prompt / confirm dialogs.
+  - `playlist_picker.*` - themed modal playlist picker popover (search,
+    New playlist, multi-select playlist toggles, Cancel/Done).
+  - `row_artwork.*` - batch async row thumbnail cache (background WIC decode,
+    rounded AlphaBlend paint, ready callback).
   - `app_icon.*` - recolours the shipped artwork (resource 101) from the
     Windows accent/light-dark palette; the same themed HICON serves the
     in-app toolbar, taskbar/titlebar (`WM_SETICON`) and tray, regenerated on
@@ -171,44 +175,98 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   pass `youtube:` paths to the player directly. Keep playlist order as the
   default view sort (`youtube_sort_column_ = -1`). While in a YouTube view
   (`App::youtube_view_active()`), the toolbar search box edits
-  `youtube_query_` and Enter runs `start_youtube_search()` (worker + drain);
-  results are `ViewMode::YouTubeSearch` rows whose Track::path is the
-  canonical playlist URL; double-click opens the playlist as a **preview**
-  (`youtube_preview_`, not saved) and the pane-header `Save Playlist` action
-  persists it (`save_youtube_preview()`). Saved playlists show `Rename...` /
-  `Delete` pane-header actions. The `YOUTUBE` sidebar always shows
-  `Search playlists...` (opens that search view even with zero imported
-  playlists and focuses the search box); playlists are added through the header
-  `+` or `Save Playlist` from a preview (no `Add playlist...` row). The sidebar has
-  a fixed top `Local | Radio | YouTube` tab switch (`SourceSidebar::set_tab`,
-  auto-selected when the view mode changes) that shows only that source's
-  sections; only the rows below the tabs scroll. ReplayGain on-the-fly
-  analysis resolves `youtube:` tracks to their cached file and keys results by
-  the track path; the download worker pre-analyses so gain applies from the
-  first sample. Radio streams never inherit a queue track's gain; they use the
-  ReplayGain default value (`rg_default_db`).
-  `TrackList::set_youtube_mode(1|2)` locks the adapted column presets
-  (playlist: `# Title Channel Playlist Duration`; search:
-  `# Playlist Channel Link`); column resizing works and persists in
-  `youtube_column_widths` / `youtube_search_column_widths`, while the column
-  visibility menu stays disabled in these views. Playback errors (YouTube
+  `youtube_query_` and Enter runs `start_youtube_search()` (worker + drain).
+  Search defaults to **songs** (`YouTubeSearchKind::Songs`) and the
+  toolbar carries a `Songs | Playlists` segmented switch immediately right of
+  the search box while a YouTube view is active (`ID_YOUTUBE_SONGS` /
+  `ID_YOUTUBE_PLAYLISTS`, `set_youtube_search_kind()`) that re-runs the current
+  query in the other mode. Song rows use `Track::path = youtube:<videoId>` and
+  play on double-click; playlist rows use the canonical playlist URL and
+  double-click opens the playlist as a **preview** (`youtube_preview_`, not
+  saved), with `Save Playlist` in the pane header (`save_youtube_preview()`).
+  Song results/playlist tracks expose `Add to Liked Songs` and
+  `Add to YouTube Playlist` (saved playlists + `New Playlist...`) in the
+  context menu; new playlists are local (`local_<n>` id, url `local`, empty
+  entries allowed) and persist in `youtube_playlists.txt`; saved playlists show
+  `Rename...` / `Delete` and `Remove from Playlist` removes selected tracks.
+  A built-in `Liked Songs` playlist (`local_liked`) is auto-created first in the
+  YouTube list and protected from rename/delete. Each track row shows a
+  neutral `+` only on hover at the right (before the scrollbar): clicking it
+  adds the track to Liked Songs and changes it to a green `✓`. Clicking the
+  green `✓` opens the themed Spotify-style playlist picker popover
+  (`src/ui/playlist_picker.*`): search field (`Find a playlist`), `New playlist`,
+  `Saved in` Liked Songs, `Your playlists`, checkable multi-select rows and
+  Cancel/Done. Done applies all membership changes at once so a track can be
+  in several saved playlists or removed from several (`playlist_choice_data` /
+  `apply_playlist_choice`), for local, YouTube and radio (Liked Songs only).
+  The track context menu (including right-click on the row/art area) mirrors
+  Spotify's: Play, Play Next, Add to Queue, Add to Liked Songs, Add to
+  Playlist / Add to YouTube Playlist submenu, Remove from Playlist when inside
+  a saved playlist, Go to Artist / Go to Album / Open Folder for local tracks,
+  Copy Link / Copy Path and Reveal in Explorer. The bottom-left transport
+  now-playing block shows a green accent check when the current track is in
+  Liked Songs and right-clicking it opens the same style of menu for the
+  current track (`show_now_playing_menu`: Add to Playlist submenu, Add to
+  Liked Songs, Add to Queue, Go to Artist/Album/Open Folder, Copy, Reveal).
+  The `YOUTUBE` sidebar keeps `Search YouTube...` above saved playlists; `+`
+  opens `New Playlist...` / `Add Playlist by URL...` (no `Add playlist...` row).
+  All sidebar playlist rows (local saved playlists and YouTube playlists) use
+  the neutral playlist/list glyph (`glyph::kQueue`), never a play triangle;
+  only the playing-source accent/bold marker changes color. Local and YouTube
+  playlist rows can be reordered by dragging them in the sidebar (accent
+  insertion line, `DRAG_SIDEBAR_PLAYLIST`, `move_saved_playlist` /
+  `move_youtube_playlist`); local order persists in
+  `AppSettings::saved_playlist_order`, YouTube order in the playlist store.
+  The sidebar has a fixed top `Local | Radio | YouTube` tab switch
+  (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
+  shows only that source's sections; only the rows below the tabs scroll.
+  ReplayGain on-the-fly analysis resolves `youtube:` tracks to their cached
+  file and keys results by the track path; the download worker pre-analyses so
+  gain applies from the first sample. Radio streams never inherit a queue
+  track's gain; they use the ReplayGain default value (`rg_default_db`).
+  Row styling lives in `src/ui/row_paint.h` + `TrackList`/`PlaylistSidebar`;
+  playlist membership UI is in `src/ui/playlist_picker.*`; list-row album art
+  uses the async `src/ui/row_artwork.*` cache (background decode, no blocking
+  paint; local files use embedded/sidecar art, YouTube/radio show a themed
+  note placeholder). Main-list rows are two-line Spotify style (~46 logical px):
+  the `Title` cell renders a rounded 34px thumbnail + bold title on top and
+  artist/channel (radio fallback format) underneath. Duplicate standalone
+  `Artist`/`Channel` columns are hidden in default masks and migrated out of
+  existing configs on load (`layout_version=2`); they remain available in the
+  column menu (`kVisibleColumnsAllowed`, `kYouTube*ColumnsAllowed`). The right
+  `Playlist` sidebar uses the same two-line title/artist treatment and row
+  states (both compact and Minimal full-width table) but without album art.
+  `TrackList::set_youtube_mode(1|2|3)` adapts column presets (playlist:
+  `# Title Playlist Duration`; playlist search:
+  `# Playlist Link`; song search: `# Title Duration`) with
+  resizable/selectable columns persisted in `youtube_visible_columns` /
+  `youtube_column_widths`, `youtube_search_visible_columns` /
+  `youtube_search_column_widths` and `youtube_song_search_visible_columns` /
+  `youtube_song_search_column_widths`. Playback errors (YouTube
   download/decode failures, local decoder failures) call `skip_after_error()`:
   advance to the next queue row, with a queue-length guard so all-failing
   queues stop cleanly instead of looping.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
-- Minimal mode keeps the toolbar search field (local filter; YouTube playlist
-  search in YouTube views; radio station search in Radio views; local typing
-  reveals the library pane) and adds a
+- Minimal mode keeps the toolbar search field (local filter; YouTube song or
+  playlist search in YouTube views; radio station search in Radio views; local
+  typing reveals the library pane) and adds a
   `Columns` button opening the column selector for the visible table (library,
   YouTube or queue). Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab keeps
-  `Search stations...` above `LightMusic Radios` / `My Radios`. Radio columns
+  `Search stations...` above `LightMusic Radios` / `Liked Songs`. Radio columns
   (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
   Tags / Country / Format` (default `# / Station / Format`) and are resizable
-  via `show_radio_column_menu`. Selecting a search result shows `Save Station`
-  (hidden once saved) and `My Radios`/`My Radios` rows show `Rename...` /
-  `Delete` pane-header actions (`ID_HEADER_ACTION1/2`). Playing a radio station
+  via `show_radio_column_menu`. Selecting a search result shows
+  `Add to Liked Songs` (hidden once saved), and `Liked Songs` rows show
+  `Rename...` / `Delete` pane-header actions (`ID_HEADER_ACTION1/2`). The
+  leading row `+` button and context menus add local tracks, YouTube tracks
+  and radio stations to their source's default `Liked Songs`; local saved
+  `Liked Songs` is auto-created and protected from rename/delete, and radio
+  `user_radios` are presented as `Liked Songs`. Sidebar source tabs switch the
+  main view too (YouTube opens search, Radio opens the catalog, Local returns
+  to All Tracks), and `Library | Explorer` is only ever painted for local
+  views. Playing a radio station
   replaces the right queue with that single station row (so the queue never
   shows a stale local/YouTube track as current); stopping/Next/Prev on radio
   clears the queue. The sidebar playing marker also covers searched stations
@@ -219,9 +277,20 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   `theme.accent` and bolding the label (never hardcode colors; solid accent
   icon only, no filled row background; YouTube playlist rows use the solid
   play glyph `glyph::kPlaySolid`). The currently playing row paints animated
-  3-bar equalizer bars (`TrackList` and `PlaylistSidebar`) driven by
-  `MainWindow::playing_phase_` on the 100 ms timer, invalidating only the
-  current row rects; paused/stopped rows show the solid play glyph.
+  3-bar equalizer bars beside the track number (`TrackList` and
+  `PlaylistSidebar`, number stays visible) driven by `MainWindow::playing_phase_`
+  on the 100 ms timer, invalidating only the current row rects; paused/stopped
+  rows show only their track number (never a play glyph).
+- Row states follow the Spotify reference: the playing row uses the accent
+  color for its title plus the animated 3-bar equalizer; a clicked/selected
+  row has a clearly stronger neutral gray fill than hover (selected > hover);
+  hover uses the subtle gray fill and the neutral `+` button. Non-playing rows
+  keep their track number in `#` (no play glyph on hover/selection).
+- Audio start stability: `App::play_current()` and the YouTube download drain
+  call `apply_audio_settings()` before `play_file_async()` so the new track's
+  ReplayGain/volume/fade never starts with the previous track's gain; WASAPI's
+  shared buffer is zero-filled before `IAudioClient::Start()`; mid-playback
+  gain changes ramp over ~250 ms instead of snapping across one buffer.
 - Spacing scale 4/8/12/16 logical px; >= 8 px between controls/cards; never
   crowd edges. Text hierarchy: titles, section headers, body/values, hints,
   status must be visually distinct.

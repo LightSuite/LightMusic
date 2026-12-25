@@ -938,6 +938,9 @@ void test_settings()
     s.sidebar_width = 300;
     s.playlist_sidebar_width = 350;
     s.sort_numbered_first = false;
+    s.youtube_song_search_visible_columns = 0x7u;
+    s.youtube_song_search_column_widths = {40, 240, 150, 60, 58, 56, 72, 72, 200};
+    s.saved_playlist_order = {L"Road Trip", L"Liked Songs", L"Jazz"};
     const std::wstring ini = settings_to_ini(s);
     CHECK(ini.find(L"root=C:\\M\u00FAsica") != std::wstring::npos);
     const AppSettings back = settings_from_ini(ini);
@@ -957,6 +960,13 @@ void test_settings()
     CHECK(back.library_column_widths == s.library_column_widths);
     CHECK(back.explorer_column_widths == s.explorer_column_widths);
     CHECK(back.playlist_column_widths == s.playlist_column_widths);
+    CHECK_EQ(back.youtube_song_search_visible_columns, uint32_t{0x7});
+    CHECK(back.youtube_song_search_column_widths == s.youtube_song_search_column_widths);
+    CHECK(back.saved_playlist_order == s.saved_playlist_order);
+    CHECK_EQ(AppSettings{}.youtube_song_search_visible_columns, kYouTubeSongSearchColumnsDefault);
+    CHECK_EQ(settings_from_ini(L"youtube_song_search_visible_columns=256\n")
+                 .youtube_song_search_visible_columns,
+             kYouTubeSongSearchColumnsDefault);
     CHECK_EQ(back.sidebar_width, 300);
     CHECK_EQ(back.playlist_sidebar_width, 350);
     CHECK(!back.sort_numbered_first);

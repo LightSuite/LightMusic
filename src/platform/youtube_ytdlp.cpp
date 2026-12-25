@@ -494,6 +494,43 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
     return true;
 }
 
+bool search_youtube_songs(const std::wstring& query,
+                          std::vector<YouTubeEntry>& results_out,
+                          std::wstring& error_out)
+{
+    results_out.clear();
+    error_out.clear();
+    if (trim_ws(query).empty()) {
+        error_out = L"YouTube: type something to search.";
+        return false;
+    }
+    const std::wstring exe = ensure_ytdlp(error_out);
+    if (exe.empty())
+        return false;
+    std::vector<std::wstring> args = base_args();
+    args.push_back(L"--flat-playlist");
+    args.push_back(L"--playlist-end");
+    args.push_back(L"30");
+    args.push_back(L"--print");
+    args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
+    args.push_back(youtube_song_search_url(query));
+    const ProcessResult res = run_capture(exe, args, 120000);
+    if (!res.started) {
+        error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
+        return false;
+    }
+    if (res.timed_out || res.exit_code != 0) {
+        error_out = youtube_error_from(res);
+        return false;
+    }
+    std::wstring ignored_title;
+    if (!parse_youtube_listing(res.out, ignored_title, results_out)) {
+        error_out = L"YouTube: no songs found.";
+        return false;
+    }
+    return true;
+}
+
 bool search_youtube_playlists(const std::wstring& query,
                               std::vector<YouTubeSearchResult>& results_out,
                               std::wstring& error_out)

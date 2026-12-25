@@ -179,12 +179,15 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"explorer_view", settings.explorer_view ? 1 : 0);
     int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
     int_line(L"visible_columns",
-             static_cast<long long>(settings.visible_columns & kVisibleColumnsDefault));
+             static_cast<long long>(settings.visible_columns & kVisibleColumnsAllowed));
     int_line(L"youtube_visible_columns",
-             static_cast<long long>(settings.youtube_visible_columns & kYouTubeColumnsDefault));
+             static_cast<long long>(settings.youtube_visible_columns & kYouTubeColumnsAllowed));
     int_line(L"youtube_search_visible_columns",
              static_cast<long long>(settings.youtube_search_visible_columns &
-                                    kYouTubeSearchColumnsDefault));
+                                    kYouTubeSearchColumnsAllowed));
+    int_line(L"youtube_song_search_visible_columns",
+             static_cast<long long>(settings.youtube_song_search_visible_columns &
+                                    kYouTubeSongSearchColumnsAllowed));
     int_line(L"radio_visible_columns",
              static_cast<long long>(settings.radio_visible_columns & kRadioColumnsAllowed));
     int_line(L"theme_mode", settings.theme_mode);
@@ -195,6 +198,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"fade_enabled", settings.fade_enabled ? 1 : 0);
     int_line(L"fade_seconds", settings.fade_seconds);
     int_line(L"zoom_percent", settings.zoom_percent);
+    int_line(L"layout_version", settings.layout_version);
     auto db_line = [&line](const wchar_t* key, double value) {
         wchar_t buf[32];
         swprintf(buf, 32, L"%.2f", value);
@@ -217,6 +221,9 @@ std::wstring settings_to_ini(const AppSettings& settings)
         line(L"youtube_column_widths", format_width_list(settings.youtube_column_widths));
     if (!settings.youtube_search_column_widths.empty())
         line(L"youtube_search_column_widths", format_width_list(settings.youtube_search_column_widths));
+    if (!settings.youtube_song_search_column_widths.empty())
+        line(L"youtube_song_search_column_widths",
+             format_width_list(settings.youtube_song_search_column_widths));
     if (!settings.radio_column_widths.empty())
         line(L"radio_column_widths", format_width_list(settings.radio_column_widths));
     for (const std::wstring& root : settings.library_roots) {
@@ -224,6 +231,10 @@ std::wstring settings_to_ini(const AppSettings& settings)
     }
     for (const std::wstring& file : settings.imported_files) {
         line(L"imported_file", file);
+    }
+    for (const std::wstring& name : settings.saved_playlist_order) {
+        if (!name.empty())
+            line(L"saved_playlist_order", name);
     }
     for (const UserRadio& radio : settings.user_radios) {
         if (radio.name.empty() || radio.url.empty())
@@ -301,7 +312,11 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"visible_columns") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed)) {
-                const uint32_t mask = static_cast<uint32_t>(parsed) & kVisibleColumnsDefault;
+                uint32_t mask = static_cast<uint32_t>(parsed) & kVisibleColumnsAllowed;
+                // Legacy "all columns" default hid nothing; Artist now lives
+                // under the title, so migrate that exact old default.
+                if (mask == 0x1FFu)
+                    mask = kVisibleColumnsDefault;
                 settings.visible_columns = mask != 0 ? mask : kVisibleColumnsDefault;
             } else {
                 settings.visible_columns = kVisibleColumnsDefault;
@@ -309,15 +324,28 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"youtube_visible_columns") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed)) {
-                const uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeColumnsDefault;
+                uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeColumnsAllowed;
+                if (mask == 0x1Fu)
+                    mask = kYouTubeColumnsDefault;
                 settings.youtube_visible_columns = mask != 0 ? mask : kYouTubeColumnsDefault;
             }
         } else if (key == L"youtube_search_visible_columns") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed)) {
-                const uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeSearchColumnsDefault;
+                uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeSearchColumnsAllowed;
+                if (mask == 0x107u)
+                    mask = kYouTubeSearchColumnsDefault;
                 settings.youtube_search_visible_columns =
                     mask != 0 ? mask : kYouTubeSearchColumnsDefault;
+            }
+        } else if (key == L"youtube_song_search_visible_columns") {
+            long long parsed = 0;
+            if (parse_int(value, parsed) && fits_int(parsed)) {
+                uint32_t mask = static_cast<uint32_t>(parsed) & kYouTubeSongSearchColumnsAllowed;
+                if (mask == 0x17u)
+                    mask = kYouTubeSongSearchColumnsDefault;
+                settings.youtube_song_search_visible_columns =
+                    mask != 0 ? mask : kYouTubeSongSearchColumnsDefault;
             }
         } else if (key == L"radio_visible_columns") {
             long long parsed = 0;
@@ -346,6 +374,10 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
                     std::clamp(static_cast<int>(parsed), kZoomMinPercent, kZoomMaxPercent);
                 has_zoom_percent = true;
             }
+        } else if (key == L"layout_version") {
+            long long parsed = 0;
+            if (parse_int(value, parsed) && fits_int(parsed))
+                settings.layout_version = static_cast<int>(std::clamp(parsed, 0LL, 100LL));
         } else if (key == L"font_scale") {
             // Legacy config: 0 small, 1 medium, 2 large (100 = medium/default).
             if (!has_zoom_percent) {
@@ -388,6 +420,10 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             std::vector<int> widths;
             if (parse_width_list(value, widths))
                 settings.youtube_search_column_widths = std::move(widths);
+        } else if (key == L"youtube_song_search_column_widths") {
+            std::vector<int> widths;
+            if (parse_width_list(value, widths))
+                settings.youtube_song_search_column_widths = std::move(widths);
         } else if (key == L"radio_column_widths") {
             std::vector<int> widths;
             if (parse_width_list(value, widths))
@@ -400,6 +436,9 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             if (!value.empty()) {
                 settings.imported_files.push_back(value);
             }
+        } else if (key == L"saved_playlist_order") {
+            if (!value.empty())
+                settings.saved_playlist_order.push_back(value);
         } else if (key == L"radio") {
             const size_t tab1 = value.find(L'\t');
             const size_t tab2 = tab1 == std::wstring::npos ? std::wstring::npos

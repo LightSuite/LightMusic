@@ -330,6 +330,51 @@ std::wstring youtube_video_id_from_path(const std::wstring& path)
     return path.substr(wcslen(kYouTubeTrackPrefix));
 }
 
+std::wstring youtube_watch_url(const std::wstring& video_id)
+{
+    return L"https://www.youtube.com/watch?v=" + video_id;
+}
+
+bool is_youtube_local_playlist_id(const std::wstring& id)
+{
+    return starts_with(id, kYouTubeLocalPlaylistPrefix);
+}
+
+std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists)
+{
+    for (int n = 1; n < 1000000; ++n) {
+        const std::wstring candidate = std::wstring(kYouTubeLocalPlaylistPrefix) + std::to_wstring(n);
+        bool used = false;
+        for (const YouTubePlaylist& playlist : playlists) {
+            if (playlist.id == candidate) {
+                used = true;
+                break;
+            }
+        }
+        if (!used)
+            return candidate;
+    }
+    return std::wstring(kYouTubeLocalPlaylistPrefix) + L"overflow";
+}
+
+int add_youtube_entries(YouTubePlaylist& playlist, const std::vector<YouTubeEntry>& entries)
+{
+    std::unordered_set<std::wstring> seen;
+    seen.reserve(playlist.entries.size() + entries.size());
+    for (const YouTubeEntry& entry : playlist.entries) {
+        if (!entry.id.empty())
+            seen.insert(entry.id);
+    }
+    int added = 0;
+    for (const YouTubeEntry& entry : entries) {
+        if (entry.id.empty() || !seen.insert(entry.id).second)
+            continue;
+        playlist.entries.push_back(entry);
+        ++added;
+    }
+    return added;
+}
+
 Track youtube_entry_to_track(const YouTubeEntry& entry, const std::wstring& playlist_title)
 {
     Track track;
@@ -442,10 +487,11 @@ std::string serialize_youtube_playlists(const std::vector<YouTubePlaylist>& play
     return out;
 }
 
-std::wstring youtube_playlist_search_url(const std::wstring& query)
+namespace {
+
+std::wstring encode_url_component(const std::wstring& query)
 {
-    const std::wstring trimmed = trim_ws(query);
-    const std::string utf8 = wide_to_utf8(trimmed);
+    const std::string utf8 = wide_to_utf8(trim_ws(query));
     std::string encoded;
     encoded.reserve(utf8.size() * 3);
     for (unsigned char byte : utf8) {
@@ -461,7 +507,19 @@ std::wstring youtube_playlist_search_url(const std::wstring& query)
         encoded.push_back(kHex[(byte >> 4) & 0x0F]);
         encoded.push_back(kHex[byte & 0x0F]);
     }
-    return L"https://www.youtube.com/results?search_query=" + utf8_to_wide(encoded) +
+    return utf8_to_wide(encoded);
+}
+
+} // namespace
+
+std::wstring youtube_song_search_url(const std::wstring& query)
+{
+    return L"https://www.youtube.com/results?search_query=" + encode_url_component(query);
+}
+
+std::wstring youtube_playlist_search_url(const std::wstring& query)
+{
+    return L"https://www.youtube.com/results?search_query=" + encode_url_component(query) +
            L"&sp=EgIQAw%3D%3D";
 }
 

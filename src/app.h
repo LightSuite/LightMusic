@@ -51,6 +51,21 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 UINT app_show_main_message();
 
 enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
+enum class YouTubeSearchKind { Songs, Playlists };
+enum class PlaylistChoiceSource { Local, YouTube, Radio };
+
+struct PlaylistChoiceEntry {
+    int id = 0;
+    std::wstring name;
+    size_t song_count = 0;
+    bool checked = false;
+    bool liked = false;
+};
+
+struct PlaylistChoiceData {
+    PlaylistChoiceSource source = PlaylistChoiceSource::Local;
+    std::vector<PlaylistChoiceEntry> entries;
+};
 
 inline bool view_mode_is_smart(ViewMode mode)
 {
@@ -104,12 +119,15 @@ public:
     bool row_is_current(size_t row) const override;
     bool row_is_queue() const override;
     bool row_is_dimmed(size_t row) const override;
+    bool row_is_liked(size_t row) const override;
+    std::wstring row_artwork_path(size_t row) const override;
     int row_number(size_t row) const override;
 
     // QueueRowModel: play queue rows shown in the right playlist sidebar.
     size_t queue_size() const override;
     const Track* queue_track(size_t index) const override;
     int queue_current_index() const override;
+    bool queue_row_is_liked(size_t index) const override;
 
     // ExplorerRowModel: rows of the optional Explorer (folder) view.
     const ExplorerEntry& explorer_entry(size_t row) const override;
@@ -222,13 +240,30 @@ public:
     const YouTubePlaylist& youtube_preview_playlist() const { return youtube_preview_playlist_; }
     bool save_youtube_preview();
     bool rename_youtube_playlist(int index, const std::wstring& name);
-    // Search box state: in YouTube views it is a YouTube playlist search box.
+    int create_youtube_playlist(const std::wstring& name);
+    int add_tracks_to_youtube_playlist(int index, const std::vector<Track>& tracks);
+    int remove_tracks_from_youtube_playlist(int index,
+                                            const std::vector<std::wstring>& paths);
+    int ensure_local_liked_playlist();
+    int ensure_youtube_liked_playlist();
+    int add_tracks_to_liked_songs(const std::vector<Track>& tracks);
+    bool toggle_track_liked_songs(const Track& track);
+    bool remove_track_from_liked_songs(const Track& track);
+    bool is_track_liked(const Track& track) const;
+    PlaylistChoiceData playlist_choice_data(const Track& track) const;
+    void apply_playlist_choice(const Track& track, const std::vector<int>& selected_ids);
+    bool add_radio_to_liked_songs(const Track& station,
+                                  std::wstring* error_out = nullptr);
+    // Search box state: in YouTube views it searches songs (default) or playlists.
     bool youtube_view_active() const
     {
         return view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch;
     }
     const std::wstring& youtube_query() const { return youtube_query_; }
     void set_youtube_query(std::wstring text) { youtube_query_ = std::move(text); }
+    YouTubeSearchKind youtube_search_kind() const { return youtube_search_kind_; }
+    bool youtube_search_songs() const { return youtube_search_kind_ == YouTubeSearchKind::Songs; }
+    void set_youtube_search_kind(YouTubeSearchKind kind);
     bool start_youtube_search(const std::wstring& query);
     void open_youtube_search();
     bool youtube_search_has_query() const { return !youtube_search_title_.empty(); }
@@ -236,6 +271,8 @@ public:
     void set_visible_columns(uint32_t mask);
     void set_youtube_visible_columns(uint32_t mask);
     void set_youtube_search_visible_columns(uint32_t mask);
+    void set_youtube_song_search_visible_columns(uint32_t mask);
+    void set_youtube_song_search_column_widths(std::vector<int> widths);
     void set_library_column_widths(std::vector<int> widths);
     void set_explorer_column_widths(std::vector<int> widths);
     void set_playlist_column_widths(std::vector<int> widths);
@@ -299,6 +336,8 @@ public:
     }
     // Creates an empty playlist with a unique name; returns its index or -1.
     int create_saved_playlist(const std::wstring& name);
+    void move_saved_playlist(int from, int to);
+    void move_youtube_playlist(int from, int to);
     void import_saved_playlist_dialog();
     void export_saved_playlist_dialog(int index);
     void export_current_playlist_dialog();
@@ -324,6 +363,7 @@ public:
     void open_smart_group(SmartGroupKind kind, const std::wstring& name,
                           const std::wstring& artist);
     void open_track_album(const Track& track);
+    void open_track_artist(const Track& track);
     bool can_open_track_folder(const std::wstring& file_path) const;
     void open_track_folder(const std::wstring& file_path);
     std::vector<Track> smart_group_tracks(SmartGroupKind kind, const std::wstring& name,
@@ -407,6 +447,7 @@ private:
     std::wstring resolved_play_path(const Track& track) const;
     void cancel_pending_playback();
     void save_session_now();
+    int remove_tracks_from_saved_playlist(int index, const std::vector<std::wstring>& paths);
     void ensure_youtube_library(int index);
     void start_youtube_download(const std::wstring& video_id);
     void drain_youtube_downloads();
@@ -487,12 +528,14 @@ private:
     };
     std::unordered_map<std::wstring, std::shared_ptr<YouTubeDownloadState>> youtube_downloads_;
     std::wstring youtube_query_;
+    YouTubeSearchKind youtube_search_kind_ = YouTubeSearchKind::Songs;
     std::wstring youtube_search_title_;
     std::vector<Track> youtube_search_tracks_;
     struct YouTubePendingSearch {
         std::mutex mutex;
         bool done = false;
         bool ok = false;
+        YouTubeSearchKind kind = YouTubeSearchKind::Songs;
         std::wstring query;
         std::vector<Track> results;
         std::wstring error;

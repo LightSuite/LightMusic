@@ -18,6 +18,7 @@ public:
     virtual size_t queue_size() const = 0;
     virtual const Track* queue_track(size_t index) const = 0;
     virtual int queue_current_index() const = 0;
+    virtual bool queue_row_is_liked(size_t index) const { (void)index; return false; }
 };
 
 struct PlaylistHit {
@@ -33,8 +34,8 @@ struct PlaylistHit {
 // columns #, Title, Artist, Album, Duration and Format.
 class PlaylistSidebar {
 public:
-    static constexpr int kRowLogical = 26;
-    static constexpr int kFullRowLogical = 28;
+    static constexpr int kRowLogical = 42;
+    static constexpr int kFullRowLogical = 46;
     static constexpr int kHeaderLogical = 40;
     static constexpr int kColumnsLogical = 28;
     static constexpr int kGutterLogical = 12;
@@ -135,7 +136,7 @@ private:
     bool drag_active_ = false;
     int drag_source_row_ = -1;
     int drag_drop_index_ = -1;
-    int row_h_ = 26;
+    int row_h_ = 42;
     int header_h_ = 40;
     int columns_h_ = 0;
     int gutter_ = 12;

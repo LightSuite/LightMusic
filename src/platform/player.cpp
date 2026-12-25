@@ -394,6 +394,15 @@ struct Player::Impl {
             err = L"Failed to initialize audio output";
             return false;
         }
+        // Fill the shared buffer with silence before starting the stream so
+        // WASAPI never plays stale/uninitialized frames before the first fade-in.
+        BYTE* initial = nullptr;
+        if (SUCCEEDED(render->GetBuffer(frames, &initial)) && initial) {
+            const size_t bytes_per_frame =
+                static_cast<size_t>(out_ch) * (is_float ? 4u : bits / 8u);
+            std::memset(initial, 0, static_cast<size_t>(frames) * bytes_per_frame);
+            render->ReleaseBuffer(frames, 0);
+        }
         hr = client->Start();
         if (FAILED(hr)) {
             render->Release();
@@ -906,8 +915,19 @@ struct Player::Impl {
                 return;
             }
             const float target = target_vol * target_gain_mult;
+            if (std::fabs(target - gain_) < 0.0005f)
+                gain_ = target;
+            const float gain_diff = target - gain_;
+            // Smooth gain changes (ReplayGain arriving, options or volume edits)
+            // over ~250 ms instead of snapping across a single buffer.
+            const float gain_ramp_frames =
+                std::max(1.0f, static_cast<float>(out_rate_) * 0.25f);
+            const float step =
+                gain_diff == 0.0f
+                    ? 0.0f
+                    : gain_diff /
+                          std::max(static_cast<float>(produced), gain_ramp_frames);
             float g = gain_;
-            const float step = (target - g) / static_cast<float>(produced);
             // Fade envelope: in from playback start, out into the natural
             // end. Manual next/prev/stop stay hard cuts (no crossfade).
             const uint64_t fade_total =
@@ -1007,7 +1027,7 @@ struct Player::Impl {
                 }
             }
             soft_lin_ = s_lin;
-            gain_ = target;
+            gain_ = (step == 0.0f) ? target : g;
             fade_frames_ += produced;
             hr = render_->ReleaseBuffer(produced, 0);
             if (FAILED(hr)) {

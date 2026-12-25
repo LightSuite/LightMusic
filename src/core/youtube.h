@@ -39,6 +39,21 @@ inline constexpr const wchar_t* kYouTubeTrackPrefix = L"youtube:";
 bool is_youtube_track_path(const std::wstring& path);
 std::wstring youtube_track_path(const std::wstring& video_id);
 std::wstring youtube_video_id_from_path(const std::wstring& path);
+std::wstring youtube_watch_url(const std::wstring& video_id);
+
+// Default built-in playlist name shared by Local, Radio and YouTube sources.
+inline constexpr const wchar_t* kLikedSongsName = L"Liked Songs";
+
+// Locally-created YouTube playlists (from search results or New Playlist)
+// use a synthetic id/url so they never collide with imported playlists.
+inline constexpr const wchar_t* kYouTubeLocalPlaylistPrefix = L"local_";
+inline constexpr const wchar_t* kYouTubeLocalPlaylistUrl = L"local";
+inline constexpr const wchar_t* kYouTubeLikedPlaylistId = L"local_liked";
+bool is_youtube_local_playlist_id(const std::wstring& id);
+std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists);
+
+// Appends non-duplicate entries (by video id) and returns how many were added.
+int add_youtube_entries(YouTubePlaylist& playlist, const std::vector<YouTubeEntry>& entries);
 
 // Converts a listing entry to a Track playing from the local YouTube cache.
 Track youtube_entry_to_track(const YouTubeEntry& entry, const std::wstring& playlist_title);
@@ -61,7 +76,8 @@ struct YouTubeSearchResult {
     std::wstring url; // canonical playlist URL
 };
 
-// YouTube search URL filtered to playlists (sp=EgIQAw).
+// YouTube search URLs: songs (no filter) and playlists (sp=EgIQAw).
+std::wstring youtube_song_search_url(const std::wstring& query);
 std::wstring youtube_playlist_search_url(const std::wstring& query);
 
 // Parses yt-dlp --print output with tagged lines:

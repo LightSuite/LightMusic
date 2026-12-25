@@ -130,6 +130,8 @@ public:
     void resort_children();
 
     SidebarHit hit_test(POINT pt) const;
+    int playlist_drop_index(int y, bool youtube) const;
+    void set_playlist_drag(bool active, bool youtube, int from_index, int drop_index);
     void scroll_rows(int delta);
     void ensure_visible();
 
@@ -254,4 +256,8 @@ private:
     bool scrollbar_hot_ = false;
     bool scrollbar_drag_ = false;
     RECT rc_thumb_{};
+    bool playlist_drag_active_ = false;
+    bool playlist_drag_youtube_ = false;
+    int playlist_drag_from_ = -1;
+    int playlist_drag_drop_ = -1;
 };

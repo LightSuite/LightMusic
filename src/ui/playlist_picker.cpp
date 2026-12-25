@@ -1,0 +1,692 @@
+#include "playlist_picker.h"
+
+#include <algorithm>
+#include <cwchar>
+#include <utility>
+#include <vector>
+
+#include "gfx.h"
+#include "text.h"
+#include "ui_style.h"
+
+namespace {
+
+constexpr wchar_t kPickerClass[] = L"LightMusic.PlaylistPicker";
+constexpr int kPickerWidthLogical = 340;
+constexpr int kMaxListHeightLogical = 380;
+
+struct PickerRow {
+    bool label = false;
+    std::wstring text;
+    int item_index = -1;
+    RECT rect{};
+};
+
+struct PickerState {
+    HWND hwnd = nullptr;
+    HWND owner = nullptr;
+    Theme theme;
+    UiFonts fonts;
+    int dpi = 96;
+    std::wstring title;
+    std::vector<PlaylistPickerItem> items;
+    bool allow_new = true;
+    std::wstring query;
+    int scroll_line = 0;
+    bool search_focused = true;
+    bool tracking = false;
+    bool closing = false;
+    bool accepted = false;
+    bool create_new = false;
+    HWND prev_focus = nullptr;
+    PlaylistPickerResult result;
+    RECT rc_title{};
+    RECT rc_search{};
+    RECT rc_new{};
+    RECT rc_cancel{};
+    RECT rc_done{};
+    std::vector<PickerRow> rows;
+    int hover_id = 0;   // 1 new, 2 cancel, 3 done, 4 search, >100 item row index+100
+    int pressed_id = 0;
+    int content_top = 0;
+    int content_bottom = 0;
+};
+
+int S(const PickerState* state, int v) { return MulDiv(v, state->dpi, 96); }
+
+bool contains_fold(const std::wstring& haystack, const std::wstring& needle)
+{
+    if (needle.empty())
+        return true;
+    std::wstring h = haystack;
+    std::wstring n = needle;
+    for (wchar_t& c : h) {
+        if (c >= L'A' && c <= L'Z')
+            c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    for (wchar_t& c : n) {
+        if (c >= L'A' && c <= L'Z')
+            c = static_cast<wchar_t>(c - L'A' + L'a');
+    }
+    return h.find(n) != std::wstring::npos;
+}
+
+void build_visual_rows(PickerState* state)
+{
+    state->rows.clear();
+    const int w = state->hwnd ? [&]() {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        return static_cast<int>(cr.right - cr.left);
+    }() : S(state, kPickerWidthLogical);
+    const int pad = S(state, 12);
+    const int row_h = S(state, 48);
+    const int label_h = S(state, 22);
+    int y = state->content_top;
+    const int bottom = state->content_bottom;
+    int line = 0;
+    bool any = false;
+    std::vector<int> liked;
+    std::vector<int> others;
+    for (size_t i = 0; i < state->items.size(); ++i) {
+        if (!contains_fold(state->items[i].name, state->query))
+            continue;
+        if (state->items[i].liked)
+            liked.push_back(static_cast<int>(i));
+        else
+            others.push_back(static_cast<int>(i));
+    }
+    auto push_label = [&](const wchar_t* text) {
+        if (line++ < state->scroll_line)
+            return;
+        const int h = label_h;
+        if (y + h > bottom)
+            return;
+        PickerRow row;
+        row.label = true;
+        row.text = text;
+        row.rect = { pad, y, std::max(pad, w - pad), y + h };
+        state->rows.push_back(std::move(row));
+        y += h;
+    };
+    auto push_item = [&](int index) {
+        if (line++ < state->scroll_line)
+            return;
+        const int h = row_h;
+        if (y + h > bottom)
+            return;
+        PickerRow row;
+        row.item_index = index;
+        row.rect = { pad, y, std::max(pad, w - pad), y + h };
+        state->rows.push_back(std::move(row));
+        y += h;
+    };
+    if (!liked.empty()) {
+        push_label(L"Saved in");
+        for (int i : liked)
+            push_item(i);
+        any = true;
+    }
+    if (!others.empty()) {
+        push_label(L"Your playlists");
+        for (int i : others)
+            push_item(i);
+        any = true;
+    }
+    if (!any) {
+        PickerRow row;
+        row.label = true;
+        row.text = L"No playlists found";
+        const int h = S(state, 48);
+        row.rect = { pad, state->content_top + S(state, 8), std::max(pad, w - pad),
+                     state->content_top + S(state, 8) + h };
+        state->rows.push_back(std::move(row));
+    }
+}
+
+int visible_line_count(const PickerState* state)
+{
+    int lines = 0;
+    std::vector<int> liked;
+    int others = 0;
+    for (size_t i = 0; i < state->items.size(); ++i) {
+        if (!contains_fold(state->items[i].name, state->query))
+            continue;
+        if (state->items[i].liked)
+            liked.push_back(static_cast<int>(i));
+        else
+            ++others;
+    }
+    if (!liked.empty())
+        lines += 1 + static_cast<int>(liked.size());
+    if (others > 0)
+        lines += 1 + others;
+    return lines;
+}
+
+int fit_line_count(const PickerState* state)
+{
+    const int label_h = S(state, 22);
+    const int row_h = S(state, 48);
+    int used = 0;
+    int count = 0;
+    const int available = state->content_bottom - state->content_top;
+    // Compute greedily from the start is enough for scrolling clamp; rows are
+    // mixed labels/items but every label is shorter than an item row.
+    while (used + label_h <= available) {
+        used += label_h;
+        ++count;
+        if (used + row_h > available)
+            break;
+        used += row_h;
+        ++count;
+    }
+    return std::max(1, count / 2);
+}
+
+void clamp_scroll(PickerState* state)
+{
+    const int total = visible_line_count(state);
+    const int max_scroll = std::max(0, total - 1);
+    state->scroll_line = std::clamp(state->scroll_line, 0, max_scroll);
+    (void)fit_line_count;
+}
+
+void layout_picker(PickerState* state)
+{
+    if (!state || !state->hwnd)
+        return;
+    RECT cr{};
+    GetClientRect(state->hwnd, &cr);
+    const int w = cr.right - cr.left;
+    const int h = cr.bottom - cr.top;
+    const int pad = S(state, 16);
+    int y = S(state, 14);
+    state->rc_title = { pad, y, std::max(pad, w - pad), y + S(state, 22) };
+    y += S(state, 22) + S(state, 8);
+    state->rc_search = { pad, y, std::max(pad, w - pad), y + S(state, 36) };
+    y += S(state, 36) + S(state, 8);
+    state->rc_new = RECT{};
+    if (state->allow_new) {
+        state->rc_new = { pad - S(state, 4), y, std::max(pad, w - pad + S(state, 4)),
+                          y + S(state, 36) };
+        y += S(state, 36) + S(state, 6);
+    } else {
+        y += S(state, 2);
+    }
+    state->content_top = y;
+    const int footer_h = S(state, 58);
+    state->content_bottom = std::max(state->content_top, h - footer_h);
+    const int btn_w = S(state, 86);
+    const int btn_h = S(state, 30);
+    const int btn_y = h - footer_h + S(state, 12);
+    const int right = std::max(pad, w - pad);
+    state->rc_done = { right - btn_w, btn_y, right, btn_y + btn_h };
+    state->rc_cancel = { state->rc_done.left - S(state, 8) - btn_w, btn_y,
+                         state->rc_done.left - S(state, 8), btn_y + btn_h };
+    clamp_scroll(state);
+    build_visual_rows(state);
+}
+
+int hit_picker(PickerState* state, POINT pt)
+{
+    if (point_in(state->rc_new, pt))
+        return 1;
+    if (point_in(state->rc_cancel, pt))
+        return 2;
+    if (point_in(state->rc_done, pt))
+        return 3;
+    if (point_in(state->rc_search, pt))
+        return 4;
+    for (size_t i = 0; i < state->rows.size(); ++i) {
+        const PickerRow& row = state->rows[i];
+        if (!row.label && row.item_index >= 0 && point_in(row.rect, pt))
+            return 100 + static_cast<int>(i);
+    }
+    return 0;
+}
+
+void close_picker(PickerState* state, bool accepted)
+{
+    state->accepted = accepted;
+    state->closing = true;
+    if (state->hwnd)
+        PostMessageW(state->hwnd, WM_CLOSE, 0, 0);
+}
+
+void confirm_picker(PickerState* state)
+{
+    state->result.create_new = false;
+    state->result.selected_ids.clear();
+    for (const PlaylistPickerItem& item : state->items) {
+        if (item.checked)
+            state->result.selected_ids.push_back(item.id);
+    }
+    close_picker(state, true);
+}
+
+void paint_picker(PickerState* state, HDC dc)
+{
+    RECT cr{};
+    GetClientRect(state->hwnd, &cr);
+    const int w = cr.right - cr.left;
+    const int h = cr.bottom - cr.top;
+    if (w <= 0 || h <= 0)
+        return;
+    Canvas canvas;
+    if (!canvas.begin(dc, w, h, state->theme.bg, state->dpi))
+        return;
+    const Theme& theme = state->theme;
+    const UiFonts& fonts = state->fonts;
+    auto P = [&canvas](int v) { return canvas.s(v); };
+    canvas.ring(0, 0, w, h, P(12), 1, theme.border, theme.card);
+
+    canvas.text(fonts.body_strong, state->title, state->rc_title, DT_LEFT | DT_END_ELLIPSIS,
+                theme.text2);
+
+    // Search field.
+    const bool search_hot = state->hover_id == 4;
+    const bool search_focus = state->search_focused;
+    canvas.ring(state->rc_search.left, state->rc_search.top, state->rc_search.right,
+                state->rc_search.bottom, P(8), search_focus ? std::max(1, P(2)) : 1,
+                search_focus ? theme.accent : (search_hot ? theme.border : theme.border),
+                theme.control);
+    RECT sgr{ state->rc_search.left + P(10), state->rc_search.top,
+              state->rc_search.left + P(32), state->rc_search.bottom };
+    canvas.text(fonts.icons_small, glyph::kSearch, sgr, DT_CENTER, theme.text2);
+    RECT str{ state->rc_search.left + P(36), state->rc_search.top,
+              state->rc_search.right - P(10), state->rc_search.bottom };
+    if (state->query.empty()) {
+        canvas.text(fonts.body, L"Find a playlist", str, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+    } else {
+        canvas.text(fonts.body, state->query, str, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    }
+    if (search_focus) {
+        const SIZE ts = state->query.empty() ? SIZE{ 0, 0 }
+                                             : canvas.text_size(fonts.body, state->query);
+        const int caret_x = str.left + std::min<int>(static_cast<int>(ts.cx) + P(1),
+                                                     std::max(0, static_cast<int>(str.right - str.left)));
+        canvas.fill_rect(caret_x, state->rc_search.top + P(8), caret_x + std::max(1, P(1)),
+                         state->rc_search.bottom - P(8), theme.text);
+    }
+
+    if (state->allow_new && state->rc_new.bottom > state->rc_new.top) {
+        if (state->hover_id == 1)
+            canvas.round_fill(state->rc_new.left, state->rc_new.top, state->rc_new.right,
+                              state->rc_new.bottom, P(7), style_hover_fill(theme));
+        RECT plus{ state->rc_new.left + P(8), state->rc_new.top,
+                   state->rc_new.left + P(30), state->rc_new.bottom };
+        canvas.text(fonts.icons, glyph::kAdd, plus, DT_CENTER, theme.accent);
+        RECT nr{ state->rc_new.left + P(34), state->rc_new.top, state->rc_new.right - P(8),
+                 state->rc_new.bottom };
+        canvas.text(fonts.body_strong, L"New playlist", nr, DT_LEFT | DT_END_ELLIPSIS,
+                    theme.text);
+    }
+
+    for (const PickerRow& row : state->rows) {
+        if (row.label) {
+            canvas.text(fonts.small_strong, row.text, row.rect, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text2);
+            continue;
+        }
+        if (row.item_index < 0 || static_cast<size_t>(row.item_index) >= state->items.size())
+            continue;
+        const PlaylistPickerItem& item = state->items[static_cast<size_t>(row.item_index)];
+        const int row_hit = 100 + static_cast<int>(&row - state->rows.data());
+        const bool hot = state->hover_id == row_hit;
+        if (hot)
+            canvas.round_fill(row.rect.left, row.rect.top + P(2), row.rect.right,
+                              row.rect.bottom - P(2), P(8), style_hover_card(theme));
+        const int icon_sz = P(36);
+        const int icon_left = row.rect.left + P(8);
+        const int icon_top = row.rect.top + (row.rect.bottom - row.rect.top - icon_sz) / 2;
+        if (item.liked) {
+            canvas.round_fill(icon_left, icon_top, icon_left + icon_sz, icon_top + icon_sz,
+                              P(8), theme.accent);
+            RECT ig{ icon_left, icon_top, icon_left + icon_sz, icon_top + icon_sz };
+            canvas.text(fonts.icons, glyph::kMusicNote, ig, DT_CENTER, theme.on_accent);
+        } else {
+            canvas.round_fill(icon_left, icon_top, icon_left + icon_sz, icon_top + icon_sz,
+                              P(8), blend_color(theme.card, theme.text, theme.dark ? 0.12 : 0.07));
+            RECT ig{ icon_left, icon_top, icon_left + icon_sz, icon_top + icon_sz };
+            canvas.text(fonts.icons, glyph::kMusicNote, ig, DT_CENTER, theme.text2);
+        }
+        RECT nr{ icon_left + icon_sz + P(10), row.rect.top + P(6),
+                 row.rect.right - P(42), row.rect.top + P(24) };
+        canvas.text(fonts.body_strong, item.name, nr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+        const std::wstring count_text =
+            std::to_wstring(item.song_count) +
+            (item.song_count == 1 ? L" song" : L" songs");
+        RECT sr{ nr.left, row.rect.top + P(24), nr.right, row.rect.bottom - P(6) };
+        canvas.text(fonts.small, count_text, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+        const int chk_sz = P(20);
+        const int chk_left = row.rect.right - P(12) - chk_sz;
+        const int chk_top = row.rect.top + (row.rect.bottom - row.rect.top - chk_sz) / 2;
+        if (item.checked) {
+            canvas.round_fill(chk_left, chk_top, chk_left + chk_sz, chk_top + chk_sz, chk_sz / 2,
+                              theme.accent);
+            RECT cg{ chk_left, chk_top, chk_left + chk_sz, chk_top + chk_sz };
+            canvas.text(fonts.icons_small, glyph::kCheck, cg, DT_CENTER, theme.on_accent);
+        } else {
+            canvas.ring(chk_left, chk_top, chk_left + chk_sz, chk_top + chk_sz, chk_sz / 2,
+                        std::max(1, P(1)), theme.border, theme.card);
+        }
+    }
+
+    paint_primary_button(canvas, theme, fonts.button, state->rc_done, L"Done",
+                         state->hover_id == 3,
+                         state->pressed_id == 3 && state->hover_id == 3, P(6));
+    paint_neutral_button(canvas, theme, fonts.button, state->rc_cancel, L"Cancel",
+                         state->hover_id == 2,
+                         state->pressed_id == 2 && state->hover_id == 2, P(6));
+    canvas.end(0, 0);
+}
+
+LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
+{
+    PickerState* state = reinterpret_cast<PickerState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        state = static_cast<PickerState*>(create->lpCreateParams);
+        if (state) {
+            state->hwnd = hwnd;
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+        }
+    }
+    if (!state)
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+
+    switch (msg) {
+    case WM_SIZE:
+        layout_picker(state);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        paint_picker(state, dc);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_MOUSEMOVE: {
+        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const int hot = state->pressed_id == 0 ? hit_picker(state, pt) : state->hover_id;
+        if (hot != state->hover_id) {
+            state->hover_id = hot;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        if (!state->tracking) {
+            TRACKMOUSEEVENT track{};
+            track.cbSize = sizeof(track);
+            track.dwFlags = TME_LEAVE;
+            track.hwndTrack = hwnd;
+            if (TrackMouseEvent(&track))
+                state->tracking = true;
+        }
+        return 0;
+    }
+    case WM_MOUSELEAVE:
+        state->tracking = false;
+        if (state->hover_id != 0) {
+            state->hover_id = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_LBUTTONDOWN: {
+        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const int id = hit_picker(state, pt);
+        state->search_focused = (id == 4);
+        state->pressed_id = id;
+        state->hover_id = id;
+        SetCapture(hwnd);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_LBUTTONUP: {
+        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const int pressed = state->pressed_id;
+        state->pressed_id = 0;
+        if (GetCapture() == hwnd)
+            ReleaseCapture();
+        const int id = hit_picker(state, pt);
+        if (pressed != 0 && id == pressed) {
+            if (pressed == 1) {
+                state->create_new = true;
+                state->result.create_new = true;
+                close_picker(state, true);
+            } else if (pressed == 2) {
+                close_picker(state, false);
+            } else if (pressed == 3) {
+                confirm_picker(state);
+            } else if (pressed >= 100) {
+                const size_t row_index = static_cast<size_t>(pressed - 100);
+                if (row_index < state->rows.size()) {
+                    const PickerRow& row = state->rows[row_index];
+                    if (!row.label && row.item_index >= 0 &&
+                        static_cast<size_t>(row.item_index) < state->items.size()) {
+                        PlaylistPickerItem& item =
+                            state->items[static_cast<size_t>(row.item_index)];
+                        item.checked = !item.checked;
+                        InvalidateRect(hwnd, nullptr, FALSE);
+                    }
+                }
+            }
+        }
+        state->hover_id = id;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case WM_CAPTURECHANGED:
+        if (state->pressed_id != 0) {
+            state->pressed_id = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_MOUSEWHEEL: {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+        if (delta != 0) {
+            state->scroll_line -= (delta > 0 ? 1 : -1);
+            layout_picker(state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    }
+    case WM_CHAR:
+        if (state->search_focused) {
+            const wchar_t ch = static_cast<wchar_t>(wparam);
+            if (ch >= 32 && ch != 127 && state->query.size() < 80) {
+                state->query.push_back(ch);
+                state->scroll_line = 0;
+                layout_picker(state);
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+        }
+        return 0;
+    case WM_KEYDOWN:
+        if (wparam == VK_ESCAPE) {
+            close_picker(state, false);
+        } else if (wparam == VK_RETURN) {
+            confirm_picker(state);
+        } else if (wparam == VK_BACK && state->search_focused && !state->query.empty()) {
+            state->query.pop_back();
+            if (!state->query.empty() && state->query.back() >= 0xD800 &&
+                state->query.back() <= 0xDBFF) {
+                state->query.pop_back();
+            }
+            state->scroll_line = 0;
+            layout_picker(state);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        }
+        return 0;
+    case WM_CLOSE:
+        state->closing = true;
+        return 0;
+    case WM_NCDESTROY:
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        state->hwnd = nullptr;
+        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    default:
+        break;
+    }
+    return DefWindowProcW(hwnd, msg, wparam, lparam);
+}
+
+void register_picker_class()
+{
+    static bool registered = false;
+    if (registered)
+        return;
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.style = CS_DBLCLKS;
+    wc.lpfnWndProc = picker_proc;
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kPickerClass;
+    RegisterClassExW(&wc);
+    registered = true;
+}
+
+int compute_window_height(const PickerState* state, int width)
+{
+    (void)width;
+    int lines = 0;
+    int liked = 0;
+    int others = 0;
+    for (const PlaylistPickerItem& item : state->items) {
+        if (item.liked)
+            ++liked;
+        else
+            ++others;
+    }
+    if (liked > 0)
+        lines += 1 + liked;
+    if (others > 0)
+        lines += 1 + others;
+    if (lines == 0)
+        lines = 1;
+    const int per = S(state, 48);
+    int list_h = S(state, 22) + S(state, 48); // at least one label + row
+    int remaining = lines;
+    int h = 0;
+    // Build exact height from the same visual line mix (labels shorter).
+    int y = S(state, 14) + S(state, 22) + S(state, 8) + S(state, 36) + S(state, 8);
+    if (state->allow_new)
+        y += S(state, 36) + S(state, 6);
+    else
+        y += S(state, 2);
+    int top = y;
+    if (liked > 0) {
+        y += S(state, 22) + liked * per;
+    }
+    if (others > 0)
+        y += S(state, 22) + others * per;
+    int list_bottom = y;
+    if (list_bottom - top > S(state, kMaxListHeightLogical))
+        list_bottom = top + S(state, kMaxListHeightLogical);
+    h = list_bottom + S(state, 58);
+    (void)remaining;
+    (void)list_h;
+    return h;
+}
+
+} // namespace
+
+bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring& title,
+                    const std::vector<PlaylistPickerItem>& items, bool allow_new, POINT anchor,
+                    PlaylistPickerResult& out)
+{
+    register_picker_class();
+    const HINSTANCE instance = GetModuleHandleW(nullptr);
+    if (dpi <= 0)
+        dpi = owner && IsWindow(owner) ? static_cast<int>(GetDpiForWindow(owner)) : 96;
+    if (dpi <= 0)
+        dpi = 96;
+
+    PickerState state;
+    state.theme = theme;
+    state.fonts = make_ui_fonts(dpi);
+    state.dpi = dpi;
+    state.title = title;
+    state.items = items;
+    state.allow_new = allow_new;
+    const int width = MulDiv(kPickerWidthLogical, dpi, 96);
+    const int height = compute_window_height(&state, width);
+
+    const bool has_owner = owner && IsWindow(owner);
+    int x = 0;
+    int y = 0;
+    if (anchor.x != 0 || anchor.y != 0) {
+        x = anchor.x - width / 2;
+        y = anchor.y + MulDiv(10, dpi, 96);
+    } else if (has_owner) {
+        RECT orc{};
+        GetWindowRect(owner, &orc);
+        x = orc.left + ((orc.right - orc.left) - width) / 2;
+        y = orc.top + ((orc.bottom - orc.top) - height) / 2;
+    } else {
+        RECT work{};
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        x = work.left + ((work.right - work.left) - width) / 2;
+        y = work.top + ((work.bottom - work.top) - height) / 2;
+    }
+    HMONITOR mon = MonitorFromWindow(has_owner ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(mon, &mi)) {
+        const int work_left = static_cast<int>(mi.rcWork.left);
+        const int work_top = static_cast<int>(mi.rcWork.top);
+        const int work_right = static_cast<int>(mi.rcWork.right);
+        const int work_bottom = static_cast<int>(mi.rcWork.bottom);
+        x = std::clamp(x, work_left, std::max(work_left, work_right - width));
+        if (anchor.x != 0 || anchor.y != 0) {
+            if (y + height > work_bottom)
+                y = anchor.y - height - MulDiv(10, dpi, 96);
+        }
+        y = std::clamp(y, work_top, std::max(work_top, work_bottom - height));
+    }
+
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kPickerClass, title.c_str(), WS_POPUP, x, y,
+                                width, height, owner, nullptr, instance, &state);
+    if (!hwnd)
+        return false;
+    state.hwnd = hwnd;
+    state.owner = has_owner ? owner : nullptr;
+    apply_window_theme(hwnd, theme);
+    if (HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, MulDiv(24, dpi, 96),
+                                      MulDiv(24, dpi, 96))) {
+        SetWindowRgn(hwnd, rgn, TRUE);
+    }
+    layout_picker(&state);
+    if (has_owner)
+        EnableWindow(owner, FALSE);
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    UpdateWindow(hwnd);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
+
+    bool quit_requested = false;
+    while (IsWindow(hwnd) && !quit_requested && !state.closing) {
+        MSG msg{};
+        const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
+        if (got <= 0) {
+            if (got == 0)
+                PostQuitMessage(static_cast<int>(msg.wParam));
+            quit_requested = true;
+            break;
+        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    if (has_owner && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
+    if (IsWindow(hwnd))
+        DestroyWindow(hwnd);
+    if (state.accepted)
+        out = state.result;
+    return state.accepted;
+}

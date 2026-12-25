@@ -22,6 +22,9 @@ void youtube_cleanup_temp();
 // All blocking; call from background workers.
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out, std::wstring& error_out);
+bool search_youtube_songs(const std::wstring& query,
+                          std::vector<YouTubeEntry>& results_out,
+                          std::wstring& error_out);
 bool search_youtube_playlists(const std::wstring& query,
                               std::vector<YouTubeSearchResult>& results_out,
                               std::wstring& error_out);

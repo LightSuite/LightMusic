@@ -102,12 +102,13 @@ not acceptable behavior.
   `window_maximized`, `zoom_percent` (90-110, default 100 = classic 110%
   scale), `visible_columns` (never zero), `youtube_visible_columns` (default
   `0x1F`), `youtube_search_visible_columns` (default `0x107`),
+  `youtube_song_search_visible_columns` (default `0x17`),
   `radio_visible_columns` (default `0x23`, allowed `0x2F`),
   `library_column_widths`, `explorer_column_widths`, `playlist_column_widths`,
   `youtube_column_widths`, `youtube_search_column_widths`,
-  `radio_column_widths`, `library_roots`, sort, volume, shuffle/repeat, window
-  rect. Each new column-bearing view adds its own mask + widths pair with the
-  same clamp/fallback tests.
+  `youtube_song_search_column_widths`, `radio_column_widths`, `library_roots`,
+  sort, volume, shuffle/repeat, window rect. Each new column-bearing view adds
+  its own mask + widths pair with the same clamp/fallback tests.
 - `%APPDATA%\LightMusic\config.ini` and `library.cache` writes are atomic
   (temp + replace in `src/platform/storage.*`). Never hardcode paths.
 - Explorer mode is optional: standard Library view must stay fully functional
@@ -120,10 +121,14 @@ not acceptable behavior.
   disable resizing/selection for a source view.
 - Search/save UX is one shared lifecycle across sources (see UI skill): the
   search box transforms per source, searching/playing never auto-saves,
-  previews are unsaved (`youtube_preview_`), explicit `Save`/`Rename`/`Delete`
-  pane-header actions manage saved items, and `Library | Explorer` appears
-  only in local views. Any new online source implements the whole lifecycle in
-  one pass with tests; do not ship per-source one-off variants.
+  YouTube search defaults to songs (`YouTubeSearchKind::Songs`) with a
+  `Songs | Playlists` pane-header switch, song results/tracks can be added to
+  saved or newly-created local YouTube playlists (`local_<n>`, url `local`),
+  previews are unsaved (`youtube_preview_`), explicit
+  `Save`/`Rename`/`Delete` pane-header actions manage saved items, and
+  `Library | Explorer` appears only in local views. Any new online source
+  implements the whole lifecycle in one pass with tests; do not ship
+  per-source one-off variants.
 - Playlist is the right sidebar; `Queue` is not a left source or a main view.
 - LightAPO integration is read-only (never write LightAPO files); opening
   LightAPO sends `WM_APP + 12` (`WM_SHOW_EXISTING`) so its own thread shows and
@@ -166,6 +171,11 @@ not acceptable behavior.
 - 10 required formats: MP3, WAV, FLAC, AAC, M4A, ALAC, WMA, MP2, OGG (stb_vorbis),
   AIFF (own reader). Keep `open_audio_decoder` fallback order and Unicode paths.
 - Playback runs off the UI thread; UI never blocks on decode/scan/I/O.
+- Audio start stability: call `apply_audio_settings()` before every
+  `play_file_async()` (cached/local path and the YouTube download drain), zero
+  the WASAPI shared buffer before `Start()`, and ramp mid-playback gain changes
+  over ~250 ms. Never let a new track start with the previous track's
+  ReplayGain/volume/fade values for even one timer interval.
 - Playback error rule: a failed track (YouTube download/decode or local
   decoder error) calls `skip_after_error()`: advance to the next queue row and
   stop if none remain, with a queue-length guard so all-failing queues cannot

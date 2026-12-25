@@ -7,6 +7,7 @@
 
 #include "explorer.h"
 #include "gfx.h"
+#include "row_artwork.h"
 #include "theme.h"
 #include "track.h"
 #include "ui_style.h"
@@ -21,6 +22,8 @@ public:
     virtual bool row_is_current(size_t row) const = 0;
     virtual bool row_is_queue() const = 0; // # column shows queue position
     virtual bool row_is_dimmed(size_t row) const { (void)row; return false; }
+    virtual bool row_is_liked(size_t row) const { (void)row; return false; }
+    virtual std::wstring row_artwork_path(size_t row) const { return row_track(row).path; }
     virtual int row_number(size_t row) const = 0;
 };
 
@@ -86,7 +89,7 @@ struct TrackListSection {
 // shift anchor) plus the rubber-band marquee rectangle drawn over the rows.
 class TrackList {
 public:
-    static constexpr int kRowLogical = 26;
+    static constexpr int kRowLogical = 46;
     static constexpr int kHeaderLogical = 28;
     static constexpr int kGutterLogical = 12;
     static constexpr int kMinThumbLogical = 28;
@@ -115,6 +118,7 @@ public:
     int youtube_mode() const { return youtube_mode_; }
     // Advances the equalizer-bars animation on the playing row.
     void set_playing_phase(int phase) { playing_phase_ = phase; }
+    void set_artwork_ready_callback(std::function<void()> callback);
 
     RECT bounds() const { return bounds_; }
     RECT header_rect() const;
@@ -152,6 +156,8 @@ public:
     bool marquee_active() const { return marquee_active_; }
 
     TrackListHit hit_test(POINT pt, size_t row_count) const;
+    int like_button_row_at(POINT pt, size_t row_count) const;
+    RECT like_button_rect(int row) const;
     int row_at_y(int y) const;
     int column_at_x(int x) const;
     RECT row_rect(int row) const;          // client rect of a visible row
@@ -185,7 +191,7 @@ private:
     double font_scale_ = 1.0;
     RECT bounds_{};
     RECT columns_[COL_COUNT]{};
-    int row_h_ = 26;
+    int row_h_ = 46;
     int header_h_ = 28;
     int gutter_ = 12;
     uint32_t visible_mask_ = kAllColumnsMask;
@@ -207,4 +213,5 @@ private:
     bool scrollbar_drag_ = false;
     bool marquee_active_ = false;
     RECT marquee_rect_{};
+    mutable RowArtwork artwork_;
 };

@@ -47,6 +47,7 @@ void Transport::relayout()
     rc_shuffle_ = rc_repeat_ = rc_queue_ = RECT{};
     rc_volume_icon_ = rc_volume_hit_ = rc_volume_line_ = RECT{};
     rc_title_ = rc_elapsed_ = rc_seek_hit_ = rc_seek_line_ = rc_total_ = rc_info_ = RECT{};
+    rc_now_playing_ = RECT{};
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
 
@@ -115,6 +116,7 @@ void Transport::relayout()
     const int left_block_right = std::max(left + margin, col_left - gap);
     rc_title_ = { left + margin, top + S(26), left_block_right, top + S(48) };
     rc_info_ = { left + margin, top + S(50), left_block_right, top + S(66) };
+    rc_now_playing_ = { left, top, left_block_right, bounds_.bottom };
 }
 
 TransportControl Transport::hit_test(POINT pt, const TransportState& state) const
@@ -342,11 +344,13 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     bool artist_inline = false;
     {
         const int avail = title_area.right - title_area.left;
+        int title_end_x = title_area.left;
         if (state.now_title.empty()) {
             canvas.text(fonts.body, L"Nothing playing", title_area, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text2);
         } else {
             const SIZE ts = canvas.text_size(fonts.body_strong, state.now_title);
+            int tw = std::min<int>(ts.cx, std::max(0, avail));
             if (!state.now_artist.empty()) {
                 const SIZE as = canvas.text_size(fonts.body, state.now_artist);
                 artist_inline =
@@ -360,7 +364,6 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                 }
             }
             if (artist_inline) {
-                const int tw = std::min<int>(ts.cx, std::max(0, avail));
                 RECT title_rect{ title_area.left, title_area.top, title_area.left + tw + S(1),
                                  title_area.bottom };
                 canvas.text(fonts.body_strong, state.now_title, title_rect,
@@ -369,9 +372,26 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                                   title_area.right, title_area.bottom };
                 canvas.text(fonts.body, state.now_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
                             theme.text2);
+                const SIZE as = canvas.text_size(fonts.body, state.now_artist);
+                const int shown_artist = std::min<int>(
+                    as.cx, std::max(0, static_cast<int>(artist_rect.right - artist_rect.left)));
+                title_end_x = title_area.left + tw + S(12) + shown_artist;
             } else {
                 canvas.text(fonts.body_strong, state.now_title, title_area,
                             DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                title_end_x = title_area.left + tw;
+            }
+        }
+        if (state.now_liked && !state.now_title.empty()) {
+            const int sz = S(16);
+            const int check_left = title_end_x + S(8);
+            if (check_left + sz <= title_area.right) {
+                const int cy = (title_area.top + title_area.bottom) / 2;
+                const int top = cy - sz / 2;
+                canvas.round_fill(check_left, top, check_left + sz, top + sz, sz / 2,
+                                  theme.accent);
+                RECT cr{ check_left, top, check_left + sz, top + sz };
+                canvas.text(fonts.icons_small, glyph::kCheck, cr, DT_CENTER, theme.on_accent);
             }
         }
     }

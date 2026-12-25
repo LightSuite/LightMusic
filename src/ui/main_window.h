@@ -110,6 +110,8 @@ private:
         ID_COLUMNS,
         ID_HEADER_ACTION1,
         ID_HEADER_ACTION2,
+        ID_YOUTUBE_SONGS,
+        ID_YOUTUBE_PLAYLISTS,
         ID_UP
     };
 
@@ -131,7 +133,8 @@ private:
         DRAG_SIDEBAR_THUMB,
         DRAG_LIST_COLUMN,
         DRAG_PLAYLIST_COLUMN,
-        DRAG_PLAYLIST_ROW
+        DRAG_PLAYLIST_ROW,
+        DRAG_SIDEBAR_PLAYLIST
     };
 
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -148,6 +151,7 @@ private:
     int caption_button_at(POINT pt) const;
     void paint_pane_header(Canvas& canvas, const Theme& theme);
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
+    void paint_youtube_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
     void ensure_mode_min_size();
     void layout_pane_header();
@@ -213,6 +217,7 @@ private:
 
     // Context menus.
     void show_track_menu(POINT screen_pt, int row);
+    void show_now_playing_menu(POINT screen_pt);
     void show_radio_row_menu(POINT screen_pt, int row);
     void show_explorer_folder_menu(POINT screen_pt, int row);
     void show_playlist_menu(POINT screen_pt, int row);
@@ -225,10 +230,13 @@ private:
     void show_radio_column_menu(POINT screen_pt);
     void show_saved_playlist_row_menu(POINT screen_pt, int index);
     void show_youtube_playlist_menu(POINT screen_pt, int index);
+    void open_playlist_picker(const Track& track, POINT screen_anchor);
     void prompt_new_saved_playlist();
     void prompt_add_user_radio();
     void prompt_add_youtube_playlist();
+    void show_youtube_add_menu(POINT screen_pt);
     int prompt_create_saved_playlist();
+    int prompt_create_youtube_playlist();
 
     App* app_ = nullptr;
     HINSTANCE instance_ = nullptr;
@@ -280,6 +288,9 @@ private:
     RECT rc_toggle_{};
     RECT rc_toggle_library_{};
     RECT rc_toggle_explorer_{};
+    RECT rc_yt_toggle_{};
+    RECT rc_yt_songs_{};
+    RECT rc_yt_playlists_{};
     RECT rc_mode_toggle_{};
     RECT rc_toggle_full_{};
     RECT rc_toggle_minimal_{};
@@ -325,6 +336,10 @@ private:
     int drag_column_start_px_ = 0;
     bool playlist_drag_started_ = false;
     int playlist_drop_index_ = -1;
+    bool sidebar_playlist_drag_started_ = false;
+    bool sidebar_playlist_drag_youtube_ = false;
+    int sidebar_playlist_drag_from_ = -1;
+    int sidebar_playlist_drag_drop_ = -1;
     int sidebar_start_logical_ = kSidebarDefaultLogical;
     int playlist_start_logical_ = kPlaylistDefaultLogical;
     int drag_grab_offset_ = 0;

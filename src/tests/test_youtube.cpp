@@ -70,6 +70,35 @@ void test_youtube_tracks()
     CHECK_EQ(youtube_video_id_from_path(L"youtube:abc123XYZ_-"),
              std::wstring(L"abc123XYZ_-"));
     CHECK_EQ(youtube_video_id_from_path(L"C:\\song.mp3"), std::wstring());
+    CHECK_EQ(youtube_watch_url(L"abc123XYZ_-"),
+             std::wstring(L"https://www.youtube.com/watch?v=abc123XYZ_-"));
+
+    CHECK(is_youtube_local_playlist_id(L"local_1"));
+    CHECK(!is_youtube_local_playlist_id(L"PL123abc"));
+    std::vector<YouTubePlaylist> existing(2);
+    existing[0].id = L"local_1";
+    existing[1].id = L"local_2";
+    CHECK_EQ(next_local_youtube_playlist_id({}), std::wstring(L"local_1"));
+    CHECK_EQ(next_local_youtube_playlist_id(existing), std::wstring(L"local_3"));
+
+    YouTubePlaylist local;
+    local.id = L"local_1";
+    local.title = L"Road Trip";
+    YouTubeEntry first;
+    first.id = L"dQw4w9WgXcQ";
+    first.title = L"Song One";
+    YouTubeEntry second;
+    second.id = L"fOT0BUpITw8";
+    second.title = L"Song Two";
+    CHECK_EQ(add_youtube_entries(local, { first, second }), 2);
+    CHECK_EQ(local.entries.size(), size_t{2});
+    CHECK_EQ(add_youtube_entries(local, { second, first }), 0);
+    YouTubeEntry third;
+    third.id = L"9bZkp7q19f0M";
+    third.title = L"Song Three";
+    CHECK_EQ(add_youtube_entries(local, { third, second }), 1);
+    CHECK_EQ(local.entries.size(), size_t{3});
+    CHECK_EQ(local.entries[2].id, std::wstring(L"9bZkp7q19f0M"));
 
     YouTubeEntry entry;
     entry.id = L"dQw4w9WgXcQ";
@@ -115,6 +144,10 @@ void test_youtube_listing()
 
 void test_youtube_search()
 {
+    CHECK_EQ(youtube_song_search_url(L"80s rock"),
+             std::wstring(L"https://www.youtube.com/results?search_query=80s%20rock"));
+    CHECK_EQ(youtube_song_search_url(L"  a&b=c  "),
+             std::wstring(L"https://www.youtube.com/results?search_query=a%26b%3Dc"));
     CHECK_EQ(youtube_playlist_search_url(L"80s rock"),
              std::wstring(L"https://www.youtube.com/results?search_query=80s%20rock&sp=EgIQAw%3D%3D"));
     CHECK_EQ(youtube_playlist_search_url(L"  a&b=c  "),
@@ -168,6 +201,18 @@ void test_youtube_store()
     CHECK_EQ(parsed[0].entries[0].title, std::wstring(L"Song One"));
     CHECK_EQ(parsed[0].entries[1].id, std::wstring(L"fOT0BUpITw8"));
     CHECK_EQ(parsed[0].entries[1].duration_sec, 0.0);
+
+    YouTubePlaylist local;
+    local.id = L"local_1";
+    local.url = kYouTubeLocalPlaylistUrl;
+    local.title = L"Fresh Playlist";
+    const std::string local_bytes = serialize_youtube_playlists({ local });
+    CHECK(parse_youtube_playlists(local_bytes, parsed));
+    CHECK_EQ(parsed.size(), size_t{1});
+    CHECK_EQ(parsed[0].id, std::wstring(L"local_1"));
+    CHECK_EQ(parsed[0].url, std::wstring(L"local"));
+    CHECK_EQ(parsed[0].title, std::wstring(L"Fresh Playlist"));
+    CHECK(parsed[0].entries.empty());
 
     CHECK(!parse_youtube_playlists("not a store\n", parsed));
     CHECK(parsed.empty());

@@ -719,6 +719,34 @@ void SourceSidebar::rebuild()
 
 }
 
+int SourceSidebar::playlist_drop_index(int y, bool youtube) const
+{
+    const int rows_top = static_cast<int>(bounds_.top) + tabs_total_height();
+    if (y < rows_top || y > bounds_.bottom)
+        return -1;
+    int insert = -1;
+    for (const Row& row : visible_rows_) {
+        const bool match = youtube ? row.type == Row::YouTubePlaylistRow
+                                   : row.type == Row::PlaylistRow;
+        if (!match)
+            continue;
+        const size_t idx = youtube ? row.youtube : row.playlist;
+        const int mid = (row.rect.top + row.rect.bottom) / 2;
+        if (y < mid)
+            return static_cast<int>(idx);
+        insert = static_cast<int>(idx) + 1;
+    }
+    return insert;
+}
+
+void SourceSidebar::set_playlist_drag(bool active, bool youtube, int from_index, int drop_index)
+{
+    playlist_drag_active_ = active;
+    playlist_drag_youtube_ = youtube;
+    playlist_drag_from_ = from_index;
+    playlist_drag_drop_ = drop_index;
+}
+
 void SourceSidebar::scroll_rows(int delta)
 {
     if (rows_.empty())
@@ -1200,7 +1228,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        is_user ? L"My Radios" : L"LightMusic Radios", lr,
+                        is_user ? L"Liked Songs" : L"LightMusic Radios", lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
             canvas.text(fonts.small, is_user ? radio_user_text : radio_default_text, cr,
@@ -1247,7 +1275,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(38), r.top, r.right - S(12), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        L"Search playlists...", lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                        L"Search YouTube...", lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
             break;
         }
 
@@ -1271,7 +1299,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                   style_hover_fill(theme));
             }
             RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
-            canvas.text(fonts.icons, glyph::kPlaySolid, gr, DT_CENTER,
+            canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body, item.name, lr,
@@ -1495,7 +1523,41 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     }
 
     if (need_scrollbar_) {
-        scrollbar::paint(canvas, theme, scrollbar_layout(), scrollbar_metrics(), scrollbar_hot_,
+        // Sidebar playlist drag-reorder insertion marker.
+    if (playlist_drag_active_ && playlist_drag_drop_ >= 0) {
+        int line_y = -1;
+        int first_top = -1;
+        int last_bottom = -1;
+        for (const Row& row : visible_rows_) {
+            const bool match = playlist_drag_youtube_
+                                   ? row.type == Row::YouTubePlaylistRow
+                                   : row.type == Row::PlaylistRow;
+            if (!match)
+                continue;
+            if (first_top < 0)
+                first_top = static_cast<int>(row.rect.top);
+            last_bottom = static_cast<int>(row.rect.bottom);
+            const int idx = static_cast<int>(playlist_drag_youtube_ ? row.youtube
+                                                                     : row.playlist);
+            if (idx == playlist_drag_drop_) {
+                line_y = static_cast<int>(row.rect.top);
+                break;
+            }
+        }
+        if (line_y < 0 && first_top >= 0)
+            line_y = last_bottom;
+        if (line_y >= 0) {
+            const int left = static_cast<int>(bounds_.left) + S(10);
+            const int right = static_cast<int>(bounds_.right) - S(10);
+            if (right > left) {
+                const int th = std::max(2, S(2));
+                canvas.round_fill(left, line_y - th / 2, right, line_y - th / 2 + th, S(1),
+                                  theme.accent);
+            }
+        }
+    }
+
+    scrollbar::paint(canvas, theme, scrollbar_layout(), scrollbar_metrics(), scrollbar_hot_,
                          scrollbar_drag_);
     }
 }

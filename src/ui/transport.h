@@ -26,6 +26,7 @@ struct TransportState {
     // Current queue track path (embedded cover art source). Empty when stopped
     // or no track is selected; App::transport_state fills it from queue_.current().
     std::wstring now_path;
+    bool now_liked = false;
     std::wstring info_line;
     std::wstring error;
     std::wstring status; // transient activity note (e.g. loading YouTube audio)
@@ -63,6 +64,7 @@ public:
     static int snap_volume(int volume);
     bool in_seek_hit(POINT pt) const;
     bool in_volume_hit(POINT pt) const;
+    RECT now_playing_rect() const { return rc_now_playing_; }
     // Client rect covering elapsed, seek bar and total (for timer repaints).
     RECT progress_rect() const;
 
@@ -94,6 +96,7 @@ private:
     RECT rc_seek_line_{};
     RECT rc_total_{};
     RECT rc_info_{};
+    RECT rc_now_playing_{};
 
     // Cache-backed cover thumbnails for the now-playing block. Mutable because
     // paint() is const while the lookup updates LRU state, and artwork

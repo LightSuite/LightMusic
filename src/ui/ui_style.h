@@ -137,11 +137,11 @@ inline COLORREF style_hover_card(const Theme& t)
 }
 inline COLORREF style_selected_card(const Theme& t)
 {
-    return blend_color(t.card, t.accent, t.dark ? 0.26 : 0.14);
+    return blend_color(t.card, t.text, t.dark ? 0.22 : 0.14);
 }
 inline COLORREF style_selected_focus_card(const Theme& t)
 {
-    return blend_color(t.card, t.accent, t.dark ? 0.34 : 0.21);
+    return blend_color(t.card, t.text, t.dark ? 0.30 : 0.20);
 }
 inline COLORREF style_selected_side(const Theme& t)
 {

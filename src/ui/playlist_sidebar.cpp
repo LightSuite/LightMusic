@@ -13,6 +13,19 @@
 
 namespace {
 
+void paint_liked_check(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
+                       const RECT& area)
+{
+    const int size = std::min<int>(canvas.s(16), static_cast<int>(area.bottom - area.top));
+    if (size <= 0)
+        return;
+    const int left = (area.left + area.right - size) / 2;
+    const int top = (area.top + area.bottom - size) / 2;
+    canvas.round_fill(left, top, left + size, top + size, size / 2, theme.accent);
+    RECT ir{ left, top, left + size, top + size };
+    canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER, theme.on_accent);
+}
+
 void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
 {
     const int cx = (area.left + area.right) / 2;
@@ -887,23 +900,36 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             };
             if (col_visible(FCOL_NUMBER)) {
                 RECT nr = col_rect(FCOL_NUMBER);
-                if (is_current) {
-                    if (playing)
-                        paint_queue_bars(canvas, theme, nr, playing_phase);
-                    else
-                        canvas.text(fonts.icons_small, glyph::kPlaySolid, nr, DT_CENTER,
-                                    theme.accent);
-                } else {
-                    swprintf(buf_number, 24, L"%d", r + 1);
-                    nr.right -= S(10);
-                    canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+                if (is_current && playing) {
+                    RECT bar_area{ nr.left + S(4), y0, nr.left + S(22), y1 };
+                    paint_queue_bars(canvas, theme, bar_area, playing_phase);
                 }
+                swprintf(buf_number, 24, L"%d", r + 1);
+                nr.right -= S(10);
+                canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
             }
             if (col_visible(FCOL_TITLE)) {
                 RECT tr = col_rect(FCOL_TITLE);
                 tr.left += S(8);
-                canvas.text(is_current ? fonts.body_strong : fonts.body, *title, tr,
-                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                tr.right -= S(8);
+                if (model.queue_row_is_liked(static_cast<size_t>(r))) {
+                    const int check_sz = S(16);
+                    if (tr.right - tr.left >= check_sz + S(10)) {
+                        RECT ca{ tr.right - check_sz, y0, tr.right, y1 };
+                        paint_liked_check(canvas, theme, fonts, ca);
+                        tr.right -= check_sz + S(6);
+                    }
+                }
+                if (tr.right > tr.left) {
+                    const int mid = y0 + (y1 - y0) / 2;
+                    RECT title_rect{ tr.left, y0 + S(5), tr.right, mid + S(2) };
+                    canvas.text(fonts.body_strong, *title, title_rect,
+                                DT_LEFT | DT_END_ELLIPSIS,
+                                is_current ? theme.accent : theme.text);
+                    RECT artist_rect{ tr.left, mid - S(1), tr.right, y1 - S(5) };
+                    canvas.text(fonts.small, display_artist, artist_rect,
+                                DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                }
             }
             if (col_visible(FCOL_ARTIST)) {
                 RECT ar = col_rect(FCOL_ARTIST);
@@ -934,17 +960,14 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
 
         // Narrow sidebar: position, title + artist, duration.
         const int num_left = content_left + pad;
-        const int num_w = S(24);
+        const int num_w = S(34);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
-        if (is_current) {
-            if (playing)
-                paint_queue_bars(canvas, theme, nr, playing_phase);
-            else
-                canvas.text(fonts.icons_small, glyph::kPlaySolid, nr, DT_CENTER, theme.accent);
-        } else {
-            swprintf(buf_number, 24, L"%d", r + 1);
-            canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+        if (is_current && playing) {
+            RECT bar_area{ num_left, y0, num_left + S(18), y1 };
+            paint_queue_bars(canvas, theme, bar_area, playing_phase);
         }
+        swprintf(buf_number, 24, L"%d", r + 1);
+        canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
 
         const int dur_w = S(40);
         const int dur_right = content_right - pad;
@@ -953,26 +976,25 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         canvas.text(fonts.small, buf_duration, dr, DT_RIGHT, theme.text2);
 
         const int mid_left = num_left + num_w + S(6);
-        const int mid_right = dr.left - S(6);
+        const bool liked = model.queue_row_is_liked(static_cast<size_t>(r));
+        const int check_sz = S(16);
+        int mid_right = dr.left - S(6);
+        if (liked && mid_right - check_sz - S(4) > mid_left) {
+            RECT ca{ mid_right - check_sz, y0, mid_right, y1 };
+            paint_liked_check(canvas, theme, fonts, ca);
+            mid_right -= check_sz + S(4);
+        }
         const int mid_w = mid_right - mid_left;
         if (mid_w < S(24))
             continue;
 
-        const bool show_artist = mid_w >= S(132) && !display_artist.empty();
-        int title_right = mid_right;
-        if (show_artist) {
-            const int title_w = std::max(S(36), mid_w * 58 / 100);
-            title_right = mid_left + title_w;
-        }
-        RECT title_rect{ mid_left, y0, title_right, y1 };
-        canvas.text(is_current ? fonts.body_strong : fonts.body, *title, title_rect,
-                    DT_LEFT | DT_END_ELLIPSIS, theme.text);
-
-        if (show_artist && mid_right - (title_right + S(6)) > S(20)) {
-            RECT artist_rect{ title_right + S(6), y0, mid_right, y1 };
-            canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text2);
-        }
+        const int mid = y0 + (y1 - y0) / 2;
+        RECT title_rect{ mid_left, y0 + S(4), mid_right, mid + S(2) };
+        canvas.text(fonts.body_strong, *title, title_rect, DT_LEFT | DT_END_ELLIPSIS,
+                    is_current ? theme.accent : theme.text);
+        RECT artist_rect{ mid_left, mid - S(1), mid_right, y1 - S(4) };
+        canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
+                    theme.text2);
     }
 
     // Drag-reorder insertion line.

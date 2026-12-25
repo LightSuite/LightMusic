@@ -54,12 +54,18 @@ UI change as done based only on compilation or "it looked fine after a second".
   button in Minimal), auto-fit/default widths, and per-view persistence in
   `AppSettings`. At least one column always stays visible.
 - Adapted presets and persistence keys:
-  - Local library: `visible_columns` + `library_column_widths` (`# Title Artist
-    Album Duration Format Bitrate Size Path`); Explorer: `explorer_column_widths`.
+  - Local library: `visible_columns` + `library_column_widths` (`# Title Album
+    Duration Format Bitrate Size Path`; `Artist` is available in the menu but
+    hidden by default because artist renders under the title); Explorer:
+    `explorer_column_widths`.
   - YouTube playlist: `youtube_visible_columns` + `youtube_column_widths`
-    (`# Title Channel Playlist Duration`).
-  - YouTube search: `youtube_search_visible_columns` +
-    `youtube_search_column_widths` (`# Playlist Channel Link`).
+    (`# Title Playlist Duration`; `Channel` hidden under the title).
+  - YouTube playlist search: `youtube_search_visible_columns` +
+    `youtube_search_column_widths` (`# Playlist Link`).
+  - YouTube song search: `youtube_song_search_visible_columns` +
+    `youtube_song_search_column_widths` (`# Title Duration`).
+  - Allowed masks (`kVisibleColumnsAllowed`, `kYouTube*ColumnsAllowed`) keep
+    hidden-by-default columns togglable from the column menu.
   - Radio / RadioSearch: `radio_visible_columns` + `radio_column_widths`
     (`# Station Tags Country Format`; default `# Station Format`).
   - Queue / playlist sidebar: `playlist_column_widths` + shared mask
@@ -71,20 +77,55 @@ UI change as done based only on compilation or "it looked fine after a second".
 
 ### Search, preview, save, edit and delete UX (standard for every source)
 - The toolbar search box transforms with the active source: local views filter
-  live as you type; YouTube views search playlists on Enter; Radio views search
-  stations on Enter. Each search state has its own query string, placeholder
-  (`Search library` / `Search YouTube playlists` / `Search radio stations`),
-  clear/Esc handling, running indicator in the pane header, transport status
-  and source-specific empty-state copy.
+  live as you type; YouTube views search **songs by default** and expose a
+  `Songs | Playlists` segmented switch immediately right of the search box in
+  the toolbar (same query re-runs on switch); Radio views search stations on
+  Enter. Each search state has its own query string, placeholder (`Search
+  library` / `Search YouTube songs` / `Search YouTube playlists` / `Search
+  radio stations`), clear/Esc handling, running indicator in the pane header,
+  transport status and source-specific empty-state copy.
+- Every main track row has a hover-only neutral `+` at the far right (before
+  the scrollbar) that adds the row to the source's default `Liked Songs` and
+  becomes a green `✓`. Clicking the green `✓` opens the themed playlist picker
+  popover (`Add to playlist`): search, `New playlist`, `Saved in` Liked Songs,
+  `Your playlists`, multi-select toggles and Cancel/Done; Done applies all
+  add/remove changes at once so a track can live in multiple playlists. The
+  right-click `Add to Liked Songs` item mirrors adding. Track context menus
+  include Play, Play Next, Add to Queue, Add to Liked Songs, Add to Playlist /
+  Add to YouTube Playlist submenu, Remove from Playlist, Go to Artist / Go to
+  Album / Open Folder (local), Copy Link/Path and Reveal in Explorer. The
+  transport now-playing block shows the same green liked check and has a
+  right-click menu for the current track with the same actions.
+- Row state hierarchy (Spotify reference): playing row = accent title + animated
+  3-bar equalizer; clicked/selected row = stronger neutral gray fill; hover row =
+  subtle gray fill. Keep selected clearly stronger than hover and never reuse
+  the accent tint for selection. Non-playing rows keep their track number in
+  `#` (no play glyph for hover/selection).
+- Main-list row layout (Spotify reference): taller two-line rows (~46 logical
+  px) with a rounded album-art thumbnail in `Title`, bold title above and
+  small secondary artist/channel underneath; local artwork decodes on a
+  background worker (`row_artwork.*`) and never blocks paint; YouTube/radio
+  use the themed note placeholder. The right `Playlist` sidebar (compact and
+  Minimal full-width) uses the same two-line title/artist rows and state
+  colors, without album art, and shows the green check indicator on rows that
+  are saved in Liked Songs.
 - **Playing or opening a search result never auto-saves it to the sidebar.**
-  YouTube search double-click opens a temporary preview view (`youtube_preview_`)
-  that is not persisted and does not appear in the sidebar; the pane header
-  shows `Save Playlist`. Radio search double-click plays immediately; selecting
-  a result shows `Save Station` (hidden when already in My Radios/defaults).
+  YouTube song results play on double-click and right-click offers
+  Add to YouTube Playlist / New Playlist...; playlist results double-click to
+  open a temporary preview (`youtube_preview_`) that is not persisted and does
+  not appear in the sidebar, with `Save Playlist` in the pane header. Radio
+  search double-click plays immediately; selecting a result shows
+  `Save Station` (hidden when already in My Radios/defaults).
 - **Saved-item management lives in the pane header:** saved YouTube playlists
   show `Rename...` and `Delete`; `My Radios` rows show `Rename...` and `Delete`
   when selected. Destructive actions confirm through `confirm_dialog`; renames
-  use `prompt_text`. Right-click menus mirror the same actions.
+  use `prompt_text`. Right-click menus mirror the same actions. YouTube
+  playlists are editable: `Add to YouTube Playlist` (existing or
+  `New Playlist...`) from search results/tracks, `Remove from Playlist` inside
+  a saved playlist, `+` offers `New Playlist...` and `Add Playlist by URL...`.
+  Default `Liked Songs` (Local saved playlist, YouTube `local_liked` playlist,
+  Radio user list) is auto-created, protected from rename/delete and is the
+  default target of the row `+` button and `Add to Liked Songs` menu action.
 - Pane-header actions (`ID_HEADER_ACTION1/2`) are right-aligned before the
   toggle/title, hidden when not applicable, recomputed on selection/view/state
   changes, and the title's `right_limit` reserves their width. `Library |
@@ -95,16 +136,23 @@ UI change as done based only on compilation or "it looked fine after a second".
 
 ### Sidebar, playback markers and queue semantics
 - Sidebar has a fixed top `Local | Radio | YouTube` segmented switch
-  (`SourceSidebar::set_tab`), auto-selected from the view mode; only the active
-  source's rows scroll below it. Each online source keeps its `Search ...` row
-  above its saved items; `+` is the only add button.
+  (`SourceSidebar::set_tab`), auto-selected from the view mode; clicking a tab
+  also switches the main view to that source. Only the active source's rows
+  scroll below it. Each online source keeps its `Search ...` row above its
+  saved items (`Liked Songs` is the default item in Local/YouTube/Radio); `+` is
+  the only add button. Playlist rows use a neutral playlist glyph (never a play
+  triangle) and local/YouTube playlists can be drag-reordered with an accent
+  insertion line, persisted in settings/store. `Library | Explorer` must never
+  be painted for Radio or YouTube views.
 - Playing source marker: solid `theme.accent` icon + semibold label, no filled
   row background, no hardcoded colors. YouTube playlist rows use the solid play
   glyph (`glyph::kPlaySolid`); radio/local rows tint their existing icon.
-- The currently playing row paints animated 3-bar equalizer bars in both the
-  main table (`TrackList`) and the queue table (`PlaylistSidebar`, narrow and
-  Minimal full-width); paused shows the solid play glyph. Animation ticks on the
-  100 ms timer and invalidates only the current row rects.
+- The currently playing row paints animated 3-bar equalizer bars beside the
+  track number (never covering/replacing it) in both the main table
+  (`TrackList`) and the queue table (`PlaylistSidebar`, narrow and Minimal
+  full-width); paused/stopped rows show only their track number (never a play
+  glyph). Animation ticks on the 100 ms timer and invalidates only the current
+  row rects.
 - Playing a radio station replaces the right queue with that single station row
   (no stale local/YouTube track marked current); stopping radio or Next/Prev
   clears the live queue row. ReplayGain on-the-fly analysis resolves YouTube
