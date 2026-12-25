@@ -4681,9 +4681,16 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             };
             const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
             switch (cmd) {
-            case CMD_PLAY:
-                app_->play_visible_row(row);
+            case CMD_PLAY: {
+                const std::vector<int> selected = track_list_.selected_rows();
+                if (selected.size() > 1 &&
+                    std::find(selected.begin(), selected.end(), row) != selected.end()) {
+                    app_->play_visible_rows(selected, row);
+                } else {
+                    app_->play_visible_rows({ row }, row);
+                }
                 break;
+            }
             case CMD_PLAY_NEXT:
                 app_->play_next_tracks(action_tracks());
                 break;

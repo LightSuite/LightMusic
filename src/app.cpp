@@ -4253,7 +4253,9 @@ void App::play_visible_row(int row)
         if (index >= youtube_search_tracks_.size())
             return;
         if (youtube_search_kind_ == YouTubeSearchKind::Songs) {
-            play_tracks(youtube_search_tracks_, static_cast<int>(index));
+            // A song search result plays on its own; it must not replace the
+            // queue with every search hit.
+            play_tracks(std::vector<Track>{ youtube_search_tracks_[index] }, 0);
             return;
         }
         const YouTubeUrlInfo info = parse_youtube_url(youtube_search_tracks_[index].path);
@@ -4295,8 +4297,40 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
 {
     if (rows.empty())
         return;
-    if (view_mode_ == ViewMode::YouTubeSearch || view_mode_ == ViewMode::Radio ||
-        view_mode_ == ViewMode::RadioSearch) {
+    if (view_mode_ == ViewMode::YouTubeSearch) {
+        if (youtube_search_kind_ != YouTubeSearchKind::Songs) {
+            play_visible_row(current_row); // playlist result: open/preview it
+            return;
+        }
+        if (current_row < 0 || static_cast<size_t>(current_row) >= visible_.size())
+            return;
+        std::vector<Track> picked;
+        int current = -1;
+        auto append = [&](int row) {
+            if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+                return;
+            const uint32_t index = visible_[static_cast<size_t>(row)];
+            if (index >= youtube_search_tracks_.size())
+                return;
+            if (row == current_row)
+                current = static_cast<int>(picked.size());
+            picked.push_back(youtube_search_tracks_[index]);
+        };
+        if (rows.size() > 1) {
+            for (int row : rows)
+                append(row);
+        }
+        if (picked.empty() || current < 0) {
+            picked.clear();
+            current = -1;
+            append(current_row);
+        }
+        if (picked.empty() || current < 0)
+            return;
+        play_tracks(std::move(picked), current);
+        return;
+    }
+    if (view_mode_ == ViewMode::Radio || view_mode_ == ViewMode::RadioSearch) {
         play_visible_row(current_row);
         return;
     }
@@ -4342,6 +4376,14 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
     const std::shared_ptr<const std::vector<Track>> snapshot = active_snapshot();
     if (!snapshot || snapshot->empty())
         return;
+    // Playing a track inside a saved/local or YouTube playlist loads that
+    // playlist into the queue (starting at the chosen track); ctrl/shift
+    // multi-selection still queues just the selected rows.
+    if (rows.size() <= 1 &&
+        (view_mode_ == ViewMode::SavedPlaylist || view_mode_ == ViewMode::YouTubePlaylist)) {
+        play_snapshot_tracks(snapshot, visible_, current_row);
+        return;
+    }
     std::vector<uint32_t> indices;
     indices.reserve(rows.size());
     int current = -1;
