@@ -42,6 +42,13 @@ public:
     HDC dc() const { return dc_; }
     void sync_gdi() { GdiFlush(); }
 
+    // Alpha-blends a premultiplied 32bpp BGRA source (nearest-neighbor when
+    // the destination size differs) into the surface with a rounded-corner
+    // coverage mask. Pure pixel writes: no GDI DC/clip/flush overhead, which
+    // matters for the per-row thumbnails repainted on every frame.
+    void blend_premultiplied(const uint32_t* src, int src_stride, int src_w, int src_h, int l,
+                             int t, int r, int b, int radius);
+
     void fill_rect(int l, int t, int r, int b, COLORREF color);
     void round_fill(int l, int t, int r, int b, int radius, COLORREF color);
     void boxed(int l, int t, int r, int b, int radius, COLORREF fill, COLORREF edge);

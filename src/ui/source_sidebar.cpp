@@ -78,7 +78,40 @@ void SourceSidebar::set_font_scale(double scale)
 
 void SourceSidebar::set_bounds(const RECT& bounds)
 {
+    if (bounds.left == bounds_.left && bounds.top == bounds_.top &&
+        bounds.right == bounds_.right && bounds.bottom == bounds_.bottom)
+        return;
+    // Width-only change (splitter drag): row topology/heights are unchanged,
+    // only rect.right and the tab strip move. Update in place instead of a
+    // full rebuild per drag step.
+    const bool width_only = bounds.top == bounds_.top && bounds.bottom == bounds_.bottom &&
+                            bounds.left == bounds_.left && !rows_.empty();
     bounds_ = bounds;
+    if (width_only) {
+        auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+        auto H = [this](int v) {
+            return MulDiv(static_cast<int>(std::lround(v * font_scale_)), dpi_, 96);
+        };
+        const int row_right = bounds_.right - S(6);
+        for (Row& row : rows_)
+            row.rect.right = row_right;
+        for (Row& row : visible_rows_)
+            row.rect.right = row_right;
+        rc_tabs_outer_ = { bounds_.left + S(4), bounds_.top + H(6), bounds_.right - S(4),
+                           bounds_.top + H(6) + H(26) };
+        const int tab_w =
+            std::max(1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4)) / 3));
+        int tab_x = rc_tabs_outer_.left + S(2);
+        for (int i = 0; i < 3; ++i) {
+            rc_tabs_[i] = { tab_x, rc_tabs_outer_.top + S(2), tab_x + tab_w,
+                            rc_tabs_outer_.bottom - S(2) };
+            tab_x += tab_w;
+        }
+        rc_tabs_[2].right = rc_tabs_outer_.right - S(2);
+        rc_thumb_ = need_scrollbar_ ? scrollbar::thumb_rect(scrollbar_layout(), scrollbar_metrics())
+                                    : RECT{};
+        return;
+    }
     rebuild();
 }
 

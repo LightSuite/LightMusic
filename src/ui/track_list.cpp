@@ -66,7 +66,7 @@ const bool kColumnRight[COL_COUNT] = {
 
 // Fixed logical widths for the non-flexible columns; #, Duration, Format,
 // Bitrate and Size stay readable while Title/Artist/Album/Path share the rest.
-const int kFixedLogical[COL_COUNT] = { 40, 0, 0, 0, 58, 56, 72, 72, 0 };
+const int kFixedLogical[COL_COUNT] = { 48, 0, 0, 0, 58, 56, 72, 72, 0 };
 const int kFlexWeight[COL_COUNT] = { 0, 30, 22, 20, 0, 0, 0, 0, 28 };
 
 } // namespace
@@ -126,6 +126,26 @@ void TrackList::set_dpi(int dpi)
 
 void TrackList::set_fonts(const UiFonts& fonts)
 {
+    // layout() calls this on every splitter/resize step; skip the copy of 16
+    // font descriptors (16 wstring assignments) when nothing changed.
+    const UiFont* mine[] = { &fonts_.wordmark, &fonts_.title,  &fonts_.hero,
+                             &fonts_.subtitle,  &fonts_.section, &fonts_.body,
+                             &fonts_.body_strong, &fonts_.small, &fonts_.small_strong,
+                             &fonts_.button,    &fonts_.column,  &fonts_.icons,
+                             &fonts_.icons_small, &fonts_.icons_large, &fonts_.icons_play,
+                             &fonts_.time };
+    const UiFont* next[] = { &fonts.wordmark, &fonts.title,  &fonts.hero,
+                             &fonts.subtitle,  &fonts.section, &fonts.body,
+                             &fonts.body_strong, &fonts.small, &fonts.small_strong,
+                             &fonts.button,    &fonts.column,  &fonts.icons,
+                             &fonts.icons_small, &fonts.icons_large, &fonts.icons_play,
+                             &fonts.time };
+    bool same = true;
+    for (size_t i = 0; i < 16 && same; ++i)
+        same = mine[i]->pixel_size == next[i]->pixel_size &&
+               mine[i]->weight == next[i]->weight && mine[i]->face == next[i]->face;
+    if (same)
+        return;
     const double next_scale = ui_font_scale_from_fonts(fonts, dpi_);
     const bool pixels_changed = fonts_.body.pixel_size != fonts.body.pixel_size ||
                                 fonts_.column.pixel_size != fonts.column.pixel_size;
@@ -137,6 +157,9 @@ void TrackList::set_fonts(const UiFonts& fonts)
 
 void TrackList::set_bounds(const RECT& bounds)
 {
+    if (bounds.left == bounds_.left && bounds.top == bounds_.top &&
+        bounds.right == bounds_.right && bounds.bottom == bounds_.bottom)
+        return;
     bounds_ = bounds;
     relayout();
 }
@@ -502,6 +525,38 @@ void TrackList::relayout()
                 remaining -= widths[i];
             }
         }
+        // The playing row draws the equalizer bars and the track number side
+        // by side in this cell; never let proportional shrinking (or a narrow
+        // saved width) squeeze it below what paint needs. The minimum derives
+        // from paint's own metrics: Canvas::s is DPI-only (MulDiv), while the
+        // digit width uses the zoom-scaled small font. Using sy() here (zoom
+        // included on the whole minimum) mismatched paint at zoom != 100.
+        if (column_visible(COL_NUMBER)) {
+            auto sc = [this](int logical) { return MulDiv(logical, dpi_, 96); };
+            int min_number = sy(48);
+            if (fonts_.small.pixel_size > 0.0f) {
+                const int digits =
+                    static_cast<int>(std::max<size_t>(mapped_rows_, 9999));
+                const int num_w =
+                    static_cast<int>(text_measure(fonts_.small, std::to_wstring(digits)).cx);
+                min_number = sc(6) + sc(10) + sc(6) + num_w + sc(6);
+            }
+            if (widths[COL_NUMBER] < min_number) {
+                int deficit = min_number - widths[COL_NUMBER];
+                widths[COL_NUMBER] = min_number;
+                for (int pass = 0; pass < 2 && deficit > 0; ++pass) {
+                    const int donor_min = pass == 0 ? sy(28) : sy(20);
+                    for (int i = COL_TITLE; i < ncols && deficit > 0; ++i) {
+                        if (!column_visible(i) || i == COL_NUMBER)
+                            continue;
+                        const int take =
+                            std::min(deficit, std::max(0, widths[i] - donor_min));
+                        widths[i] -= take;
+                        deficit -= take;
+                    }
+                }
+            }
+        }
         int x = left;
         for (int i = 0; i < ncols; ++i) {
             if (!column_visible(i))
@@ -515,7 +570,7 @@ void TrackList::relayout()
     // Compact fixed widths when the pane is narrow (minimum window size) so
     // the flexible columns keep a readable share of the row.
     const bool compact = avail < static_cast<int>(640.0 * fs * dpi_ / 96.0);
-    static const int kCompactFixed[COL_COUNT] = { 34, 0, 0, 0, 60, 48, 62, 60, 0 };
+    static const int kCompactFixed[COL_COUNT] = { 44, 0, 0, 0, 60, 48, 62, 60, 0 };
 
     auto base_fixed_for = [&](int i) -> int {
         return compact ? kCompactFixed[i] : kFixedLogical[i];
@@ -535,6 +590,15 @@ void TrackList::relayout()
         const bool have_fonts = fonts_.column.pixel_size > 0.0f && fonts_.body.pixel_size > 0.0f;
         if (!have_fonts)
             return scaled;
+        if (i == COL_NUMBER && fonts_.small.pixel_size > 0.0f) {
+            // Paint metrics: pad + bars + gap + digits (small font, the one
+            // actually painted) + pad, all in Canvas::s (DPI-only) units.
+            auto sc = [this](int logical) { return MulDiv(logical, dpi_, 96); };
+            const int digits = static_cast<int>(std::max<size_t>(mapped_rows_, 9999));
+            const int num_w =
+                static_cast<int>(text_measure(fonts_.small, std::to_wstring(digits)).cx);
+            return std::max(scaled, sc(6) + sc(10) + sc(6) + num_w + sc(6));
+        }
         int need = 0;
         const wchar_t* label =
             track_list_column_label_w(i, false, radio_mode_, youtube_mode_).c_str();
@@ -1074,13 +1138,20 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         return;
     }
 
-    // Drop pending artwork requests from previous scroll positions: only the
-    // rows visible in this paint pass are queued (visible-first loading).
-    artwork_.begin_paint();
-
     const int vis = visible_rows();
     const int total = total_rows(static_cast<size_t>(count));
     const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
+
+    // Drop pending artwork requests from previous scroll positions: only the
+    // rows visible in this paint pass are queued (visible-first loading).
+    // Purge only when the scroll position changed: purging on every paint
+    // (e.g. each splitter-drag step) discards queued requests before the
+    // decode workers can take them, starving visible thumbnails.
+    if (first != artwork_first_row_) {
+        artwork_first_row_ = first;
+        artwork_.begin_paint();
+    }
+    artwork_.drain_results(); // once per paint, not per row (mutex)
     const int content_left = rows.left + canvas.s(4);
     const int content_right = rows.right - gutter_ - canvas.s(4);
 
@@ -1131,6 +1202,11 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     for (int d = first; d < total && d - first < vis; ++d) {
         const int y0 = rows.top + (d - first) * row_h_;
         const int y1 = y0 + row_h_;
+        // Partial repaints (e.g. the 100 ms playing-row timer) only dirty one
+        // row; skip rows outside the canvas clip entirely instead of paying
+        // per-row model/artwork/text work that ends up clipped away.
+        if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
+            continue;
         int r = d;
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
@@ -1214,12 +1290,17 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             switch (c) {
             case COL_NUMBER: {
                 swprintf(buf_number, 24, L"%d", model.row_number(static_cast<size_t>(r)));
-                canvas.text(fonts.small, buf_number, tr, DT_RIGHT, row_color(theme.text2));
                 if (is_current && playing) {
-                    const int cy = (y0 + y1) / 2;
+                    // Bars and number share the cell side by side: bars at the
+                    // left pad, number right-aligned in the remaining space
+                    // after a fixed gap. relayout() reserves enough width for
+                    // both (see the COL_NUMBER minimum there), so neither is
+                    // ever dropped or overlapped.
                     const int bar = canvas.s(2);
                     const int gap = canvas.s(2);
+                    const int bars_w = bar * 3 + gap * 2;
                     const int x0 = col.left + pad;
+                    const int cy = (y0 + y1) / 2;
                     const int bottom = cy + canvas.s(6);
                     static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
                     for (int i = 0; i < 3; ++i) {
@@ -1228,6 +1309,17 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                                           x0 + i * (bar + gap) + bar, bottom, canvas.s(1),
                                           row_color(theme.accent));
                     }
+                    // Number starts after a fixed gap past the bars, clamped
+                    // so right-alignment can never push it back into the
+                    // bars when the column is squeezed; left alignment then
+                    // overflows right (into the title pad) instead of left.
+                    const int num_w = text_measure(fonts.small, buf_number).cx;
+                    RECT nr = tr;
+                    nr.left = std::max<LONG>(x0 + bars_w + canvas.s(6),
+                                             std::min<LONG>(tr.right, tr.right - num_w));
+                    canvas.text(fonts.small, buf_number, nr, DT_LEFT, row_color(theme.text2));
+                } else {
+                    canvas.text(fonts.small, buf_number, tr, DT_RIGHT, row_color(theme.text2));
                 }
                 break;
             }

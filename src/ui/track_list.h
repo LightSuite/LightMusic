@@ -214,4 +214,5 @@ private:
     bool marquee_active_ = false;
     RECT marquee_rect_{};
     mutable RowArtwork artwork_;
+    mutable int artwork_first_row_ = -1; // display row at last artwork queue purge
 };

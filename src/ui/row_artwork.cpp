@@ -119,7 +119,6 @@ void RowArtwork::begin_paint()
 
 HBITMAP RowArtwork::lookup_or_schedule(const std::wstring& path, int edge_px)
 {
-    drain_results();
     if (path.empty())
         return nullptr;
     bool known_negative = false;
@@ -187,6 +186,27 @@ bool RowArtwork::paint(Canvas& canvas, const Theme& theme, const std::wstring& p
     const int oy = canvas.origin_y();
     const int dx = static_cast<int>(rect.left) + (avail_w - dw) / 2 - ox;
     const int dy = static_cast<int>(rect.top) + (avail_h - dh) / 2 - oy;
+
+    // Software premultiplied blend straight into the canvas DIB: avoids a
+    // compatible DC, clip region, SaveDC and two GdiFlush calls per row per
+    // repaint. Falls back to the GDI path when the thumbnail is not an
+    // accessible 32bpp DIB section.
+    {
+        DIBSECTION ds{};
+        if (GetObjectW(bitmap, sizeof(ds), &ds) == sizeof(ds) && ds.dsBm.bmBits &&
+            ds.dsBm.bmBitsPixel == 32 && ds.dsBmih.biBitCount == 32 &&
+            (ds.dsBm.bmWidthBytes & 3) == 0) {
+            const uint32_t* bits = static_cast<const uint32_t*>(ds.dsBm.bmBits);
+            int stride = ds.dsBm.bmWidthBytes / 4;
+            if (ds.dsBmih.biHeight > 0) { // bottom-up: point at the first shown row
+                bits += static_cast<size_t>(stride) * static_cast<size_t>(bh - 1);
+                stride = -stride;
+            }
+            canvas.blend_premultiplied(bits, stride, bw, bh, dx + ox, dy + oy, dx + ox + dw,
+                                       dy + oy + dh, radius);
+            return true;
+        }
+    }
 
     HRGN rgn = CreateRoundRectRgn(rect.left - ox, rect.top - oy, rect.right - ox,
                                   rect.bottom - oy, radius * 2, radius * 2);

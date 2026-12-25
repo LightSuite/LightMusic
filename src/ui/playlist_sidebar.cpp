@@ -10,6 +10,7 @@
 #include "row_paint.h"
 #include "scrollbar.h"
 #include "sections.h"
+#include "text.h"
 
 namespace {
 
@@ -53,6 +54,26 @@ void PlaylistSidebar::set_dpi(int dpi)
 
 void PlaylistSidebar::set_fonts(const UiFonts& fonts)
 {
+    // layout() calls this on every splitter/resize step; skip the copy of 16
+    // font descriptors when nothing changed.
+    const UiFont* mine[] = { &fonts_.wordmark, &fonts_.title,  &fonts_.hero,
+                             &fonts_.subtitle,  &fonts_.section, &fonts_.body,
+                             &fonts_.body_strong, &fonts_.small, &fonts_.small_strong,
+                             &fonts_.button,    &fonts_.column,  &fonts_.icons,
+                             &fonts_.icons_small, &fonts_.icons_large, &fonts_.icons_play,
+                             &fonts_.time };
+    const UiFont* next[] = { &fonts.wordmark, &fonts.title,  &fonts.hero,
+                             &fonts.subtitle,  &fonts.section, &fonts.body,
+                             &fonts.body_strong, &fonts.small, &fonts.small_strong,
+                             &fonts.button,    &fonts.column,  &fonts.icons,
+                             &fonts.icons_small, &fonts.icons_large, &fonts.icons_play,
+                             &fonts.time };
+    bool same = true;
+    for (size_t i = 0; i < 16 && same; ++i)
+        same = mine[i]->pixel_size == next[i]->pixel_size &&
+               mine[i]->weight == next[i]->weight && mine[i]->face == next[i]->face;
+    if (same)
+        return;
     const double next_scale = ui_font_scale_from_fonts(fonts, dpi_);
     const bool pixels_changed = fonts_.body.pixel_size != fonts.body.pixel_size ||
                                 fonts_.column.pixel_size != fonts.column.pixel_size;
@@ -64,6 +85,9 @@ void PlaylistSidebar::set_fonts(const UiFonts& fonts)
 
 void PlaylistSidebar::set_bounds(const RECT& bounds)
 {
+    if (bounds.left == bounds_.left && bounds.top == bounds_.top &&
+        bounds.right == bounds_.right && bounds.bottom == bounds_.bottom)
+        return;
     bounds_ = bounds;
     relayout();
 }
@@ -134,8 +158,8 @@ void PlaylistSidebar::relayout()
     if (avail <= 0)
         return;
 
-    static const int kFixedFull[FCOL_COUNT] = { 40, 0, 0, 0, 58, 56 };
-    static const int kCompactFull[FCOL_COUNT] = { 34, 0, 0, 0, 52, 48 };
+    static const int kFixedFull[FCOL_COUNT] = { 48, 0, 0, 0, 58, 56 };
+    static const int kCompactFull[FCOL_COUNT] = { 44, 0, 0, 0, 52, 48 };
     static const int kWeight[FCOL_COUNT] = { 0, 30, 24, 20, 0, 0 };
     static const wchar_t* const kHeaderLabels[FCOL_COUNT] = {
         L"#", L"Title", L"Artist", L"Album", L"Duration", L"Format"
@@ -161,6 +185,30 @@ void PlaylistSidebar::relayout()
                     remaining -= widths[i];
                 }
             }
+            // Same playing-cell invariant as TrackList: bars strip + gap +
+            // number (paint metrics in Canvas::s units) must always fit.
+            if ((columns_mask_ & (1u << FCOL_NUMBER)) != 0 &&
+                fonts_.small.pixel_size > 0.0f) {
+                auto sc = [this](int logical) { return MulDiv(logical, dpi_, 96); };
+                const int num_w =
+                    static_cast<int>(text_measure(fonts_.small, L"9999").cx);
+                const int min_number = sc(6) + sc(18) + sc(4) + num_w + sc(6);
+                if (widths[FCOL_NUMBER] < min_number) {
+                    int deficit = min_number - widths[FCOL_NUMBER];
+                    widths[FCOL_NUMBER] = min_number;
+                    for (int pass = 0; pass < 2 && deficit > 0; ++pass) {
+                        const int donor_min = pass == 0 ? sy(28) : sy(20);
+                        for (int i = FCOL_TITLE; i < FCOL_COUNT && deficit > 0; ++i) {
+                            if ((columns_mask_ & (1u << i)) == 0 || i == FCOL_NUMBER)
+                                continue;
+                            const int take =
+                                std::min(deficit, std::max(0, widths[i] - donor_min));
+                            widths[i] -= take;
+                            deficit -= take;
+                        }
+                    }
+                }
+            }
             int x = left;
             for (int i = 0; i < FCOL_COUNT; ++i) {
                 if ((columns_mask_ & (1u << i)) == 0)
@@ -177,6 +225,11 @@ void PlaylistSidebar::relayout()
         const int scaled = sy(compact ? kCompactFull[i] : kFixedFull[i]);
         if (fonts_.column.pixel_size <= 0.0f || fonts_.body.pixel_size <= 0.0f)
             return scaled;
+        if (i == FCOL_NUMBER && fonts_.small.pixel_size > 0.0f) {
+            auto sc = [this](int logical) { return MulDiv(logical, dpi_, 96); };
+            const int num_w = static_cast<int>(text_measure(fonts_.small, L"9999").cx);
+            return std::max(scaled, sc(6) + sc(18) + sc(4) + num_w + sc(6));
+        }
         int need = static_cast<int>(text_measure(fonts_.column, kHeaderLabels[i]).cx);
         if (i == FCOL_NUMBER)
             need = std::max(need, static_cast<int>(text_measure(fonts_.body, L"9999").cx));
@@ -948,6 +1001,10 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     for (int d = first; d < total && d - first < vis; ++d) {
         const int y0 = rows.top + (d - first) * row_h_;
         const int y1 = y0 + row_h_;
+        // Partial repaints (playing-row timer) dirty one row; skip rows
+        // outside the canvas clip instead of paying per-row work for them.
+        if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
+            continue;
         int r = d;
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
@@ -992,13 +1049,24 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             };
             if (col_visible(FCOL_NUMBER)) {
                 RECT nr = col_rect(FCOL_NUMBER);
+                swprintf(buf_number, 24, L"%d", r + 1);
                 if (is_current && playing) {
+                    // Bars and number share the cell: bars in a fixed left
+                    // strip, number after a fixed gap. The number start is
+                    // clamped past the bars so right-alignment in a squeezed
+                    // column can never push it back into them.
                     RECT bar_area{ nr.left + S(6), y0, nr.left + S(24), y1 };
                     paint_queue_bars(canvas, theme, bar_area, playing_phase);
+                    const int num_w = text_measure(fonts.small, buf_number).cx;
+                    const int right_edge = nr.right - S(6);
+                    nr.left = std::max<LONG>(bar_area.right + S(4),
+                                             std::min<LONG>(right_edge, right_edge - num_w));
+                    nr.right = right_edge;
+                    canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
+                } else {
+                    nr.right -= S(6);
+                    canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
                 }
-                swprintf(buf_number, 24, L"%d", r + 1);
-                nr.right -= S(6);
-                canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
             }
             if (col_visible(FCOL_TITLE)) {
                 RECT tr = col_rect(FCOL_TITLE);
@@ -1069,14 +1137,21 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
 
         // Narrow sidebar: position, title + artist, duration.
         const int num_left = content_left + pad;
-        const int num_w = S(34);
+        const int num_w = S(42);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
+        swprintf(buf_number, 24, L"%d", r + 1);
         if (is_current && playing) {
+            // Bars in a fixed left strip; number start clamped past the bars
+            // so alignment can never push it back into them.
             RECT bar_area{ num_left, y0, num_left + S(18), y1 };
             paint_queue_bars(canvas, theme, bar_area, playing_phase);
+            const int num_w = text_measure(fonts.small, buf_number).cx;
+            nr.left = std::max<LONG>(bar_area.right + S(4),
+                                     std::min<LONG>(nr.right, nr.right - num_w));
+            canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
+        } else {
+            canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
         }
-        swprintf(buf_number, 24, L"%d", r + 1);
-        canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
 
         const int dur_w = S(40);
         const int dur_right = content_right - pad;

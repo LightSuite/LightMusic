@@ -3,8 +3,66 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <unordered_map>
+#include <vector>
 
 namespace {
+
+/* Per-radius corner coverage LUT (0..16 per pixel, indexed by pixel offset
+   from the corner center in [-radius, radius)^2). Rounded shapes are drawn
+   for every row/button/chip on every repaint; supersampling each corner
+   pixel with doubles per call was a measurable fraction of a full repaint.
+   Radii above 64 (rare large circles) fall back to direct supersampling. */
+const std::vector<uint8_t>* corner_cover_lut(int radius)
+{
+    if (radius <= 0 || radius > 64)
+        return nullptr;
+    thread_local std::unordered_map<int, std::vector<uint8_t>> cache;
+    auto it = cache.find(radius);
+    if (it != cache.end())
+        return &it->second;
+    const int n = 2 * radius;
+    const double r2 = static_cast<double>(radius) * static_cast<double>(radius);
+    std::vector<uint8_t> lut(static_cast<size_t>(n) * static_cast<size_t>(n), 0);
+    for (int oy = -radius; oy < radius; ++oy) {
+        for (int ox = -radius; ox < radius; ++ox) {
+            int cover = 0;
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) {
+                    const double dx = ox + (i + 0.5) / 4.0;
+                    const double dy = oy + (j + 0.5) / 4.0;
+                    if (dx * dx + dy * dy <= r2)
+                        ++cover;
+                }
+            }
+            lut[static_cast<size_t>(oy + radius) * static_cast<size_t>(n) +
+                static_cast<size_t>(ox + radius)] = static_cast<uint8_t>(cover);
+        }
+    }
+    auto inserted = cache.emplace(radius, std::move(lut));
+    return &inserted.first->second;
+}
+
+inline int corner_cover(const std::vector<uint8_t>* lut, int radius, int ox, int oy)
+{
+    if (lut && ox >= -radius && ox < radius && oy >= -radius && oy < radius) {
+        const int n = 2 * radius;
+        return (*lut)[static_cast<size_t>(oy + radius) * static_cast<size_t>(n) +
+                      static_cast<size_t>(ox + radius)];
+    }
+    const double r2 = static_cast<double>(radius) * static_cast<double>(radius);
+    int cover = 0;
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) {
+            const double dx = ox + (i + 0.5) / 4.0;
+            const double dy = oy + (j + 0.5) / 4.0;
+            if (dx * dx + dy * dy <= r2)
+                ++cover;
+        }
+    }
+    return cover;
+}
+
 
 inline uint32_t pixel_value(COLORREF color)
 {
@@ -236,10 +294,10 @@ void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
         return;
 
     const uint32_t value = pixel_value(color);
+    const size_t span = static_cast<size_t>(r - l);
     for (int y = t; y < b; ++y) {
         uint32_t* row = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
-        for (int x = l; x < r; ++x)
-            row[x] = value;
+        std::fill_n(row + l, span, value);
     }
 }
 
@@ -255,7 +313,9 @@ void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
         radius = 0;
     radius = std::min(radius, std::min((r - l) / 2, (b - t) / 2));
     if (radius == 0) {
-        fill_rect(l, t, r, b, color);
+        // l/t/r/b are already origin-relative here; fill_rect subtracts the
+        // origin again, so pass absolute coords to land in the local rect.
+        fill_rect(l + ox_, t + oy_, r + ox_, b + oy_, color);
         return;
     }
 
@@ -267,39 +327,57 @@ void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
     const int y1 = std::min(b, h_);
     const int x0 = std::max(l, 0);
     const int x1 = std::min(r, w_);
+    // Rect entirely left/right of the canvas: spans below would underflow
+    // to a huge size_t count (crash in the fill). The old per-pixel loop
+    // simply executed zero iterations here; keep that behavior.
+    if (x1 <= x0 || y1 <= y0)
+        return;
+
+    const uint32_t value = (static_cast<uint32_t>(cr) << 16) |
+                           (static_cast<uint32_t>(cg) << 8) | static_cast<uint32_t>(cb);
+    const std::vector<uint8_t>* lut = corner_cover_lut(radius);
+    const int left_cx = l + radius;
+    const int right_cx = r - radius;
+    const int top_cy = t + radius;
+    const int bottom_cy = b - radius;
+
+    // Span-based fill: only the corner squares need per-pixel coverage math;
+    // middle rows (and the middle span of corner rows) are solid fills. The
+    // previous per-pixel loop with branches dominated full repaints.
+    auto corner_pixel = [&](uint32_t* row, int x, int y, int cx, int cy) {
+        const int cover = corner_cover(lut, radius, x - cx, y - cy);
+        uint32_t& px = row[x];
+        if (cover == 16) {
+            px = value;
+            return;
+        }
+        if (cover == 0)
+            return;
+        const uint32_t old = px;
+        const int nr = (cr * cover + static_cast<int>((old >> 16) & 255) * (16 - cover)) / 16;
+        const int ng = (cg * cover + static_cast<int>((old >> 8) & 255) * (16 - cover)) / 16;
+        const int nb = (cb * cover + static_cast<int>(old & 255) * (16 - cover)) / 16;
+        px = (static_cast<uint32_t>(nr) << 16) | (static_cast<uint32_t>(ng) << 8) |
+             static_cast<uint32_t>(nb);
+    };
 
     for (int y = y0; y < y1; ++y) {
-        const int cy = y < t + radius ? t + radius : (y >= b - radius ? b - radius : -1);
-        for (int x = x0; x < x1; ++x) {
-            const int cx = x < l + radius ? l + radius : (x >= r - radius ? r - radius : -1);
-            int cover = 16;
-            if (cx >= 0 && cy >= 0) {
-                cover = 0;
-                for (int i = 0; i < 4; ++i) {
-                    for (int j = 0; j < 4; ++j) {
-                        const double dx = x + (i + 0.5) / 4.0 - cx;
-                        const double dy = y + (j + 0.5) / 4.0 - cy;
-                        if (dx * dx + dy * dy <= static_cast<double>(radius) * radius)
-                            ++cover;
-                    }
-                }
-            }
-            const size_t index = static_cast<size_t>(y) * static_cast<size_t>(stride_) +
-                                 static_cast<size_t>(x);
-            if (cover == 16) {
-                pixels_[index] = (static_cast<uint32_t>(cr) << 16) |
-                                 (static_cast<uint32_t>(cg) << 8) | static_cast<uint32_t>(cb);
-                continue;
-            }
-            if (cover == 0)
-                continue;
-            const uint32_t old = pixels_[index];
-            const int nr = (cr * cover + static_cast<int>((old >> 16) & 255) * (16 - cover)) / 16;
-            const int ng = (cg * cover + static_cast<int>((old >> 8) & 255) * (16 - cover)) / 16;
-            const int nb = (cb * cover + static_cast<int>(old & 255) * (16 - cover)) / 16;
-            pixels_[index] = (static_cast<uint32_t>(nr) << 16) |
-                             (static_cast<uint32_t>(ng) << 8) | static_cast<uint32_t>(nb);
+        uint32_t* row = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
+        const bool top = y < top_cy;
+        const bool bottom = y >= bottom_cy;
+        if (!top && !bottom) {
+            std::fill_n(row + x0, static_cast<size_t>(x1 - x0), value);
+            continue;
         }
+        const int cy = top ? top_cy : bottom_cy;
+        const int mid_l = std::max(x0, left_cx);
+        const int mid_r = std::min(x1, right_cx);
+        if (mid_r > mid_l)
+            std::fill_n(row + mid_l, static_cast<size_t>(mid_r - mid_l), value);
+        for (int x = x0; x < std::min(x1, left_cx); ++x)
+            corner_pixel(row, x, y, left_cx, cy);
+        for (int x = std::max(x0, right_cx); x < x1; ++x)
+            corner_pixel(row, x, y, right_cx, cy);
     }
 }
 
@@ -327,6 +405,78 @@ void Canvas::ring(int l, int t, int r, int b, int radius, int thickness, COLORRE
     round_fill(l + thickness, t + thickness, r - thickness, b - thickness, inner_radius, fill);
 }
 
+void Canvas::blend_premultiplied(const uint32_t* src, int src_stride, int src_w, int src_h, int l,
+                                 int t, int r, int b, int radius)
+{
+    if (!src || !pixels_ || src_w <= 0 || src_h <= 0 || r <= l || b <= t)
+        return;
+    l -= ox_;
+    t -= oy_;
+    r -= ox_;
+    b -= oy_;
+    const int x0 = std::max(l, 0);
+    const int y0 = std::max(t, 0);
+    const int x1 = std::min(r, w_);
+    const int y1 = std::min(b, h_);
+    if (x1 <= x0 || y1 <= y0)
+        return;
+    if (radius < 0)
+        radius = 0;
+    radius = std::min(radius, std::min((r - l) / 2, (b - t) / 2));
+    const int dw = r - l;
+    const int dh = b - t;
+    const std::vector<uint8_t>* lut = corner_cover_lut(radius);
+
+    for (int y = y0; y < y1; ++y) {
+        const int sy = std::min(src_h - 1, (y - t) * src_h / dh);
+        const uint32_t* srow = src + static_cast<std::ptrdiff_t>(sy) * src_stride;
+        uint32_t* drow = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
+        const bool corner_y = radius > 0 && (y < t + radius || y >= b - radius);
+        const int cy = y < t + radius ? t + radius : b - radius;
+        for (int x = x0; x < x1; ++x) {
+            int cover = 16;
+            if (corner_y && (x < l + radius || x >= r - radius)) {
+                const int cx = x < l + radius ? l + radius : r - radius;
+                cover = corner_cover(lut, radius, x - cx, y - cy);
+                if (cover == 0)
+                    continue;
+            }
+            const int sx = std::min(src_w - 1, (x - l) * src_w / dw);
+            uint32_t s = srow[sx];
+            int sa = static_cast<int>(s >> 24);
+            if (cover < 16) {
+                sa = sa * cover / 16;
+                if (sa == 0)
+                    continue;
+                const int sr = static_cast<int>((s >> 16) & 255) * cover / 16;
+                const int sg = static_cast<int>((s >> 8) & 255) * cover / 16;
+                const int sb = static_cast<int>(s & 255) * cover / 16;
+                s = (static_cast<uint32_t>(sa) << 24) | (static_cast<uint32_t>(sr) << 16) |
+                    (static_cast<uint32_t>(sg) << 8) | static_cast<uint32_t>(sb);
+            }
+            uint32_t& d = drow[x];
+            if (sa == 255) {
+                d = s;
+                continue;
+            }
+            if (sa == 0)
+                continue;
+            const int inv = 255 - sa;
+            const int dr = (static_cast<int>((d >> 16) & 255) * inv) / 255;
+            const int dg = (static_cast<int>((d >> 8) & 255) * inv) / 255;
+            const int db = (static_cast<int>(d & 255) * inv) / 255;
+            const int da = sa + (static_cast<int>(d >> 24) * inv) / 255;
+            const int out_r = static_cast<int>((s >> 16) & 255) + dr;
+            const int out_g = static_cast<int>((s >> 8) & 255) + dg;
+            const int out_b = static_cast<int>(s & 255) + db;
+            d = (static_cast<uint32_t>(da) << 24) |
+                (static_cast<uint32_t>(std::min(out_r, 255)) << 16) |
+                (static_cast<uint32_t>(std::min(out_g, 255)) << 8) |
+                static_cast<uint32_t>(std::min(out_b, 255));
+        }
+    }
+}
+
 void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT format,
                   COLORREF color)
 {
@@ -339,7 +489,7 @@ void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT
     rect.top -= oy_;
     rect.right -= ox_;
     rect.bottom -= oy_;
-    text_draw(text_target_, dc_, w_, h_, font, value, rect,
+    text_draw(text_target_, dc_, w_, h_, pixels_, stride_, font, value, rect,
               format | DT_VCENTER | DT_SINGLELINE, color);
 }
 

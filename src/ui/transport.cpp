@@ -29,6 +29,9 @@ void Transport::set_dpi(int dpi)
 
 void Transport::set_bounds(const RECT& bounds)
 {
+    if (bounds.left == bounds_.left && bounds.top == bounds_.top &&
+        bounds.right == bounds_.right && bounds.bottom == bounds_.bottom)
+        return;
     bounds_ = bounds;
     relayout();
 }

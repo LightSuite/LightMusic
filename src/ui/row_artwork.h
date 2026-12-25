@@ -29,6 +29,9 @@ public:
     bool paint(Canvas& canvas, const Theme& theme, const std::wstring& path, const RECT& rect,
                int corner_radius_logical);
     void clear();
+    // Adopts worker results into the cache. Call once per paint pass instead
+    // of per row (it locks result_mutex_).
+    void drain_results();
 
 private:
     struct Request {
@@ -42,7 +45,6 @@ private:
     };
 
     HBITMAP lookup_or_schedule(const std::wstring& path, int edge_px);
-    void drain_results();
     void worker_main();
 
     ArtworkCache cache_;
