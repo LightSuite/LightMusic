@@ -335,7 +335,27 @@ bool App::row_is_liked(size_t row) const
     const Track& track = row_track(row);
     if (track.path.empty())
         return false;
+    // In YouTube playlist search, the row action is Save Playlist: the check
+    // means the playlist already lives in the YouTube sidebar, not liked songs.
+    if (view_mode_ == ViewMode::YouTubeSearch &&
+        youtube_search_kind_ == YouTubeSearchKind::Playlists) {
+        return youtube_playlist_index_for_url(track.path) >= 0;
+    }
     return is_track_liked(track);
+}
+
+int App::youtube_playlist_index_for_url(const std::wstring& url) const
+{
+    if (url.empty())
+        return -1;
+    const YouTubeUrlInfo info = parse_youtube_url(url);
+    if (!info.valid || info.playlist_id.empty())
+        return -1;
+    for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+        if (youtube_playlists_[i].id == info.playlist_id)
+            return static_cast<int>(i);
+    }
+    return -1;
 }
 
 std::wstring App::row_artwork_path(size_t row) const

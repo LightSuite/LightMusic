@@ -3365,6 +3365,23 @@ void MainWindow::on_mouse_down(POINT pt)
         const int like_row = track_list_.like_button_row_at(pt, count);
         if (like_row >= 0) {
             if (const Track* track = app_->visible_track(like_row)) {
+                const bool yt_playlist_search =
+                    app_->view_mode() == ViewMode::YouTubeSearch &&
+                    !app_->youtube_search_songs();
+                if (yt_playlist_search) {
+                    const int saved_index =
+                        app_->youtube_playlist_index_for_url(track->path);
+                    if (saved_index >= 0) {
+                        app_->open_youtube_playlist(saved_index);
+                    } else {
+                        std::wstring error;
+                        if (!app_->add_youtube_playlist(track->path, &error) &&
+                            !error.empty()) {
+                            app_->report_status_error(error);
+                        }
+                    }
+                    return;
+                }
                 if (app_->is_track_liked(*track)) {
                     const RECT b = track_list_.like_button_rect(like_row);
                     POINT anchor{ (b.left + b.right) / 2, b.bottom };
@@ -4702,16 +4719,24 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             }
             return;
         }
-        enum { CMD_OPEN = 1, CMD_COPY_LINK };
-        const std::vector<ThemedMenuSpec> specs = {
+        enum { CMD_OPEN = 1, CMD_SAVE, CMD_COPY_LINK };
+        const bool saved = app_->youtube_playlist_index_for_url(copy.path) >= 0;
+        std::vector<ThemedMenuSpec> specs = {
             { L"Open Playlist", CMD_OPEN },
-            { L"Copy Link", CMD_COPY_LINK },
         };
+        if (!saved)
+            specs.push_back({ L"Save Playlist", CMD_SAVE });
+        specs.push_back({ L"Copy Link", CMD_COPY_LINK });
         const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
         if (cmd == CMD_OPEN)
             app_->play_visible_row(row);
-        else if (cmd == CMD_COPY_LINK)
+        else if (cmd == CMD_SAVE) {
+            std::wstring error;
+            if (!app_->add_youtube_playlist(copy.path, &error) && !error.empty())
+                app_->report_status_error(error);
+        } else if (cmd == CMD_COPY_LINK) {
             app_->copy_to_clipboard(copy.path);
+        }
         return;
     }
     const bool youtube_track = is_youtube_track_path(copy.path);

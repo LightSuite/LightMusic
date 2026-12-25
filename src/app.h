@@ -230,6 +230,7 @@ public:
         return view_mode_ == ViewMode::YouTubePlaylist ? youtube_playlist_index_ : -1;
     }
     bool add_youtube_playlist(const std::wstring& url, std::wstring* error_out = nullptr);
+    int youtube_playlist_index_for_url(const std::wstring& url) const;
     bool launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
                                int replace_index, bool save = true);
     void refresh_youtube_playlist(int index);
