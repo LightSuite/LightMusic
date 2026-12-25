@@ -22,6 +22,24 @@
 
 namespace {
 
+// QPC-based timing for drag/resize coalescing. GetTickCount64 has ~15.6 ms
+// granularity, which turned a 16 ms throttle into ~31 ms effective steps.
+uint64_t qpc_ticks()
+{
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return static_cast<uint64_t>(t.QuadPart);
+}
+uint64_t qpc_ms_ticks(int ms)
+{
+    static const uint64_t freq = []() {
+        LARGE_INTEGER v{};
+        QueryPerformanceFrequency(&v);
+        return static_cast<uint64_t>(v.QuadPart);
+    }();
+    return freq * static_cast<uint64_t>(ms) / 1000;
+}
+
 constexpr uint64_t kVolumeIndicatorMs = 1200;
 constexpr int kMenuNewPlaylist = 100;
 constexpr int kMenuNewYouTubePlaylist = 101;
@@ -546,6 +564,8 @@ void MainWindow::layout()
         rc_header_crumbs_ = RECT{};
         rc_header_count_ = RECT{};
         rc_header_scan_ = RECT{};
+        header_count_text_.clear();
+        header_scan_text_.clear();
         rc_crumb_ellipsis_ = RECT{};
         rc_header_action1_ = RECT{};
         rc_header_action2_ = RECT{};
@@ -612,6 +632,7 @@ void MainWindow::layout()
     rc_btn_rescan_ = RECT{};
     rc_search_ = RECT{};
     rc_search_clear_ = RECT{};
+    rc_search_go_ = RECT{};
     int left_group_right = s(16);
     if (!player) {
         const SIZE add_sz = text_measure(fonts_.button, L"Add Folder");
@@ -646,32 +667,62 @@ void MainWindow::layout()
         const auto scale = [this](int logical) { return s(logical); };
         const int search_gap = s(16);
         const int min_search = s(120);
-        int search_right = right_cursor;
-        const int search_left = left_group_right + search_gap;
+        // Final search-field placement (all views): fixed length, centered
+        // in the free toolbar space between the left button group and the
+        // chip/gear cluster. It deliberately does NOT follow the resizable
+        // side panes — sidebar drags never move it; only window resizes do.
+        const int avail_left = left_group_right + search_gap;
+        const int avail_w = std::max(0, right_cursor - avail_left);
+        const int want_w = std::min(avail_w, s(560));
+        const int search_left = avail_left + std::max(0, (avail_w - want_w) / 2);
+        int search_right = search_left + want_w;
+        bool yt_inside = false;
         if (app_ && app_->youtube_view_active()) {
             const SIZE songs_sz = text_measure(fonts_.body_strong, L"Songs");
             const SIZE playlists_sz = text_measure(fonts_.body_strong, L"Playlists");
             const int tog_h =
                 segmented_control_height(scale, std::max<int>(songs_sz.cy, playlists_sz.cy));
-            const int songs_w = segmented_control_width(scale, songs_sz.cx, 64);
-            const int playlists_w = segmented_control_width(scale, playlists_sz.cx, 84);
-            const int yt_w = songs_w + playlists_w;
-            if (search_right - yt_w - search_gap - search_left >= min_search) {
+            // Songs/Playlists picker = borderless dropdown label (mode text +
+            // chevron, no box) at the LEFT inside the search field; the
+            // magnifier moves to the RIGHT end as a clickable search button.
+            // Outside fallback when the field is too narrow for both.
+            const int yt_w = std::max<int>(songs_sz.cx, playlists_sz.cx) + s(12) + s(22) + s(8);
+            const int go_w = s(36);
+            const int tog_left_in = search_left + s(10);
+            const int tog_right_in = tog_left_in + yt_w;
+            const int go_left_in = search_right - s(8) - go_w;
+            if (tog_right_in + s(8) + min_search + s(34) <= go_left_in) {
+                rc_yt_toggle_ = { tog_left_in, cy - tog_h / 2, tog_right_in,
+                                  cy - tog_h / 2 + tog_h };
+                rc_search_go_ = { go_left_in, btn_top, search_right - s(4), btn_top + btn_h };
+                yt_inside = true;
+            } else if (search_right - yt_w - search_gap - search_left >= min_search) {
                 rc_yt_toggle_ = { search_right - yt_w, cy - tog_h / 2, search_right,
                                   cy - tog_h / 2 + tog_h };
-                rc_yt_songs_ = { rc_yt_toggle_.left, rc_yt_toggle_.top,
-                                 rc_yt_toggle_.left + songs_w, rc_yt_toggle_.bottom };
-                rc_yt_playlists_ = { rc_yt_songs_.right, rc_yt_toggle_.top,
-                                     rc_yt_toggle_.right, rc_yt_toggle_.bottom };
                 search_right = rc_yt_toggle_.left - search_gap;
             }
+        }
+        // Same in-field magnifier button for Local/Radio (YouTube gets it
+        // from the yt_inside branch above): clickable, runs the view's
+        // Enter action. Hidden when the field is too narrow to afford it.
+        if (!yt_inside && !(app_ && app_->youtube_view_active())) {
+            const int go_w = s(36);
+            const int go_left = search_right - s(8) - go_w;
+            if (search_left + s(16) + min_search + s(34) <= go_left)
+                rc_search_go_ = { go_left, btn_top, search_right - s(4), btn_top + btn_h };
         }
         if (search_right - search_left < min_search)
             search_right = std::min(W - s(16), search_left + min_search);
         rc_search_ = { search_left, btn_top, std::max(search_left + s(80), search_right),
                        btn_top + btn_h };
-        rc_search_clear_ = { rc_search_.right - s(28), cy - s(11), rc_search_.right - s(6),
-                             cy + s(11) };
+        if (rc_search_go_.right > rc_search_go_.left) {
+            // Clear button sits left of the in-field magnifier.
+            rc_search_clear_ = { rc_search_go_.left - s(34), cy - s(11),
+                                 rc_search_go_.left - s(6), cy + s(11) };
+        } else {
+            rc_search_clear_ = { rc_search_.right - s(28), cy - s(11), rc_search_.right - s(6),
+                                 cy + s(11) };
+        }
     }
 
     track_list_.set_fonts(fonts_);
@@ -887,6 +938,27 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
     const size_t count = app_->row_count();
     if (count <= 1)
         return sections;
+
+    // Cache keyed by the App view revision (bumped on every visible rebuild)
+    // plus row count and library roots. Rebuilding sections iterates every
+    // row with per-row allocations, and layout() calls this on every
+    // splitter-drag/resize step; with a long list that dominated the step.
+    {
+        const std::hash<std::wstring> hash_str;
+        uint64_t stamp = 1469598103934665603ULL;
+        auto mix = [](uint64_t h, uint64_t v) {
+            h ^= v + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+            return h;
+        };
+        stamp = mix(stamp, count);
+        stamp = mix(stamp, app_->view_revision());
+        for (const std::wstring& root : app_->settings().library_roots)
+            stamp = mix(stamp, hash_str(root));
+        if (sections_cache_valid_ && stamp == sections_cache_stamp_)
+            return sections_cache_;
+        sections_cache_stamp_ = stamp;
+        sections_cache_valid_ = true;
+    }
     const SmartViewOptions options{ &app_->settings().library_roots, true };
     std::wstring last_key;
     bool has_last = false;
@@ -912,6 +984,7 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
         out.label = section.label;
         sections.push_back(std::move(out));
     }
+    sections_cache_ = sections;
     return sections;
 }
 
@@ -922,6 +995,8 @@ void MainWindow::layout_pane_header()
     rc_header_crumbs_ = RECT{};
     rc_header_count_ = RECT{};
     rc_header_scan_ = RECT{};
+    header_count_text_.clear();
+    header_scan_text_.clear();
     rc_crumb_ellipsis_ = RECT{};
     if (!app_)
         return;
@@ -958,51 +1033,75 @@ void MainWindow::layout_pane_header()
     }
     layout_header_actions();
 
-    if (!app_->explorer_mode())
-        return;
+    // Breadcrumb trail: Explorer segments in Explorer mode, otherwise the
+    // active view's navigation path. The up button exists in Explorer mode
+    // (disabled at the top level) and whenever a non-Explorer view has a
+    // parent segment.
+    const bool explorer = app_->explorer_mode();
+    const std::vector<std::wstring> segments = app_->breadcrumb_segments();
+    const bool show_up = explorer || segments.size() > 1;
+    int crumb_start = rc_pane_header_.left + s(16);
+    if (show_up) {
+        rc_up_ = { rc_pane_header_.left + s(16), cy - s(14),
+                   rc_pane_header_.left + s(16) + s(28), cy + s(14) };
+        crumb_start = rc_up_.right + s(8);
+    }
+    int header_right = rc_pane_header_.right - s(16);
+    if (rc_toggle_.right > rc_toggle_.left)
+        header_right = std::min(header_right, static_cast<int>(rc_toggle_.left));
+    if (rc_header_action1_.right > rc_header_action1_.left)
+        header_right = std::min(header_right, static_cast<int>(rc_header_action1_.left));
+    if (rc_header_action2_.right > rc_header_action2_.left)
+        header_right = std::min(header_right, static_cast<int>(rc_header_action2_.left));
+    int crumb_limit = header_right - s(12);
 
-    // Up button.
-    rc_up_ = { rc_pane_header_.left + s(16), cy - s(14), rc_pane_header_.left + s(16) + s(28),
-               cy + s(14) };
-    const int crumb_start = rc_up_.right + s(8);
-    int crumb_limit = rc_toggle_.left - s(12);
-
-    // Optional scanning indicator and item count, reserved to the right of
-    // the breadcrumb when there is room for a readable path.
-    const std::wstring count_text = explorer_count_text();
+    // Optional scanning/searching indicator and item count, reserved to the
+    // right of the breadcrumb when there is room for a readable path.
+    const std::pair<std::wstring, std::wstring> meta_texts = pane_header_meta_texts();
+    const std::wstring& count_text = meta_texts.first;
+    const std::wstring& scan_text = meta_texts.second;
+    // Stored verbatim (even when dropped for width) so paint can detect a
+    // stale header by comparing against pane_header_meta_texts().
+    header_count_text_ = count_text;
+    header_scan_text_ = scan_text;
     const int count_w =
         count_text.empty() ? 0 : static_cast<int>(text_measure(fonts_.subtitle, count_text).cx);
-    int scan_w = app_->scanning()
-                     ? static_cast<int>(text_measure(fonts_.small_strong, L"Scanning...").cx)
-                     : 0;
+    const int scan_w =
+        scan_text.empty() ? 0 : static_cast<int>(text_measure(fonts_.small_strong, scan_text).cx);
     const int meta_gap = s(12);
     const int meta_full = count_w + (scan_w > 0 ? scan_w + meta_gap : 0);
     const int avail_all = crumb_limit - crumb_start;
     int reserved = 0;
+    bool show_count = false;
+    bool show_scan = false;
     if (meta_full > 0 && avail_all - meta_full >= s(120)) {
         reserved = meta_full;
+        show_count = count_w > 0;
+        show_scan = scan_w > 0;
     } else if (count_w > 0 && avail_all - count_w >= s(120)) {
         reserved = count_w;
-        scan_w = 0;
-    } else {
-        scan_w = 0;
+        show_count = true;
+    } else if (!explorer && scan_w > 0 && avail_all - scan_w >= s(120)) {
+        // Keep the scanning/searching indicator when the count text does
+        // not fit next to a readable breadcrumb.
+        reserved = scan_w;
+        show_scan = true;
     }
-    const bool show_count = count_w > 0 && (reserved == meta_full || reserved == count_w);
     int meta_left = crumb_limit - reserved;
-    if (scan_w > 0) {
+    if (show_scan) {
         rc_header_scan_ = { meta_left, top, meta_left + scan_w, bottom };
+        header_scan_text_ = scan_text;
         meta_left += scan_w + meta_gap;
     }
     if (show_count) {
         rc_header_count_ = { meta_left, top, meta_left + count_w, bottom };
+        header_count_text_ = count_text;
         meta_left += count_w;
     }
     if (reserved > 0)
         crumb_limit -= reserved + meta_gap;
     const int crumb_right = std::max(crumb_start, crumb_limit);
     rc_header_crumbs_ = { crumb_start, top, crumb_right, bottom };
-
-    const std::vector<std::wstring> segments = app_->explorer_breadcrumb_segments();
     const size_t n = segments.size();
     if (n == 0)
         return; // top-level root list: static "Music Folders" label
@@ -1945,21 +2044,36 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                              S(ui_metrics::kRadiusControl));
     }
 
-    paint_youtube_toggle(canvas, theme);
-
-    // Search field (Full workspace).
+    // Search field (Full workspace). The YouTube Songs|Playlists toggle is
+    // painted after the field so it sits on top when placed inside it.
     if (rc_search_.right > rc_search_.left) {
         const bool focused = search_focused_;
         const COLORREF edge = focused ? theme.accent : theme.border;
         canvas.ring(rc_search_.left, rc_search_.top, rc_search_.right, rc_search_.bottom,
                     S(ui_metrics::kRadiusControl), focused ? std::max(1, S(2)) : 1, edge,
                     theme.control);
-        RECT gr{ rc_search_.left + S(10), rc_search_.top, rc_search_.left + S(34),
-                 rc_search_.bottom };
-        canvas.text(fonts_.icons, glyph::kSearch, gr, DT_CENTER,
-                    focused ? theme.accent : theme.text2);
+        // In-field layout (all views): magnifier button at the right end;
+        // YouTube additionally has the borderless mode selector at the left.
+        // Without the right magnifier, keep the classic left search icon.
+        const bool go_field = rc_search_go_.right > rc_search_go_.left;
+        const bool yt_selector_left = go_field && rc_yt_toggle_.right > rc_search_.left &&
+                                      rc_yt_toggle_.left < rc_search_.left + S(40);
+        if (!go_field) {
+            RECT gr{ rc_search_.left + S(10), rc_search_.top, rc_search_.left + S(34),
+                     rc_search_.bottom };
+            canvas.text(fonts_.icons, glyph::kSearch, gr, DT_CENTER,
+                        focused ? theme.accent : theme.text2);
+        }
         RECT tr{ rc_search_.left + S(38), rc_search_.top, rc_search_.right - S(34),
                  rc_search_.bottom };
+        if (go_field) {
+            tr.left = yt_selector_left ? rc_yt_toggle_.right + S(8) : rc_search_.left + S(16);
+            tr.right = rc_search_go_.left - S(8);
+            if (!search_box_text().empty() && rc_search_clear_.right > rc_search_.left)
+                tr.right = std::min<LONG>(tr.right,
+                                          static_cast<int>(rc_search_clear_.left) - S(4));
+            tr.right = std::max(tr.right, tr.left);
+        }
         const bool youtube_search = app_->youtube_view_active();
         const bool radio_search = app_->radio_view_active();
         const std::wstring& filter = search_box_text();
@@ -1973,6 +2087,15 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                                                       : L"Search library"));
             canvas.text(fonts_.subtitle, placeholder, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
         } else {
+            if (search_all_selected_ && focused) {
+                const SIZE fs = canvas.text_size(fonts_.subtitle, filter);
+                const int sel_right =
+                    std::min(tr.right, tr.left + static_cast<int>(fs.cx) + S(2));
+                if (sel_right > tr.left)
+                    canvas.fill_rect(tr.left, rc_search_.top + S(5), sel_right,
+                                     rc_search_.bottom - S(5),
+                                     blend_color(theme.control, theme.accent, 0.45));
+            }
             canvas.text(fonts_.subtitle, filter, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
         }
 
@@ -1990,7 +2113,16 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                                     glyph::kCancel, hot, false, true,
                                     S(ui_metrics::kRadiusSmall), true);
         }
+
+        if (rc_search_go_.right > rc_search_go_.left) {
+            const bool go_hot = hover_id_ == ID_SEARCH_GO;
+            const bool go_down = pressed_id_ == ID_SEARCH_GO && go_hot;
+            canvas.text(fonts_.icons, glyph::kSearch, rc_search_go_, DT_CENTER,
+                        go_hot || go_down ? theme.accent : theme.text2);
+        }
     }
+
+    paint_youtube_toggle(canvas, theme);
 
     // Optional LightAPO chip (only when LightAPO is installed).
     if (app_->lightapo().installed && rc_chip_.right > rc_chip_.left) {
@@ -2047,12 +2179,17 @@ void MainWindow::paint_youtube_toggle(Canvas& canvas, const Theme& theme) const
 {
     if (!app_ || rc_yt_toggle_.right <= rc_yt_toggle_.left)
         return;
+    // Borderless dropdown label: current mode text + chevron, no box/outline.
+    // Clicking opens the themed Songs/Playlists menu (ID_YOUTUBE_KIND).
     const bool songs = app_->youtube_search_songs();
-    const SegmentButton songs_btn{ rc_yt_songs_, L"Songs", songs, ID_YOUTUBE_SONGS };
-    const SegmentButton playlists_btn{ rc_yt_playlists_, L"Playlists", !songs,
-                                       ID_YOUTUBE_PLAYLISTS };
-    paint_segmented_control(canvas, theme, fonts_.body_strong, rc_yt_toggle_, songs_btn,
-                            playlists_btn, hover_id_, pressed_id_);
+    const bool hot = hover_id_ == ID_YOUTUBE_KIND;
+    const COLORREF label_color = hot ? theme.text : theme.text2;
+    RECT tr{ rc_yt_toggle_.left + canvas.s(2), rc_yt_toggle_.top,
+             rc_yt_toggle_.right - canvas.s(20), rc_yt_toggle_.bottom };
+    canvas.text(fonts_.body_strong, songs ? L"Songs" : L"Playlists", tr, DT_LEFT, label_color);
+    RECT cr{ rc_yt_toggle_.right - canvas.s(20), rc_yt_toggle_.top,
+             rc_yt_toggle_.right - canvas.s(2), rc_yt_toggle_.bottom };
+    canvas.text(fonts_.icons_small, glyph::kChevronDown, cr, DT_CENTER, label_color);
 }
 
 void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
@@ -2211,85 +2348,13 @@ std::wstring MainWindow::explorer_count_text() const
     return count_label(files, L"track", L"tracks");
 }
 
-void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
+std::pair<std::wstring, std::wstring> MainWindow::pane_header_meta_texts() const
 {
-    auto S = [&canvas](int v) { return canvas.s(v); };
-    const int left = rc_pane_header_.left + S(16);
-    int toggle_left =
-        rc_toggle_.right > rc_toggle_.left ? static_cast<int>(rc_toggle_.left)
-                                            : static_cast<int>(rc_pane_header_.right) - S(16);
-    if (rc_header_action1_.right > rc_header_action1_.left)
-        toggle_left = std::min<int>(toggle_left, rc_header_action1_.left);
-    if (rc_header_action2_.right > rc_header_action2_.left)
-        toggle_left = std::min<int>(toggle_left, rc_header_action2_.left);
-    const int right_limit = toggle_left - S(12);
-
+    if (!app_)
+        return {};
     if (app_->explorer_mode()) {
-        // Up button.
-        const bool up_enabled = app_->explorer_can_go_up();
-        const bool up_hot = up_enabled && hover_id_ == ID_UP;
-        const bool up_down = up_hot && pressed_id_ == ID_UP;
-        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_up_, glyph::kUp, up_hot, up_down,
-                                up_enabled, S(ui_metrics::kRadiusSmall));
-
-        const std::vector<std::wstring> segments = app_->explorer_breadcrumb_segments();
-        if (segments.empty()) {
-            // Top-level configured roots list.
-            RECT tr = rc_header_crumbs_;
-            canvas.text(fonts_.title, L"Music Folders", tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
-        } else {
-            if (rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left)
-                canvas.text(fonts_.body, L"\u2026", rc_crumb_ellipsis_, DT_CENTER, theme.text2);
-            for (size_t i = 0; i < crumbs_.size(); ++i) {
-                const CrumbRect& crumb = crumbs_[i];
-                if (i > 0 || rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left) {
-                    const int sep_left =
-                        i > 0 ? crumbs_[i - 1].rect.right : rc_crumb_ellipsis_.right;
-                    RECT sep{ sep_left, rc_pane_header_.top, crumb.rect.left,
-                              rc_pane_header_.bottom };
-                    canvas.text(fonts_.icons_small, glyph::kChevronRight, sep, DT_CENTER, theme.text2);
-                }
-                const bool hot = hover_crumb_ == static_cast<int>(crumb.index);
-                if (hot)
-                    canvas.round_fill(crumb.rect.left, crumb.rect.top, crumb.rect.right,
-                                      crumb.rect.bottom, S(ui_metrics::kRadiusSmall),
-                                      style_crumb_hover(theme));
-                RECT tr = crumb.rect;
-                tr.left += S(6);
-                tr.right -= S(6);
-                if (tr.right <= tr.left)
-                    continue;
-                const UiFont& font = crumb.current ? fonts_.body_strong : fonts_.body;
-                const COLORREF color = crumb.current ? theme.text : (hot ? theme.text : theme.text2);
-                canvas.text(font, crumb.text, tr, DT_CENTER | DT_END_ELLIPSIS, color);
-                if (hot) {
-                    const int y = crumb.rect.bottom - S(3);
-                    canvas.round_fill(crumb.rect.left + S(6), y, crumb.rect.right - S(6), y + S(1),
-                                      S(1), theme.accent);
-                }
-            }
-        }
-
-        if (rc_header_scan_.right > rc_header_scan_.left)
-            canvas.text(fonts_.small_strong, L"Scanning...", rc_header_scan_, DT_RIGHT,
-                        theme.accent);
-        if (rc_header_count_.right > rc_header_count_.left) {
-            const std::wstring count_text = explorer_count_text();
-            if (!count_text.empty())
-                canvas.text(fonts_.subtitle, count_text, rc_header_count_, DT_RIGHT, theme.text2);
-        }
-        paint_mode_toggle(canvas, theme);
-        return;
+        return { explorer_count_text(), app_->scanning() ? L"Scanning..." : std::wstring() };
     }
-
-    const std::wstring& title = app_->view_title();
-    const int title_max = std::max<int>(S(60), (right_limit - left) / 2);
-    const SIZE ts = canvas.text_size(fonts_.title, title);
-    const int tw = std::min<int>(ts.cx, title_max);
-    RECT tr{ left, rc_pane_header_.top, left + tw + S(4), rc_pane_header_.bottom };
-    canvas.text(fonts_.title, title, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
-
-    int x = left + tw + S(12);
     const std::wstring subtitle =
         app_->view_mode() == ViewMode::Radio
             ? format_number(app_->view_count()) +
@@ -2306,29 +2371,86 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
                   L" \u00B7 Press Enter to search again"
             : format_number(app_->view_count()) + L" tracks \u00B7 " +
                   format_total_duration(app_->view_duration_sec());
-    const SIZE ss = canvas.text_size(fonts_.subtitle, subtitle);
-    const int avail = std::max(0, right_limit - x);
-    const int sw = std::min<int>(ss.cx, avail);
-    if (sw > S(24)) {
-        RECT sr{ x, rc_pane_header_.top, x + sw + S(4), rc_pane_header_.bottom };
-        canvas.text(fonts_.subtitle, subtitle, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-        x += sw + S(12);
+    const std::wstring scan = app_->youtube_search_running() ? L"Searching YouTube..."
+                                : app_->radio_search_running() ? L"Searching radio..."
+                                : app_->scanning()             ? L"Scanning..."
+                                                               : std::wstring();
+    return { subtitle, scan };
+}
+
+void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
+{
+    auto S = [&canvas](int v) { return canvas.s(v); };
+
+    // The count/scanning texts can change without a layout pass (search or
+    // scan start/stop); relayout the header so paint and hit-testing keep
+    // consuming the same stored rects.
+    {
+        const std::pair<std::wstring, std::wstring> meta = pane_header_meta_texts();
+        if (meta.first != header_count_text_ || meta.second != header_scan_text_)
+            layout_pane_header();
     }
-    if (app_->youtube_search_running() && x + S(170) < right_limit) {
-        RECT search{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
-        canvas.text(fonts_.small_strong, L"Searching YouTube...", search, DT_LEFT,
+
+    const bool explorer = app_->explorer_mode();
+    auto paint_crumbs = [&]() {
+        if (rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left)
+            canvas.text(fonts_.body, L"\u2026", rc_crumb_ellipsis_, DT_CENTER, theme.text2);
+        for (size_t i = 0; i < crumbs_.size(); ++i) {
+            const CrumbRect& crumb = crumbs_[i];
+            if (i > 0 || rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left) {
+                const int sep_left =
+                    i > 0 ? crumbs_[i - 1].rect.right : rc_crumb_ellipsis_.right;
+                RECT sep{ sep_left, rc_pane_header_.top, crumb.rect.left,
+                          rc_pane_header_.bottom };
+                canvas.text(fonts_.icons_small, glyph::kChevronRight, sep, DT_CENTER, theme.text2);
+            }
+            const bool hot = hover_crumb_ == static_cast<int>(crumb.index);
+            if (hot)
+                canvas.round_fill(crumb.rect.left, crumb.rect.top, crumb.rect.right,
+                                  crumb.rect.bottom, S(ui_metrics::kRadiusSmall),
+                                  style_crumb_hover(theme));
+            RECT tr = crumb.rect;
+            tr.left += S(6);
+            tr.right -= S(6);
+            if (tr.right <= tr.left)
+                continue;
+            const UiFont& font = crumb.current ? fonts_.body_strong : fonts_.body;
+            const COLORREF color = crumb.current ? theme.text : (hot ? theme.text : theme.text2);
+            canvas.text(font, crumb.text, tr, DT_CENTER | DT_END_ELLIPSIS, color);
+            if (hot) {
+                const int y = crumb.rect.bottom - S(3);
+                canvas.round_fill(crumb.rect.left + S(6), y, crumb.rect.right - S(6), y + S(1),
+                                  S(1), theme.accent);
+            }
+        }
+    };
+
+    if (rc_up_.right > rc_up_.left) {
+        const bool up_enabled =
+            explorer ? app_->explorer_can_go_up() : app_->breadcrumb_can_go_up();
+        const bool up_hot = up_enabled && hover_id_ == ID_UP;
+        const bool up_down = up_hot && pressed_id_ == ID_UP;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_up_, glyph::kUp, up_hot, up_down,
+                                up_enabled, S(ui_metrics::kRadiusSmall));
+    }
+
+    if (explorer && app_->explorer_breadcrumb_segments().empty()) {
+        // Top-level configured roots list.
+        RECT tr = rc_header_crumbs_;
+        canvas.text(fonts_.title, L"Music Folders", tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    } else if (!crumbs_.empty()) {
+        paint_crumbs();
+    } else if (!explorer && rc_header_crumbs_.right > rc_header_crumbs_.left) {
+        // Degenerate narrow header: keep the view title readable.
+        canvas.text(fonts_.title, app_->view_title(), rc_header_crumbs_,
+                    DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    }
+
+    if (rc_header_scan_.right > rc_header_scan_.left && !header_scan_text_.empty())
+        canvas.text(fonts_.small_strong, header_scan_text_, rc_header_scan_, DT_RIGHT,
                     theme.accent);
-        x += S(178);
-    }
-    if (app_->radio_search_running() && x + S(160) < right_limit) {
-        RECT search{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
-        canvas.text(fonts_.small_strong, L"Searching radio...", search, DT_LEFT, theme.accent);
-        x += S(168);
-    }
-    if (app_->scanning() && x + S(72) < right_limit) {
-        RECT scan{ x, rc_pane_header_.top, right_limit, rc_pane_header_.bottom };
-        canvas.text(fonts_.small_strong, L"Scanning...", scan, DT_LEFT, theme.accent);
-    }
+    if (rc_header_count_.right > rc_header_count_.left && !header_count_text_.empty())
+        canvas.text(fonts_.subtitle, header_count_text_, rc_header_count_, DT_RIGHT, theme.text2);
     paint_header_actions(canvas, theme);
     paint_mode_toggle(canvas, theme);
 }
@@ -2560,6 +2682,7 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
 
     const bool player = app_->player_mode();
     const bool show_library = !player;
+
     if (show_library && hits(rc_pane_)) {
         // Main pane background.
         canvas.fill_rect(rc_pane_.left, rc_pane_.top, rc_pane_.right, rc_pane_.bottom,
@@ -2628,12 +2751,15 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     }
     if (rc_sidebar_.right > rc_sidebar_.left && hits(rc_sidebar_)) {
         sidebar_.paint(canvas, theme, fonts_, hover_sidebar_);
-        if (playlist_visible() &&
-            (hover_id_ == ID_SPLITTER_RIGHT || drag_ == DRAG_SPLITTER_RIGHT)) {
-            canvas.round_fill(rc_playlist_.left - canvas.s(1), rc_playlist_.top,
-                              rc_playlist_.left + canvas.s(1), rc_playlist_.bottom, canvas.s(1),
-                              theme.accent);
-        }
+    }
+    // Right-splitter accent line lives outside the sidebar block: during a
+    // right drag the dirty rect starts at the sidebar edge, so the sidebar
+    // itself is not repainted but the line still must draw.
+    if (playlist_visible() &&
+        (hover_id_ == ID_SPLITTER_RIGHT || drag_ == DRAG_SPLITTER_RIGHT)) {
+        canvas.round_fill(rc_playlist_.left - canvas.s(1), rc_playlist_.top,
+                          rc_playlist_.left + canvas.s(1), rc_playlist_.bottom, canvas.s(1),
+                          theme.accent);
     }
 
     if (hits(rc_transport_)) {
@@ -2666,6 +2792,12 @@ int MainWindow::control_at(POINT pt) const
         return ID_ADD_FOLDER;
     if (point_in(rc_btn_rescan_, pt))
         return ID_RESCAN;
+    // YouTube mode dropdown / magnifier inside the search field win over
+    // the search-field hit test below.
+    if (point_in(rc_yt_toggle_, pt))
+        return ID_YOUTUBE_KIND;
+    if (point_in(rc_search_go_, pt))
+        return ID_SEARCH_GO;
     if (point_in(rc_search_, pt)) {
         if (!search_box_text().empty() && point_in(rc_search_clear_, pt))
             return ID_SEARCH_CLEAR;
@@ -2680,10 +2812,8 @@ int MainWindow::control_at(POINT pt) const
         point_in(playlist_.header_action_rect(), pt)) {
         return ID_SAVE_YOUTUBE_PREVIEW;
     }
-    if (app_->explorer_mode()) {
-        if (app_->explorer_can_go_up() && point_in(rc_up_, pt))
-            return ID_UP;
-    }
+    if (app_->breadcrumb_can_go_up() && point_in(rc_up_, pt))
+        return ID_UP;
     if (point_in(rc_header_action1_, pt))
         return ID_HEADER_ACTION1;
     if (point_in(rc_header_action2_, pt))
@@ -2692,10 +2822,6 @@ int MainWindow::control_at(POINT pt) const
         return ID_TOGGLE_LIBRARY;
     if (point_in(rc_toggle_explorer_, pt))
         return ID_TOGGLE_EXPLORER;
-    if (point_in(rc_yt_songs_, pt))
-        return ID_YOUTUBE_SONGS;
-    if (point_in(rc_yt_playlists_, pt))
-        return ID_YOUTUBE_PLAYLISTS;
     if (playlist_visible() && app_->queue_count() > 0 && point_in(playlist_.clear_rect(), pt))
         return ID_CLEAR_PLAYLIST;
     if (show_empty_action() && point_in(rc_empty_action_, pt))
@@ -2705,7 +2831,7 @@ int MainWindow::control_at(POINT pt) const
 
 int MainWindow::crumb_at_point(POINT pt) const
 {
-    if (!app_ || !app_->explorer_mode() || crumbs_.empty() || !point_in(rc_pane_header_, pt))
+    if (!app_ || crumbs_.empty() || !point_in(rc_pane_header_, pt))
         return -1;
     for (const CrumbRect& crumb : crumbs_) {
         if (point_in(crumb.rect, pt))
@@ -2803,6 +2929,36 @@ void MainWindow::activate_control(int id)
         if (!app_->explorer_mode())
             app_->set_explorer_view(true);
         break;
+    case ID_SEARCH_GO:
+        if (app_->youtube_view_active()) {
+            const std::wstring query = app_->youtube_query();
+            set_search_focus(false);
+            app_->start_youtube_search(query);
+        } else if (app_->radio_view_active()) {
+            set_search_focus(false);
+            app_->start_radio_search(app_->radio_query());
+        } else {
+            play_selected();
+        }
+        break;
+    case ID_YOUTUBE_KIND: {
+        const bool songs_now = app_->youtube_search_songs();
+        std::vector<ThemedMenuSpec> specs = {
+            { L"Songs", ID_YOUTUBE_SONGS, false, songs_now },
+            { L"Playlists", ID_YOUTUBE_PLAYLISTS, false, !songs_now },
+        };
+        POINT pt{ rc_yt_toggle_.left, rc_yt_toggle_.bottom + s(4) };
+        ClientToScreen(hwnd_, &pt);
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, pt, specs);
+        if (cmd == ID_YOUTUBE_SONGS || cmd == ID_YOUTUBE_PLAYLISTS) {
+            app_->set_youtube_search_kind(cmd == ID_YOUTUBE_SONGS
+                                              ? YouTubeSearchKind::Songs
+                                              : YouTubeSearchKind::Playlists);
+            refresh_header_actions();
+        }
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        break;
+    }
     case ID_YOUTUBE_SONGS:
         app_->set_youtube_search_kind(YouTubeSearchKind::Songs);
         refresh_header_actions();
@@ -2814,8 +2970,7 @@ void MainWindow::activate_control(int id)
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
     case ID_UP:
-        if (app_->explorer_can_go_up())
-            app_->explorer_go_up();
+        app_->breadcrumb_go_up();
         break;
     default:
         break;
@@ -3074,6 +3229,8 @@ void MainWindow::reset_interaction_state(unsigned flags)
 
 void MainWindow::set_search_focus(bool focused)
 {
+    if (!focused)
+        search_all_selected_ = false;
     if (search_focused_ == focused)
         return;
     search_focused_ = focused;
@@ -3197,7 +3354,7 @@ void MainWindow::on_mouse_down(POINT pt)
     if (crumb >= 0) {
         set_search_focus(false);
         hover_crumb_ = -1;
-        app_->explorer_open_breadcrumb_segment(static_cast<size_t>(crumb));
+        app_->open_breadcrumb_segment(static_cast<size_t>(crumb));
         return;
     }
 
@@ -3687,6 +3844,13 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         return;
     if (point_in(rc_search_, pt)) {
         set_search_focus(true);
+        // Double-click selects all search text (type to replace, Backspace
+        // or Delete to clear it in one keystroke).
+        if (!search_box_text().empty()) {
+            search_all_selected_ = true;
+            if (hwnd_)
+                InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+        }
         return;
     }
     if (point_in(rc_sidebar_, pt)) {
@@ -3782,10 +3946,24 @@ void MainWindow::on_mouse_move(POINT pt)
                                     kSidebarMinLogical,
                                     std::min(kSidebarMaxLogical, max_logical));
         if (next != sidebar_w_logical_) {
+            // Coalesce raw mouse moves to ~6 ms (QPC-based): a relayout per
+            // raw move stutters on high-rate mice, but a 16 ms cap feels
+            // like low FPS on high-refresh displays. Mouse-up applies the
+            // exact release position.
+            const uint64_t now = qpc_ticks();
+            if (last_splitter_layout_ms_ != 0 && now - last_splitter_layout_ms_ < qpc_ms_ticks(6))
+                return;
+            last_splitter_layout_ms_ = now;
             sidebar_w_logical_ = next;
             layout();
-            sidebar_.ensure_visible();
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            // No ensure_visible() here: a width-only change cannot change
+            // which rows fit vertically, and it rebuilds the sidebar a second
+            // time per drag step (layout() already rebuilt it via set_bounds).
+            // Invalidate only what moves: sidebar + pane. The right playlist
+            // keeps its geometry/content during a left drag and is skipped.
+            const int dirty_right = playlist_visible() ? rc_playlist_.left : client_w_;
+            RECT body{ 0, rc_toolbar_.bottom, dirty_right, rc_transport_.top };
+            InvalidateRect(hwnd_, &body, FALSE);
         }
         return;
     }
@@ -3799,9 +3977,16 @@ void MainWindow::on_mouse_move(POINT pt)
         const int next = std::clamp(playlist_start_logical_ + delta_logical,
                                     kPlaylistMinLogical, max_logical);
         if (next != playlist_w_logical_) {
+            const uint64_t now = qpc_ticks();
+            if (last_splitter_layout_ms_ != 0 && now - last_splitter_layout_ms_ < qpc_ms_ticks(6))
+                return;
+            last_splitter_layout_ms_ = now;
             playlist_w_logical_ = next;
             layout();
-            InvalidateRect(hwnd_, nullptr, FALSE);
+            // Only pane + playlist move during a right drag; skip the left
+            // sidebar (caption/toolbar/transport also unchanged).
+            RECT body{ rc_sidebar_.right, rc_toolbar_.bottom, client_w_, rc_transport_.top };
+            InvalidateRect(hwnd_, &body, FALSE);
         }
         return;
     }
@@ -3979,8 +4164,44 @@ void MainWindow::on_mouse_up(POINT pt)
             sidebar_.set_scrollbar_active(false, false);
             sidebar_scrollbar_hot_ = false;
         } else if (finished == DRAG_SPLITTER) {
+            // Apply the release position (coalesced drag steps may lag it by
+            // up to one frame) before persisting.
+            const int delta_logical = MulDiv(pt.x - drag_start_x_, 96, dpi_);
+            const int right_logical =
+                (!app_->player_mode() && playlist_visible())
+                    ? MulDiv(rc_playlist_.right - rc_playlist_.left, 96, dpi_)
+                    : 0;
+            const int max_logical =
+                std::max(kSidebarMinLogical,
+                         MulDiv(client_w_, 96, dpi_) - right_logical - kMainMinLogical);
+            const int next = std::clamp(sidebar_start_logical_ + delta_logical,
+                                        kSidebarMinLogical,
+                                        std::min(kSidebarMaxLogical, max_logical));
+            if (next != sidebar_w_logical_) {
+                sidebar_w_logical_ = next;
+                layout();
+                const int dirty_right = playlist_visible() ? rc_playlist_.left : client_w_;
+                RECT body{ 0, rc_toolbar_.bottom, dirty_right, rc_transport_.top };
+                InvalidateRect(hwnd_, &body, FALSE);
+            }
+            last_splitter_layout_ms_ = 0;
             app_->set_sidebar_width(sidebar_w_logical_);
         } else if (finished == DRAG_SPLITTER_RIGHT) {
+            const int delta_logical = -MulDiv(pt.x - drag_start_x_, 96, dpi_);
+            const int left_logical = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, dpi_);
+            const int max_logical =
+                std::min(kPlaylistMaxLogical,
+                         std::max(kPlaylistMinLogical,
+                                  MulDiv(client_w_, 96, dpi_) - left_logical - kMainMinLogical));
+            const int next = std::clamp(playlist_start_logical_ + delta_logical,
+                                        kPlaylistMinLogical, max_logical);
+            if (next != playlist_w_logical_) {
+                playlist_w_logical_ = next;
+                layout();
+                RECT body{ rc_sidebar_.right, rc_toolbar_.bottom, client_w_, rc_transport_.top };
+                InvalidateRect(hwnd_, &body, FALSE);
+            }
+            last_splitter_layout_ms_ = 0;
             app_->set_playlist_sidebar_width(playlist_w_logical_);
         } else if (finished == DRAG_LIST_COLUMN) {
             if (!fixed_columns_view()) {
@@ -4238,7 +4459,13 @@ void MainWindow::on_key_down(WPARAM vk)
             return;
         }
         if (vk == 'A') {
-            if (!search_focused_ && !(playlist_active_ && playlist_visible())) {
+            if (search_focused_) {
+                if (!search_box_text().empty()) {
+                    search_all_selected_ = true;
+                    if (hwnd_)
+                        InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+                }
+            } else if (!(playlist_active_ && playlist_visible())) {
                 track_list_.select_all(app_->row_count());
                 capture_selection_paths();
                 invalidate_list();
@@ -4255,6 +4482,7 @@ void MainWindow::on_key_down(WPARAM vk)
         const bool youtube_search = app_->youtube_view_active();
         const bool radio_search = app_->radio_view_active();
         auto set_search_text = [&](const std::wstring& text) {
+            search_all_selected_ = false;
             if (youtube_search) {
                 app_->set_youtube_query(text);
                 on_filter_edited();
@@ -4274,7 +4502,19 @@ void MainWindow::on_key_down(WPARAM vk)
             }
             return;
         }
+        if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END) {
+            if (search_all_selected_) {
+                search_all_selected_ = false;
+                if (hwnd_)
+                    InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+            }
+            return;
+        }
         if (vk == VK_BACK) {
+            if (search_all_selected_) {
+                set_search_text(std::wstring());
+                return;
+            }
             std::wstring text = search_box_text();
             if (!text.empty()) {
                 text.pop_back();
@@ -4430,9 +4670,15 @@ void MainWindow::on_char(WPARAM ch)
     const bool youtube_search = app_->youtube_view_active();
     const bool radio_search = app_->radio_view_active();
     std::wstring text = search_box_text();
-    if (text.size() >= 160)
-        return;
-    text.push_back(c);
+    if (search_all_selected_) {
+        // Typing replaces the whole selection.
+        text.assign(1, c);
+        search_all_selected_ = false;
+    } else {
+        if (text.size() >= 160)
+            return;
+        text.push_back(c);
+    }
     if (youtube_search) {
         app_->set_youtube_query(text);
     } else if (radio_search) {
@@ -4882,16 +5128,19 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             }
             return;
         }
-        enum { CMD_OPEN = 1, CMD_SAVE, CMD_COPY_LINK };
+        enum { CMD_PLAY = 1, CMD_OPEN, CMD_SAVE, CMD_COPY_LINK };
         const bool saved = app_->youtube_playlist_index_for_url(copy.path) >= 0;
         std::vector<ThemedMenuSpec> specs = {
+            { L"Play", CMD_PLAY },
             { L"Open Playlist", CMD_OPEN },
         };
         if (!saved)
             specs.push_back({ L"Save Playlist", CMD_SAVE });
         specs.push_back({ L"Copy Link", CMD_COPY_LINK });
         const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
-        if (cmd == CMD_OPEN)
+        if (cmd == CMD_PLAY)
+            app_->play_youtube_search_playlist(row);
+        else if (cmd == CMD_OPEN)
             app_->play_visible_row(row);
         else if (cmd == CMD_SAVE) {
             std::wstring error;
@@ -6132,10 +6381,27 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         if (wparam != SIZE_MINIMIZED) {
             client_w_ = LOWORD(lparam);
             client_h_ = HIWORD(lparam);
-            layout();
-            InvalidateRect(hwnd_, nullptr, FALSE);
-            if (IsWindowVisible(hwnd_))
-                UpdateWindow(hwnd_);
+            // Coalesce edge-drag resizes: a synchronous layout+repaint per
+            // raw WM_SIZE (125+ Hz mice) blocks the input queue and stutters,
+            // while a 16 ms cap feels like low FPS on high-refresh displays.
+            // First step and maximize/restore apply immediately; intermediate
+            // steps defer to an 8 ms timer that applies the final size
+            // synchronously. paint() also relayouts if a paint arrives with a
+            // newer size in between.
+            const uint64_t now = qpc_ticks();
+            const bool immediate = wparam == SIZE_MAXIMIZED || wparam == SIZE_RESTORED ||
+                                   last_resize_paint_ms_ == 0 ||
+                                   now - last_resize_paint_ms_ >= qpc_ms_ticks(8);
+            if (immediate) {
+                last_resize_paint_ms_ = now;
+                KillTimer(hwnd_, 7);
+                layout();
+                InvalidateRect(hwnd_, nullptr, FALSE);
+                if (IsWindowVisible(hwnd_))
+                    UpdateWindow(hwnd_);
+            } else {
+                SetTimer(hwnd_, 7, 8, nullptr);
+            }
         }
         return 0;
 
@@ -6196,6 +6462,19 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 invalidate_transport();
             }
             sync_timer_interval();
+        } else if (wparam == 7) {
+            // Deferred WM_SIZE step from an edge drag: apply the final size
+            // synchronously (layout + full repaint), then stop.
+            KillTimer(hwnd_, 7);
+            RECT cr{};
+            GetClientRect(hwnd_, &cr);
+            client_w_ = cr.right - cr.left;
+            client_h_ = cr.bottom - cr.top;
+            last_resize_paint_ms_ = qpc_ticks();
+            layout();
+            InvalidateRect(hwnd_, nullptr, FALSE);
+            if (IsWindowVisible(hwnd_))
+                UpdateWindow(hwnd_);
         } else if (wparam == kTrayClickTimerId && app_) {
             app_->on_tray_click_timer();
         }

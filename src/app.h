@@ -19,6 +19,7 @@
 #include "explorer.h"
 #include "library.h"
 #include "lightapo_bridge.h"
+#include "lightlink.h"
 #include "main_window.h"
 #include "playlist.h"
 #include "playlist_store.h"
@@ -162,6 +163,17 @@ public:
     std::vector<std::wstring> explorer_breadcrumb_segments() const;
     std::wstring explorer_breadcrumb_target(size_t index) const;
     bool explorer_can_go_up() const;
+    // Pane-header breadcrumb trail for the current view. In Explorer mode
+    // these delegate to the explorer APIs above; otherwise the segments are
+    // the navigation path of the active view and opening a non-current
+    // segment reuses the existing view navigation entry points.
+    std::vector<std::wstring> breadcrumb_segments() const;
+    // Current queue track when it belongs to the active YouTube view
+    // (search results or playlist): the trailing breadcrumb segment.
+    bool youtube_context_song(int* visible_row, std::wstring* title) const;
+    bool breadcrumb_can_go_up() const;
+    void breadcrumb_go_up();
+    void open_breadcrumb_segment(size_t index);
     std::wstring explorer_root_display_name(size_t root_index) const;
 
     // Read-only state read by the UI.
@@ -177,6 +189,7 @@ public:
     size_t library_count() const { return library_.size(); }
     size_t queue_count() const { return queue_.size(); }
     uint64_t queue_revision() const { return queue_.revision(); }
+    uint64_t view_revision() const { return view_revision_; }
     bool has_roots() const { return !settings_.library_roots.empty(); }
     const LightApoStatus& lightapo() const { return lightapo_; }
     std::wstring lightapo_chip_text() const;
@@ -275,8 +288,17 @@ public:
     void set_youtube_search_kind(YouTubeSearchKind kind);
     bool start_youtube_search(const std::wstring& query);
     void open_youtube_search();
+    // Breadcrumb back from a playlist preview: return to the preserved
+    // search (query/kind/results) instead of a fresh empty search.
+    void restore_youtube_search();
+    // Playlist-search result: open the playlist and play it from the top.
+    void play_youtube_search_playlist(int row);
     bool youtube_search_has_query() const { return !youtube_search_title_.empty(); }
-    bool youtube_search_running() const { return static_cast<bool>(youtube_search_state_); }
+    bool youtube_search_running() const
+    {
+        return static_cast<bool>(youtube_search_state_) ||
+               static_cast<bool>(youtube_playlist_search_state_);
+    }
     void set_visible_columns(uint32_t mask);
     void set_youtube_visible_columns(uint32_t mask);
     void set_youtube_search_visible_columns(uint32_t mask);
@@ -448,6 +470,8 @@ private:
     void recompute_explorer_entries();
     void sort_explorer_entries();
     void reset_explorer_location();
+    std::wstring folder_view_root_path() const;
+    std::wstring folder_breadcrumb_target(size_t index) const;
     void invalidate_smart_groups();
     void ensure_smart_groups();
     void rebuild_smart_library();
@@ -479,6 +503,10 @@ private:
     void stop_scan_thread();
     void abandon_session_restore();
     void refresh_lightapo(bool force);
+    void poll_lightlink_commands(uint64_t now_ms);
+    void publish_lightlink_state(uint64_t now_ms);
+    void handle_lightlink_command(const char* cmd, const char* arg);
+    static void lightlink_command_callback(const char* cmd, const char* arg, void* user);
     void update_taskbar_buttons(bool force = false);
     void show_tray_menu();
     void show_quick_panel();
@@ -514,9 +542,18 @@ private:
     bool radio_active_ = false;
     Track radio_track_;
     std::unordered_set<std::wstring> radio_failed_urls_;
+    // Liked-membership caches for is_track_liked (called per visible row per
+    // repaint). Rebuilt when liked_stamp() changes; the stamp hashes sizes
+    // and paths of the liked collections, so any mutation invalidates it.
+    mutable std::unordered_set<std::wstring> liked_path_keys_;
+    mutable std::unordered_set<std::wstring> liked_radio_keys_;
+    mutable std::unordered_set<std::wstring> liked_youtube_ids_;
+    mutable uint64_t liked_cache_stamp_ = 0;
+    mutable bool liked_cache_built_ = false;
     std::vector<YouTubePlaylist> youtube_playlists_;
     int youtube_playlist_index_ = -1;
     bool youtube_preview_ = false;
+    bool youtube_pending_play_ = false; // play first track when the preview import lands
     YouTubePlaylist youtube_preview_playlist_;
     Library youtube_library_;
     struct YouTubePendingImport {
@@ -556,6 +593,16 @@ private:
         std::wstring error;
     };
     std::shared_ptr<YouTubePendingSearch> youtube_search_state_;
+    // Simultaneous songs+playlists search: the inactive kind's results are
+    // cached per query so switching the Songs|Playlists toggle is instant
+    // without re-querying.
+    std::shared_ptr<YouTubePendingSearch> youtube_playlist_search_state_;
+    std::vector<Track> youtube_song_search_cache_;
+    std::vector<Track> youtube_playlist_search_cache_;
+    std::wstring youtube_song_search_cache_query_;
+    std::wstring youtube_playlist_search_cache_query_;
+    bool launch_youtube_search_kind(YouTubeSearchKind kind, const std::wstring& query);
+    void drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot);
     std::wstring radio_query_;
     std::wstring radio_search_title_;
     std::vector<Track> radio_search_tracks_;
@@ -583,6 +630,7 @@ private:
     std::vector<SmartGroup> smart_genres_;
     bool smart_groups_dirty_ = true;
     std::vector<uint32_t> visible_;
+    uint64_t view_revision_ = 0; // bumped by recompute_view on every visible rebuild
     int current_row_ = -1;
     size_t displayed_count_ = 0;
     double displayed_duration_ = 0.0;
@@ -610,6 +658,9 @@ private:
     std::thread session_restore_thread_;
 
     uint64_t last_lightapo_poll_ms_ = 0;
+    uint64_t last_lightlink_poll_ms_ = 0;
+    uint64_t last_lightlink_publish_ms_ = 0;
+    bool lightlink_ready_ = false;
     uint64_t last_session_save_ms_ = 0;
     uint64_t last_taskbar_init_ms_ = 0;
     std::unordered_map<std::wstring, double> rg_analysis_cache_; // path -> gain dB (on-the-fly)

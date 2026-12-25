@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #define WIN32_LEAN_AND_MEAN
@@ -68,6 +69,7 @@ public:
     // Notifications from App.
     void on_view_changed(bool keep_selection_by_path, bool reset_scroll);
     void on_queue_changed();
+    void play_selected();
     void reveal_playlist_track(int queue_row);
     void on_playback_changed();
     void on_roots_changed();
@@ -110,6 +112,8 @@ private:
         ID_HEADER_ACTION2,
         ID_YOUTUBE_SONGS,
         ID_YOUTUBE_PLAYLISTS,
+        ID_YOUTUBE_KIND,
+        ID_SEARCH_GO,
         ID_UP
     };
 
@@ -161,6 +165,8 @@ private:
     void paint_empty_action(Canvas& canvas, const Theme& theme) const;
     TrackListEmptyState compute_empty_state() const;
     std::wstring explorer_count_text() const;
+    // (count/subtitle text, scanning/searching text) for the pane header.
+    std::pair<std::wstring, std::wstring> pane_header_meta_texts() const;
     bool show_empty_action() const;
     bool playlist_visible() const;
     void sync_sidebar();
@@ -204,7 +210,6 @@ private:
     void select_row(int row, bool ensure_visible);
     void move_selection(int delta, bool extend);
     void select_to(int row, bool extend);
-    void play_selected();
     void seek_by(double delta_seconds);
     void capture_selection_paths();
     std::vector<Track> selected_visible_tracks() const;
@@ -278,6 +283,7 @@ private:
     RECT rc_btn_rescan_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
+    RECT rc_search_go_{}; // in-field magnifier button (YouTube views)
     RECT rc_chip_{};
     RECT rc_options_{};
     RECT rc_sidebar_{};
@@ -307,6 +313,8 @@ private:
     std::wstring header_action2_label_;
     RECT rc_header_count_{};
     RECT rc_header_scan_{};
+    std::wstring header_count_text_;
+    std::wstring header_scan_text_;
     RECT rc_crumb_ellipsis_{};
     std::vector<CrumbRect> crumbs_;
 
@@ -330,6 +338,7 @@ private:
     bool has_last_sidebar_view_mode_ = false;
     int playing_phase_ = 0;
     bool search_focused_ = false;
+    bool search_all_selected_ = false; // whole search text selected (dbl-click / Ctrl+A)
     bool playlist_active_ = false;
     bool player_stacked_ = false; // Player workspace stacks now-playing above the queue
     mutable CoverArt player_art_;
@@ -364,11 +373,18 @@ private:
 
     // Selection preserved by path across view refresh/sort/rescan.
     std::vector<std::wstring> selected_paths_;
+    // Cache for current_track_sections(): rebuilding it iterates every row
+    // with allocations, and layout() runs per splitter/resize step.
+    mutable std::vector<TrackListSection> sections_cache_;
+    mutable uint64_t sections_cache_stamp_ = 0;
+    mutable bool sections_cache_valid_ = false;
     std::wstring focus_path_;
 
     // Volume percentage indicator timeout (GetTickCount64 deadline).
     uint64_t volume_indicator_until_ms_ = 0;
     uint64_t last_seek_commit_ms_ = 0;
+    uint64_t last_splitter_layout_ms_ = 0; // coalesces splitter-drag relayouts
+    uint64_t last_resize_paint_ms_ = 0;    // coalesces WM_SIZE repaints during window-edge drags
     int timer_interval_ms_ = 100;
     int scan_tick_ = 0; // advances the indeterminate scanning bar (100 ms timer)
 };

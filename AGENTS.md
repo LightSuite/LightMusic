@@ -75,6 +75,10 @@ installed.
   - `player.*` - worker thread, WASAPI shared-mode output, seek, volume,
     pause/resume, track-end notification, optional next-file preload.
   - `lightapo_bridge.*` - optional LightAPO detection/status/open; read-only.
+  - `lightlink.*` - vendored LightLink bus (`%LOCALAPPDATA%\LightSuite\link`):
+    publishes the `music` state (`playing`, `paused`, `track`, `artist`,
+    `position`, `duration`, `volume`) and drains `music` commands
+    (`play_pause`, `next`, `prev`, `stop`, `volume_set`, `seek`) on the UI timer.
   - `youtube_store.*` - load/save imported YouTube playlists under
     `%APPDATA%\LightMusic\youtube_playlists.txt`.
   - `radio_browser.*` - HTTPS GET via WinHTTP against
@@ -272,6 +276,10 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - Never write LightAPO files (`config.txt`, `active_profile.txt`) from
   LightMusic; integration is read-only (Tier 1).
 - LightAPO is always optional: when absent, no chip, no errors, no slowdown.
+- LightLink is optional: init/publish/poll failures stay silent and never
+  block the UI thread. Transport/volume/seek commands reuse the same App
+  actions as the transport controls; `seek` is ignored while stopped/radio or
+  when duration is unknown.
 - YouTube playback uses the optional external `yt-dlp.exe` (never bundled):
   prefer `yt-dlp.exe` next to LightMusic.exe, then
   `%LOCALAPPDATA%\LightMusic\youtube\tools\yt-dlp.exe`, then PATH; download it
