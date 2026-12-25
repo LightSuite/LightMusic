@@ -1,6 +1,7 @@
 #include "app.h"
 #include "app_icon.h"
 #include "themed_menu.h"
+#include "tray_panel.h"
 #include "session_store.h"
 
 #include <algorithm>
@@ -1602,7 +1603,7 @@ void App::recompute_view()
         return;
     }
     if (view_mode_ == ViewMode::Radio) {
-        view_title_ = radio_view_user_ ? L"Liked Songs" : L"LightMusic Radios";
+        view_title_ = radio_view_user_ ? L"Liked Radios" : L"LightMusic Radios";
         const std::vector<Track>& tracks = active_tracks();
         std::vector<TrackSortFields> fields;
         fields.reserve(tracks.size());
@@ -1763,7 +1764,7 @@ void App::open_user_radios()
     radio_search_state_.reset();
     ViewStateSpec spec;
     spec.mode = ViewMode::Radio;
-    spec.title = L"Liked Songs";
+    spec.title = L"Liked Radios";
     spec.reset_explorer_view = !settings_.explorer_view;
     switch_view(std::move(spec));
     radio_view_user_ = true;
@@ -1896,7 +1897,7 @@ bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
     for (const UserRadio& existing : settings_.user_radios) {
         if (path_fold_key(existing.url) == path_fold_key(clean_url)) {
             if (error_out)
-                *error_out = L"This radio is already in Liked Songs.";
+                *error_out = L"This radio is already in Liked Radios.";
             return false;
         }
     }
@@ -2320,33 +2321,89 @@ bool App::rename_youtube_playlist(int index, const std::wstring& name)
     return true;
 }
 
-void App::remove_youtube_playlist(int index)
+int App::remove_youtube_playlists(const std::vector<int>& indices)
 {
-    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
-        return;
-    const std::wstring removed_id = youtube_playlists_[static_cast<size_t>(index)].id;
-    if (removed_id == kYouTubeLikedPlaylistId)
-        return;
-    youtube_playlists_.erase(youtube_playlists_.begin() + index);
-    youtube_imports_.erase(
-        std::remove_if(youtube_imports_.begin(), youtube_imports_.end(),
-                       [&removed_id, index](const std::shared_ptr<YouTubePendingImport>& pending) {
-                           return pending->replace_index == index || pending->id == removed_id;
-                       }),
-        youtube_imports_.end());
+    const int count = static_cast<int>(youtube_playlists_.size());
+    std::vector<size_t> remove;
+    for (int index : indices) {
+        if (index < 0 || index >= count)
+            continue;
+        const size_t pos = static_cast<size_t>(index);
+        if (youtube_playlists_[pos].id == kYouTubeLikedPlaylistId)
+            continue;
+        if (std::find(remove.begin(), remove.end(), pos) == remove.end())
+            remove.push_back(pos);
+    }
+    if (remove.empty())
+        return 0;
+    std::sort(remove.begin(), remove.end());
+    std::vector<std::wstring> removed_ids;
+    removed_ids.reserve(remove.size());
+    for (size_t pos : remove)
+        removed_ids.push_back(youtube_playlists_[pos].id);
+    std::wstring active_id;
+    if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+        youtube_playlist_index_ >= 0 && youtube_playlist_index_ < count) {
+        active_id = youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id;
+    }
+
+    for (auto it = youtube_imports_.begin(); it != youtube_imports_.end();) {
+        const std::shared_ptr<YouTubePendingImport>& pending = *it;
+        const bool removed_id =
+            std::find(removed_ids.begin(), removed_ids.end(), pending->id) != removed_ids.end();
+        const bool removed_index =
+            pending->replace_index >= 0 &&
+            std::binary_search(remove.begin(), remove.end(),
+                               static_cast<size_t>(pending->replace_index));
+        if (removed_id || removed_index) {
+            it = youtube_imports_.erase(it);
+            continue;
+        }
+        if (pending->replace_index >= 0) {
+            int shift = 0;
+            for (size_t pos : remove) {
+                if (static_cast<int>(pos) < pending->replace_index)
+                    ++shift;
+            }
+            pending->replace_index -= shift;
+        }
+        ++it;
+    }
+
+    for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
+        youtube_playlists_.erase(
+            youtube_playlists_.begin() +
+            static_cast<std::vector<YouTubePlaylist>::difference_type>(*it));
+    }
     save_youtube_playlists(youtube_playlists_);
-    if (view_mode_ == ViewMode::YouTubePlaylist) {
-        if (youtube_playlist_index_ == index) {
+    if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_) {
+        int active_index = -1;
+        if (!active_id.empty()) {
+            for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+                if (youtube_playlists_[i].id == active_id) {
+                    active_index = static_cast<int>(i);
+                    break;
+                }
+            }
+        }
+        if (!active_id.empty() && active_index < 0) {
+            youtube_playlist_index_ = -1;
             ViewStateSpec spec;
             spec.reset_explorer_view = !settings_.explorer_view;
             switch_view(std::move(spec));
             recompute_view();
             main_window_.on_view_changed(false, true);
-        } else if (youtube_playlist_index_ > index) {
-            --youtube_playlist_index_;
+        } else if (active_index >= 0) {
+            youtube_playlist_index_ = active_index;
         }
     }
     main_window_.on_saved_playlists_changed();
+    return static_cast<int>(remove.size());
+}
+
+void App::remove_youtube_playlist(int index)
+{
+    remove_youtube_playlists({ index });
 }
 
 int App::create_youtube_playlist(const std::wstring& name)
@@ -2643,7 +2700,7 @@ bool App::remove_track_from_liked_songs(const Track& track)
             return false;
         remove_user_radio(track.path);
         status_error_.clear();
-        status_note_ = L"Removed \"" + track.title + L"\" from Liked Songs.";
+        status_note_ = L"Removed \"" + track.title + L"\" from Liked Radios.";
         main_window_.on_playback_changed();
         return true;
     }
@@ -2712,7 +2769,7 @@ bool App::add_radio_to_liked_songs(const Track& station, std::wstring* error_out
     for (const UserRadio& existing : settings_.user_radios) {
         if (path_fold_key(existing.url) == key) {
             status_error_.clear();
-            status_note_ = L"Already in Liked Songs.";
+            status_note_ = L"Already in Liked Radios.";
             main_window_.on_playback_changed();
             return false;
         }
@@ -2729,7 +2786,7 @@ bool App::add_radio_to_liked_songs(const Track& station, std::wstring* error_out
     save_settings_now();
     rebuild_user_radio_tracks();
     status_error_.clear();
-    status_note_ = L"Added \"" + clean_name + L"\" to Liked Songs.";
+    status_note_ = L"Added \"" + clean_name + L"\" to Liked Radios.";
     if (view_mode_ == ViewMode::Radio && radio_view_user_) {
         recompute_view();
         main_window_.on_view_changed(true, false);
@@ -3777,23 +3834,46 @@ bool App::rename_saved_playlist(int index, const std::wstring& new_name)
     return true;
 }
 
-bool App::delete_saved_playlist(int index)
+int App::delete_saved_playlists(const std::vector<int>& indices)
 {
-    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
-        return false;
-    if (text_fold_equals(saved_playlists_[static_cast<size_t>(index)].name, kLikedSongsName))
-        return false;
+    const int count = static_cast<int>(saved_playlists_.size());
+    std::vector<size_t> remove;
+    for (int index : indices) {
+        if (index < 0 || index >= count)
+            continue;
+        const size_t pos = static_cast<size_t>(index);
+        if (text_fold_equals(saved_playlists_[pos].name, kLikedSongsName))
+            continue;
+        if (std::find(remove.begin(), remove.end(), pos) == remove.end())
+            remove.push_back(pos);
+    }
+    if (remove.empty())
+        return 0;
+    std::sort(remove.begin(), remove.end());
     const std::wstring active_name = active_saved_playlist_name();
-    const std::wstring removed_name = saved_playlists_[static_cast<size_t>(index)].name;
-    delete_playlist(removed_name);
-    saved_playlists_.erase(saved_playlists_.begin() + index);
+    std::vector<std::wstring> removed_names;
+    removed_names.reserve(remove.size());
+    for (size_t pos : remove)
+        removed_names.push_back(saved_playlists_[pos].name);
+    for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
+        saved_playlists_.erase(
+            saved_playlists_.begin() +
+            static_cast<std::vector<SavedPlaylist>::difference_type>(*it));
+    }
+    for (const std::wstring& name : removed_names)
+        delete_playlist(name);
     auto& order = settings_.saved_playlist_order;
     const size_t before_order = order.size();
-    order.erase(std::remove_if(order.begin(), order.end(),
-                               [&removed_name](const std::wstring& name) {
-                                   return text_fold_equals(name, removed_name);
-                               }),
-                order.end());
+    order.erase(
+        std::remove_if(order.begin(), order.end(),
+                       [&removed_names](const std::wstring& name) {
+                           for (const std::wstring& removed : removed_names) {
+                               if (text_fold_equals(name, removed))
+                                   return true;
+                           }
+                           return false;
+                       }),
+        order.end());
     if (order.size() != before_order)
         save_settings_now();
 
@@ -3805,12 +3885,17 @@ bool App::delete_saved_playlist(int index)
             switch_view(std::move(spec));
             recompute_view();
             main_window_.on_view_changed(false, true);
-            return true;
+            return static_cast<int>(remove.size());
         }
         view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
     }
     main_window_.on_saved_playlists_changed();
-    return true;
+    return static_cast<int>(remove.size());
+}
+
+bool App::delete_saved_playlist(int index)
+{
+    return delete_saved_playlists({ index }) > 0;
 }
 
 int App::add_tracks_to_saved_playlist(int index, const std::vector<Track>& tracks)
@@ -5539,6 +5624,7 @@ const TransportState& App::transport_state() const
     state.shuffle = settings_.shuffle;
     state.repeat = static_cast<RepeatMode>(settings_.repeat_mode);
     state.queue_view = settings_.playlist_sidebar || settings_.player_mode;
+    state.player_mode = settings_.player_mode;
     state.volume = settings_.volume;
     state.error = status_error_;
     state.status = status_note_;
@@ -5767,41 +5853,129 @@ void App::show_tray_menu()
     HWND hwnd = main_window_.hwnd();
     if (!hwnd)
         return;
-    enum { CMD_OPEN = 1, CMD_PLAY_PAUSE, CMD_NEXT, CMD_PREVIOUS, CMD_PLAYER, CMD_QUIT };
-    ThemedMenuSpec open_spec{ L"Open LightMusic", CMD_OPEN };
-    open_spec.is_default = true;
+    constexpr int kIdShowQuickPanel = 1;
+    constexpr int kIdQuit = 2;
     const std::vector<ThemedMenuSpec> specs = {
-        open_spec,
-        { player_.info_fast().state == PlayerState::Playing ? L"Pause" : L"Play", CMD_PLAY_PAUSE },
-        { L"Next", CMD_NEXT },
-        { L"Previous", CMD_PREVIOUS },
+        { L"Show quick panel", kIdShowQuickPanel, false, settings_.tray_quick_panel },
         { L"", 0, true },
-        { L"Player mode", CMD_PLAYER, false, settings_.player_mode },
-        { L"", 0, true },
-        { L"Quit", CMD_QUIT },
+        { L"Quit", kIdQuit },
     };
 
     POINT pt{};
     GetCursorPos(&pt);
     const int cmd = show_themed_menu(hwnd, theme_, main_window_.fonts(), main_window_.dpi(), pt, specs);
 
-    switch (cmd) {
-    case CMD_OPEN: show_main(); break;
-    case CMD_PLAY_PAUSE: toggle_play_pause(); break;
-    case CMD_NEXT: next_track(); break;
-    case CMD_PREVIOUS: prev_track(); break;
-    case CMD_PLAYER: set_player_mode(!settings_.player_mode); break;
-    case CMD_QUIT: request_quit(); break;
-    default: break;
+    if (cmd == kIdShowQuickPanel) {
+        settings_.tray_quick_panel = !settings_.tray_quick_panel;
+        save_settings_now();
+    } else if (cmd == kIdQuit) {
+        request_quit();
     }
 }
 
 void App::on_tray_message(WPARAM wparam, LPARAM lparam)
 {
     (void)wparam;
-    if (lparam == WM_LBUTTONUP || lparam == WM_LBUTTONDBLCLK) {
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
+        return;
+    const UINT event = LOWORD(lparam);
+    switch (event) {
+    case WM_LBUTTONUP:
+        if (GetTickCount64() - last_tray_dblclick_tick_ >
+            static_cast<uint64_t>(GetDoubleClickTime())) {
+            SetTimer(hwnd, kTrayClickTimerId,
+                     static_cast<UINT>(GetDoubleClickTime()), nullptr);
+        }
+        break;
+    case WM_LBUTTONDBLCLK:
+        KillTimer(hwnd, kTrayClickTimerId);
+        last_tray_dblclick_tick_ = GetTickCount64();
         show_main();
-    } else if (lparam == WM_RBUTTONUP || lparam == WM_CONTEXTMENU) {
+        break;
+    case WM_RBUTTONUP:
+    case WM_CONTEXTMENU:
+        KillTimer(hwnd, kTrayClickTimerId);
         show_tray_menu();
+        break;
+    default:
+        break;
     }
+}
+
+void App::on_tray_click_timer()
+{
+    HWND hwnd = main_window_.hwnd();
+    if (!hwnd)
+        return;
+    KillTimer(hwnd, kTrayClickTimerId);
+    if (quitting_ || !settings_.tray_enabled || !settings_.tray_quick_panel)
+        return;
+    show_quick_panel();
+}
+
+void App::show_quick_panel()
+{
+    if (quitting_ || !main_window_.hwnd())
+        return;
+    TrayPanelCallbacks cb;
+    cb.snapshot = [this]() { return tray_panel_state(); };
+    cb.toggle_play_pause = [this]() { toggle_play_pause(); };
+    cb.next = [this]() { next_track(); };
+    cb.prev = [this]() { prev_track(); };
+    cb.set_volume = [this](int volume, bool commit) { set_volume(volume, commit); };
+    cb.clear_queue = [this]() { clear_queue(); };
+
+    const TrayPanelRow choice =
+        show_tray_panel(theme_, main_window_.fonts(), main_window_.dpi(), cb);
+    if (quitting_)
+        return;
+    if (choice == TrayPanelRow::Open)
+        show_main();
+    else if (choice == TrayPanelRow::Rescan)
+        rescan();
+}
+
+TrayPanelState App::tray_panel_state() const
+{
+    const TransportState& ts = transport_state();
+    TrayPanelState out;
+    out.has_track = ts.has_track;
+    out.player_state = ts.player_state;
+    out.volume = settings_.volume;
+    if (ts.has_track) {
+        out.title = ts.now_title.empty() ? L"Unknown title" : ts.now_title;
+        out.artist = !ts.now_artist.empty()
+                         ? ts.now_artist
+                         : (!ts.info_line.empty() ? ts.info_line : L"Unknown artist");
+        if (!ts.live && ts.duration_sec > 0.0) {
+            out.time_text =
+                format_duration(ts.position_sec) + L" / " + format_duration(ts.duration_sec);
+        }
+    } else {
+        out.title = L"Nothing playing";
+        out.artist = queue_.empty() ? L"Play a track to begin" : L"Press play to start";
+    }
+    if (!ts.error.empty()) {
+        out.status_label = L"Error";
+        out.status_kind = 2;
+    } else if (ts.live && ts.player_state != PlayerState::Stopped) {
+        out.status_label = L"Radio";
+        out.status_kind = ts.player_state == PlayerState::Playing ? 1 : 0;
+    } else if (ts.player_state == PlayerState::Playing) {
+        out.status_label = L"Playing";
+        out.status_kind = 1;
+    } else if (ts.player_state == PlayerState::Paused) {
+        out.status_label = L"Paused";
+        out.status_kind = 0;
+    } else {
+        out.status_label = L"Stopped";
+        out.status_kind = 0;
+    }
+    const bool has_queue = !queue_.empty() || radio_active_;
+    out.can_play = ts.has_track || has_queue;
+    out.can_prev = ts.has_track;
+    out.can_next = ts.has_track || has_queue;
+    out.can_clear = !queue_.empty() && !radio_active_;
+    return out;
 }

@@ -94,6 +94,36 @@ void SourceSidebar::set_selection(const SidebarSelection& selection)
         selection_.root = std::min(selection_.root, roots_.empty() ? 0 : roots_.size() - 1);
 }
 
+void SourceSidebar::set_playlist_multi_selection(bool youtube,
+                                                 const std::vector<size_t>& indices)
+{
+    std::vector<size_t> next;
+    next.reserve(indices.size());
+    const size_t limit = youtube ? youtube_playlists_.size() : playlists_.size();
+    for (size_t index : indices) {
+        if (index >= limit)
+            continue;
+        if (std::find(next.begin(), next.end(), index) == next.end())
+            next.push_back(index);
+    }
+    std::sort(next.begin(), next.end());
+    std::vector<size_t>& target = youtube ? youtube_multi_ : playlist_multi_;
+    if (target == next)
+        return;
+    target = std::move(next);
+}
+
+const std::vector<size_t>& SourceSidebar::playlist_multi_selection(bool youtube) const
+{
+    return youtube ? youtube_multi_ : playlist_multi_;
+}
+
+bool SourceSidebar::is_playlist_multi_selected(bool youtube, size_t index) const
+{
+    const std::vector<size_t>& list = youtube ? youtube_multi_ : playlist_multi_;
+    return std::binary_search(list.begin(), list.end(), index);
+}
+
 void SourceSidebar::set_roots(const std::vector<std::wstring>& roots)
 {
     // Called often (queue/playback notifications); keep the tree and its
@@ -146,6 +176,7 @@ void SourceSidebar::set_playlists(const std::vector<std::wstring>& names,
         if (same)
             return;
     }
+    playlist_multi_.clear();
     playlists_.clear();
     playlists_.reserve(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
@@ -225,6 +256,7 @@ void SourceSidebar::set_youtube_playlists(const std::vector<std::wstring>& names
     }
     if (same)
         return;
+    youtube_multi_.clear();
     youtube_playlists_ = std::move(next);
     rebuild();
 }
@@ -239,6 +271,8 @@ void SourceSidebar::set_tab(SidebarTab tab)
     if (tab_ == tab)
         return;
     tab_ = tab;
+    playlist_multi_.clear();
+    youtube_multi_.clear();
     first_row_ = 0;
     rebuild();
 }
@@ -1228,7 +1262,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        is_user ? L"Liked Songs" : L"LightMusic Radios", lr,
+                        is_user ? L"Liked Radios" : L"LightMusic Radios", lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
             canvas.text(fonts.small, is_user ? radio_user_text : radio_default_text, cr,
@@ -1283,8 +1317,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (row.youtube >= youtube_playlists_.size())
                 break;
             const PlaylistItem& item = youtube_playlists_[row.youtube];
-            const bool selected = selection_.kind == SidebarSelection::YouTubePlaylist &&
-                                  selection_.youtube == row.youtube;
+            const bool selected =
+                (selection_.kind == SidebarSelection::YouTubePlaylist &&
+                 selection_.youtube == row.youtube) ||
+                is_playlist_multi_selected(true, row.youtube);
             const bool hot = hover.kind == SidebarHit::YouTubePlaylist &&
                              hover.youtube == row.youtube;
             const bool playing = playing_source_.kind == SidebarSelection::YouTubePlaylist &&
@@ -1408,8 +1444,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (row.playlist >= playlists_.size())
                 break;
             const PlaylistItem& item = playlists_[row.playlist];
-            const bool selected = selection_.kind == SidebarSelection::Playlist &&
-                                  selection_.playlist == row.playlist;
+            const bool selected =
+                (selection_.kind == SidebarSelection::Playlist &&
+                 selection_.playlist == row.playlist) ||
+                is_playlist_multi_selected(false, row.playlist);
             const bool hot =
                 hover.kind == SidebarHit::Playlist && hover.playlist == row.playlist;
             if (selected) {

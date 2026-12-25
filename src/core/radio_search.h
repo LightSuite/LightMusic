@@ -19,7 +19,7 @@ struct RadioStationResult {
 // Request path + query for the Radio Browser API (host is prepended by the
 // platform HTTP client). Uses the playlist-name search with broken stations
 // hidden, ordered by votes.
-std::wstring radio_search_api_path(const std::wstring& query, int limit = 40);
+std::wstring radio_search_api_path(const std::wstring& query, int limit = 50);
 
 // Parses the Radio Browser /json/stations/search array response, keeping only
 // playable, checked MP3/AAC stations (no HLS, no OGG/Opus/FLAC/WMA).

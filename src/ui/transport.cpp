@@ -41,6 +41,14 @@ void Transport::set_live(bool live)
     relayout();
 }
 
+void Transport::set_player_mode(bool on)
+{
+    if (player_mode_ == on)
+        return;
+    player_mode_ = on;
+    relayout();
+}
+
 void Transport::relayout()
 {
     rc_prev_ = rc_play_ = rc_next_ = RECT{};
@@ -69,8 +77,12 @@ void Transport::relayout()
     rc_volume_hit_ = { rc_volume_icon_.left - S(4), cy_right - S(14),
                        rc_volume_line_.right + S(8), cy_right + S(14) };
     r = rc_volume_icon_.left - S(12);
-    rc_queue_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
-    const int right_block_left = rc_queue_.left;
+    // The queue toggle only exists in Full mode; the Player switch lives in
+    // the window caption now. Keep the right cluster footprint stable in
+    // Player mode so the centred controls do not jump.
+    if (!player_mode_)
+        rc_queue_ = { r - S(32), cy_right - S(16), r, cy_right + S(16) };
+    const int right_block_left = r - S(32);
 
     // Centred column: responsive width, clamped so it never overlaps the right
     // cluster or squeezes the now-playing block out of existence.
@@ -132,7 +144,7 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::Shuffle;
     if (point_in(rc_repeat_, pt))
         return TransportControl::Repeat;
-    if (point_in(rc_queue_, pt))
+    if (!player_mode_ && point_in(rc_queue_, pt))
         return TransportControl::Queue;
     if (point_in(rc_volume_icon_, pt))
         return TransportControl::VolumeIcon;
@@ -273,7 +285,8 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     toggle_button(rc_shuffle_, glyph::kShuffle, state.shuffle, TransportControl::Shuffle);
     toggle_button(rc_repeat_, state.repeat == RepeatMode::One ? glyph::kRepeatOne : glyph::kRepeatAll,
                   state.repeat != RepeatMode::Off, TransportControl::Repeat);
-    toggle_button(rc_queue_, glyph::kQueue, state.queue_view, TransportControl::Queue);
+    if (!state.player_mode)
+        toggle_button(rc_queue_, glyph::kQueue, state.queue_view, TransportControl::Queue);
 
     // Now playing: optional 44x44 cover card followed by title semibold + artist
     // muted. Artwork availability is a runtime per-track property, so the

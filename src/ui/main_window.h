@@ -150,7 +150,6 @@ private:
     void paint_pane_header(Canvas& canvas, const Theme& theme);
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_youtube_toggle(Canvas& canvas, const Theme& theme) const;
-    void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_player_pane(Canvas& canvas, const Theme& theme);
     void layout_player_pane();
     void ensure_mode_min_size();
@@ -165,6 +164,12 @@ private:
     bool show_empty_action() const;
     bool playlist_visible() const;
     void sync_sidebar();
+    bool sidebar_playlist_protected(bool youtube, size_t index) const;
+    void clear_sidebar_playlist_selection();
+    bool delete_sidebar_playlist_selection();
+    void confirm_delete_sidebar_playlists(bool youtube, const std::vector<size_t>& indices);
+    void show_sidebar_playlist_multi_menu(POINT screen_pt, bool youtube,
+                                          const std::vector<size_t>& indices);
     SidebarSelection current_sidebar_selection() const;
     SidebarSelection current_playing_source() const;
     const std::wstring& search_box_text() const;
@@ -264,13 +269,13 @@ private:
     RECT rc_caption_{};
     RECT rc_caption_icon_{};
     RECT rc_caption_title_{};
+    RECT rc_caption_mode_{};
     RECT rc_caption_min_{};
     RECT rc_caption_max_{};
     RECT rc_caption_close_{};
     RECT rc_toolbar_{};
     RECT rc_btn_add_{};
     RECT rc_btn_rescan_{};
-    RECT rc_btn_player_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
     RECT rc_chip_{};
@@ -330,6 +335,7 @@ private:
     mutable CoverArt player_art_;
     bool mouse_tracking_ = false;
     DragMode drag_ = DRAG_NONE;
+    unsigned mouse_button_state_ = 0;
     int drag_start_x_ = 0;
     int drag_start_y_ = 0;
     int drag_column_ = -1;
@@ -340,6 +346,9 @@ private:
     bool sidebar_playlist_drag_youtube_ = false;
     int sidebar_playlist_drag_from_ = -1;
     int sidebar_playlist_drag_drop_ = -1;
+    bool sidebar_playlist_anchor_valid_ = false;
+    bool sidebar_playlist_anchor_youtube_ = false;
+    size_t sidebar_playlist_anchor_index_ = 0;
     int sidebar_start_logical_ = kSidebarDefaultLogical;
     int playlist_start_logical_ = kPlaylistDefaultLogical;
     int drag_grab_offset_ = 0;

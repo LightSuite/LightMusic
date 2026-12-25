@@ -510,7 +510,7 @@ bool search_youtube_songs(const std::wstring& query,
     std::vector<std::wstring> args = base_args();
     args.push_back(L"--flat-playlist");
     args.push_back(L"--playlist-end");
-    args.push_back(L"30");
+    args.push_back(L"50");
     args.push_back(L"--print");
     args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
     args.push_back(youtube_song_search_url(query));
@@ -547,7 +547,7 @@ bool search_youtube_playlists(const std::wstring& query,
     std::vector<std::wstring> args = base_args();
     args.push_back(L"--flat-playlist");
     args.push_back(L"--playlist-end");
-    args.push_back(L"30");
+    args.push_back(L"50");
     args.push_back(L"--print");
     args.push_back(L"S\t%(id)s\t%(title)j\t%(channel)j");
     args.push_back(youtube_playlist_search_url(query));

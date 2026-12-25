@@ -85,6 +85,10 @@ public:
                                const std::vector<size_t>& counts);
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
+    // Multi-selection of local/YouTube playlist rows (Ctrl/Shift click).
+    void set_playlist_multi_selection(bool youtube, const std::vector<size_t>& indices);
+    const std::vector<size_t>& playlist_multi_selection(bool youtube) const;
+    bool is_playlist_multi_selected(bool youtube, size_t index) const;
     // Top Local | Radio | YouTube switch; only the active source's sections
     // are shown below it.
     void set_tab(SidebarTab tab);
@@ -229,9 +233,11 @@ private:
     RECT bounds_{};
     std::vector<Root> roots_;
     std::vector<PlaylistItem> playlists_;
+    std::vector<size_t> playlist_multi_;
     size_t radio_default_count_ = 0;
     size_t radio_user_count_ = 0;
     std::vector<PlaylistItem> youtube_playlists_;
+    std::vector<size_t> youtube_multi_;
     std::vector<SmartItem> smart_items_[3];
     bool library_expanded_ = true;
     bool radio_expanded_ = true;

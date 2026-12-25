@@ -192,6 +192,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
              static_cast<long long>(settings.radio_visible_columns & kRadioColumnsAllowed));
     int_line(L"theme_mode", settings.theme_mode);
     int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
+    int_line(L"tray_quick_panel", settings.tray_quick_panel ? 1 : 0);
     int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
     int_line(L"shortcut_desktop", settings.shortcut_desktop ? 1 : 0);
     int_line(L"log_volume", settings.log_volume ? 1 : 0);
@@ -357,6 +358,8 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_int_clamped(value, 0, 2, 0, settings.theme_mode);
         } else if (key == L"tray_enabled") {
             apply_bool(value, true, settings.tray_enabled);
+        } else if (key == L"tray_quick_panel") {
+            apply_bool(value, true, settings.tray_quick_panel);
         } else if (key == L"shortcut_start_menu") {
             apply_bool(value, true, settings.shortcut_start_menu);
         } else if (key == L"shortcut_desktop") {

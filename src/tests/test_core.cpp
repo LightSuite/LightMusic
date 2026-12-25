@@ -932,6 +932,7 @@ void test_settings()
     s.library_roots = {L"C:\\M\u00FAsica\\\u00DCn\u00EFcode \u97F3\u697D", L"D:\\Library\\Rock & Roll"};
     s.zoom_percent = 105;
     s.shortcut_desktop = false;
+    s.tray_quick_panel = false;
     s.library_column_widths = {40, 260, 180, 170, 60, 58, 74, 72, 250};
     s.explorer_column_widths = {220, 200, 180, 170, 60, 58, 74, 72};
     s.playlist_column_widths = {40, 260, 180, 170, 60, 60};
@@ -957,6 +958,10 @@ void test_settings()
     CHECK_EQ(back.zoom_percent, 105);
     CHECK(back.shortcut_start_menu);
     CHECK(!back.shortcut_desktop);
+    CHECK(!back.tray_quick_panel);
+    CHECK(AppSettings{}.tray_quick_panel);
+    CHECK(!settings_from_ini(L"tray_quick_panel=0\n").tray_quick_panel);
+    CHECK(settings_from_ini(L"tray_quick_panel=junk\n").tray_quick_panel);
     CHECK(back.library_column_widths == s.library_column_widths);
     CHECK(back.explorer_column_widths == s.explorer_column_widths);
     CHECK(back.playlist_column_widths == s.playlist_column_widths);

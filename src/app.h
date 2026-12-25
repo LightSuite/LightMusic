@@ -44,6 +44,10 @@ constexpr int kHotkeyPlayPause = 0xA301;
 constexpr int kHotkeyNext = 0xA302;
 constexpr int kHotkeyPrev = 0xA303;
 
+// Single tray click waits for the system double-click time before opening
+// the quick panel (double-click opens the main window instead).
+constexpr UINT_PTR kTrayClickTimerId = 4;
+
 // COPYDATA magic for file paths forwarded from a second instance (e.g. via
 // shell file associations / "Open with") to the running instance.
 inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
@@ -99,6 +103,8 @@ struct SessionRestoreState {
     std::wstring restore_path;
     double restore_sec = 0.0;
 };
+
+struct TrayPanelState;
 
 // Application controller: owns settings, the library index, the background
 // scanner, the playback queue/player, LightAPO status and the tray. The main
@@ -238,6 +244,7 @@ public:
     void open_youtube_playlist(int index);
     void open_youtube_preview_view();
     void remove_youtube_playlist(int index);
+    int remove_youtube_playlists(const std::vector<int>& indices);
     bool youtube_preview_active() const { return youtube_preview_; }
     const YouTubePlaylist& youtube_preview_playlist() const { return youtube_preview_playlist_; }
     bool save_youtube_preview();
@@ -346,6 +353,7 @@ public:
     void export_current_playlist_dialog();
     bool rename_saved_playlist(int index, const std::wstring& new_name);
     bool delete_saved_playlist(int index);
+    int delete_saved_playlists(const std::vector<int>& indices);
     // Appends tracks in order, skipping paths already in the playlist.
     // Returns the number of tracks added.
     int add_tracks_to_saved_playlist(int index, const std::vector<Track>& tracks);
@@ -395,6 +403,7 @@ public:
     // Lifecycle and messages.
     void on_timer();
     void on_tray_message(WPARAM wparam, LPARAM lparam);
+    void on_tray_click_timer();
     void on_close_requested();
     void on_main_destroyed();
     void on_system_theme_changed();
@@ -472,6 +481,8 @@ private:
     void refresh_lightapo(bool force);
     void update_taskbar_buttons(bool force = false);
     void show_tray_menu();
+    void show_quick_panel();
+    TrayPanelState tray_panel_state() const;
     int find_root_for_path(const std::wstring& path) const;
     bool add_root_internal(const std::wstring& path);
     bool is_imported_file_path(const std::wstring& path) const;
@@ -658,6 +669,7 @@ private:
     mutable uint64_t cached_transport_revision_ = 0;
     mutable uint64_t cached_transport_media_seq_ = 0;
 
+    uint64_t last_tray_dblclick_tick_ = 0;
     bool was_active_ = false;
     bool quitting_ = false;
     bool window_destroyed_ = false;
