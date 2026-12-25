@@ -28,7 +28,11 @@ AlphaBlendFn alpha_blend_fn()
 
 RowArtwork::RowArtwork()
 {
-    worker_ = std::thread([this]() { worker_main(); });
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned count = std::clamp(hw == 0 ? 2u : hw, 2u, 4u);
+    workers_.reserve(count);
+    for (unsigned i = 0; i < count; ++i)
+        workers_.emplace_back([this]() { worker_main(); });
 }
 
 RowArtwork::~RowArtwork()
@@ -38,8 +42,10 @@ RowArtwork::~RowArtwork()
         quit_ = true;
     }
     request_cv_.notify_all();
-    if (worker_.joinable())
-        worker_.join();
+    for (std::thread& worker : workers_) {
+        if (worker.joinable())
+            worker.join();
+    }
     std::vector<Result> leftovers;
     {
         std::lock_guard<std::mutex> lock(result_mutex_);
@@ -74,7 +80,6 @@ void RowArtwork::worker_main()
         HBITMAP preview = worker_cache.get_thumbnail_for_path(request.path, request.edge);
         HBITMAP transferred =
             preview ? worker_cache.take_thumbnail_for_path(request.path, request.edge) : nullptr;
-        worker_cache.clear();
         {
             std::lock_guard<std::mutex> lock(result_mutex_);
             results_.push_back(Result{ request.path, request.edge, transferred });
@@ -102,6 +107,14 @@ void RowArtwork::drain_results()
         cache_.adopt_thumbnail_for_path(result.path, result.edge, result.bitmap);
         queued_.erase(result.path);
     }
+}
+
+void RowArtwork::begin_paint()
+{
+    std::lock_guard<std::mutex> lock(request_mutex_);
+    for (const Request& request : pending_)
+        queued_.erase(request.path);
+    pending_.clear();
 }
 
 HBITMAP RowArtwork::lookup_or_schedule(const std::wstring& path, int edge_px)

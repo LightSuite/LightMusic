@@ -23,6 +23,9 @@ public:
     RowArtwork& operator=(const RowArtwork&) = delete;
 
     void set_on_ready(std::function<void()> callback);
+    // Starts a paint pass: pending requests from previous scroll positions are
+    // dropped so only the rows currently on screen are decoded next.
+    void begin_paint();
     bool paint(Canvas& canvas, const Theme& theme, const std::wstring& path, const RECT& rect,
                int corner_radius_logical);
     void clear();
@@ -48,7 +51,7 @@ private:
     std::condition_variable request_cv_;
     std::deque<Request> pending_;
     bool quit_ = false;
-    std::thread worker_;
+    std::vector<std::thread> workers_;
 
     std::mutex result_mutex_;
     std::vector<Result> results_;

@@ -1051,11 +1051,11 @@ void test_cache(const fs::path& dir, bool com_owned)
     // Corrupt embedded image fails gracefully.
     CHECK(cache.get_thumbnail_for_path(mp3_corrupt.wstring(), 64) == nullptr);
 
-    // LRU stays bounded at 48 entries.
-    for (int edge = 16; edge <= 70; ++edge) {
+    // LRU stays bounded at 256 entries.
+    for (int edge = 16; edge <= 300; ++edge) {
         CHECK(cache.get_thumbnail_for_path(mp3_front.wstring(), edge) != nullptr);
     }
-    CHECK_EQ(cache.size(), static_cast<size_t>(48));
+    CHECK_EQ(cache.size(), static_cast<size_t>(256));
 
     cache.clear();
     CHECK_EQ(cache.size(), static_cast<size_t>(0));

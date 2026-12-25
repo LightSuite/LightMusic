@@ -15,7 +15,7 @@
 
 namespace {
 
-constexpr size_t kMaxEntries = 48;
+constexpr size_t kMaxEntries = 256;
 constexpr uint64_t kMaxSidecarBytes = 24ull * 1024ull * 1024ull;
 
 template <typename T>
