@@ -55,7 +55,7 @@ struct AppSettings {
     int playlist_sidebar_width = kPlaylistWidthDefault; // right playlist sidebar (logical px)
     bool sort_numbered_first = true; // numbered folders/files before unnumbered specials
     bool explorer_view = false; // optional Explorer (folder) view; default standard library
-    bool minimal_mode = false; // playlist-only window (no library)
+    bool player_mode = false; // dedicated now-playing + queue workspace
     uint32_t visible_columns = kVisibleColumnsDefault; // bitmask of TrackListColumn (bits 0..8), default all
     uint32_t youtube_visible_columns = kYouTubeColumnsDefault;
     uint32_t youtube_search_visible_columns = kYouTubeSearchColumnsDefault;

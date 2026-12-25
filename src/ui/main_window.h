@@ -34,9 +34,9 @@ public:
     static constexpr int kLogicalDefaultHeight = kWindowDefaultHeight;
     static constexpr int kLogicalMinWidth = 960;
     static constexpr int kLogicalMinHeight = 520;
-    // Minimal ("Playlist only") mode window minimum.
-    static constexpr int kLogicalMinimalMinWidth = 600;
-    static constexpr int kLogicalMinimalMinHeight = 340;
+    // Player (now playing + queue) workspace window minimum.
+    static constexpr int kLogicalPlayerMinWidth = 640;
+    static constexpr int kLogicalPlayerMinHeight = 420;
 
     static constexpr int kSidebarDefaultLogical = kSidebarWidthDefault;
     static constexpr int kSidebarMinLogical = kSidebarWidthMin;
@@ -75,7 +75,7 @@ public:
     void on_columns_changed();
     void on_sort_mode_changed();
     void on_playlist_sidebar_changed();
-    void on_minimal_mode_changed();
+    void on_player_mode_changed();
     void invalidate_all();
     void invalidate_transport();
     void invalidate_transport_progress();
@@ -103,11 +103,8 @@ private:
         ID_SPLITTER_RIGHT,
         ID_TOGGLE_LIBRARY,
         ID_TOGGLE_EXPLORER,
-        ID_TOGGLE_FULL,
-        ID_TOGGLE_MINIMAL,
-        ID_MINIMAL_FOLDERS,
+        ID_TOGGLE_PLAYER,
         ID_OPTIONS,
-        ID_COLUMNS,
         ID_HEADER_ACTION1,
         ID_HEADER_ACTION2,
         ID_YOUTUBE_SONGS,
@@ -153,6 +150,8 @@ private:
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_youtube_toggle(Canvas& canvas, const Theme& theme) const;
     void paint_toolbar_toggle(Canvas& canvas, const Theme& theme) const;
+    void paint_player_pane(Canvas& canvas, const Theme& theme);
+    void layout_player_pane();
     void ensure_mode_min_size();
     void layout_pane_header();
     void layout_header_actions();
@@ -164,8 +163,6 @@ private:
     std::wstring explorer_count_text() const;
     bool show_empty_action() const;
     bool playlist_visible() const;
-    bool minimal_library_pane() const;
-    void refresh_after_minimal_view_switch();
     void sync_sidebar();
     SidebarSelection current_sidebar_selection() const;
     SidebarSelection current_playing_source() const;
@@ -230,7 +227,8 @@ private:
     void show_radio_column_menu(POINT screen_pt);
     void show_saved_playlist_row_menu(POINT screen_pt, int index);
     void show_youtube_playlist_menu(POINT screen_pt, int index);
-    void open_playlist_picker(const Track& track, POINT screen_anchor);
+    void open_playlist_picker(const Track& track, POINT screen_anchor,
+                              bool open_above_right = false);
     void prompt_new_saved_playlist();
     void prompt_add_user_radio();
     void prompt_add_youtube_playlist();
@@ -271,8 +269,7 @@ private:
     RECT rc_toolbar_{};
     RECT rc_btn_add_{};
     RECT rc_btn_rescan_{};
-    RECT rc_btn_minimal_folders_{};
-    RECT rc_columns_{};
+    RECT rc_btn_player_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
     RECT rc_chip_{};
@@ -281,6 +278,11 @@ private:
     RECT rc_splitter_{};
     RECT rc_pane_{};
     RECT rc_pane_header_{};
+    RECT rc_now_playing_{};
+    RECT rc_player_art_{};
+    RECT rc_player_title_{};
+    RECT rc_player_meta_{};
+    RECT rc_player_liked_{};
     RECT rc_playlist_{};
     RECT rc_playlist_splitter_{};
     RECT rc_transport_{};
@@ -291,9 +293,6 @@ private:
     RECT rc_yt_toggle_{};
     RECT rc_yt_songs_{};
     RECT rc_yt_playlists_{};
-    RECT rc_mode_toggle_{};
-    RECT rc_toggle_full_{};
-    RECT rc_toggle_minimal_{};
     RECT rc_up_{};
     RECT rc_header_crumbs_{};
     RECT rc_header_action1_{};
@@ -326,8 +325,8 @@ private:
     int playing_phase_ = 0;
     bool search_focused_ = false;
     bool playlist_active_ = false;
-    bool minimal_folders_ = true; // Music Folders sidebar open in Minimal mode (default on)
-    bool minimal_library_view_ = false; // Minimal center shows sidebar-selected library source
+    bool player_stacked_ = false; // Player workspace stacks now-playing above the queue
+    mutable CoverArt player_art_;
     bool mouse_tracking_ = false;
     DragMode drag_ = DRAG_NONE;
     int drag_start_x_ = 0;

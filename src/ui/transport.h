@@ -23,6 +23,7 @@ struct TransportState {
     int volume = 80;
     std::wstring now_title;
     std::wstring now_artist;
+    std::wstring now_album;
     // Current queue track path (embedded cover art source). Empty when stopped
     // or no track is selected; App::transport_state fills it from queue_.current().
     std::wstring now_path;

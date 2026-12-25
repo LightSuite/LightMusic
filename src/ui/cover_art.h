@@ -13,9 +13,9 @@
 
 // Square rounded cover thumbnail widget backed by an ArtworkCache.
 //
-// paint() renders a rounded card (theme.card fill + theme.border ring) and
-// AlphaBlends the cached, premultiplied 32bpp BGRA thumbnail centered inside
-// the rect, preserving aspect ratio and clipped to the rounded inner rect.
+// paint() AlphaBlends the cached, premultiplied 32bpp BGRA thumbnail centered
+// in the rect, preserving aspect ratio, painted edge-to-edge and clipped to the
+// rounded rect (no card/border ring, so there is no pale halo on any surface).
 // It returns false without drawing anything when the path is empty, the file
 // has no artwork or decoding failed, so callers can keep their layout compact.
 //

@@ -135,9 +135,9 @@ public:
     bool explorer_row_is_current(size_t row) const override;
     bool explorer_top_level() const override;
 
-    // Minimal ("Playlist only") mode.
-    bool minimal_mode() const { return settings_.minimal_mode; }
-    void set_minimal_mode(bool on);
+    // Dedicated Player (now playing + queue) workspace.
+    bool player_mode() const { return settings_.player_mode; }
+    void set_player_mode(bool on);
 
     // Explorer (folder) view state.
     bool explorer_mode() const { return settings_.explorer_view; }
@@ -294,6 +294,7 @@ public:
 
     // Playback.
     void play_visible_row(int row);
+    void play_visible_rows(const std::vector<int>& rows, int current_row);
     void explorer_play_row(int row);
     void explorer_play_all(const std::wstring& folder_path);
     void play_tracks(std::vector<Track> items, int current);

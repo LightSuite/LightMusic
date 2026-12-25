@@ -203,5 +203,5 @@ not acceptable behavior.
 - [ ] For UX/feature work: the full analogous matrix was implemented and
       verified proactively in one pass (all tables: resize + visibility menu +
       persistence; all sources: search → preview/play unsaved → Save → Rename →
-      Delete; sidebar/marker/queue/minimal/empty/running/error states), not
+      Delete; sidebar/marker/queue/player/empty/running/error states), not
       only the specific surface named in the request.

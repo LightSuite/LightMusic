@@ -596,7 +596,7 @@ int compute_window_height(const PickerState* state, int width)
 
 bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring& title,
                     const std::vector<PlaylistPickerItem>& items, bool allow_new, POINT anchor,
-                    PlaylistPickerResult& out)
+                    bool open_above_right, PlaylistPickerResult& out)
 {
     register_picker_class();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -616,11 +616,17 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
     const int height = compute_window_height(&state, width);
 
     const bool has_owner = owner && IsWindow(owner);
+    const int anchor_gap = MulDiv(10, dpi, 96);
     int x = 0;
     int y = 0;
     if (anchor.x != 0 || anchor.y != 0) {
-        x = anchor.x - width / 2;
-        y = anchor.y + MulDiv(10, dpi, 96);
+        if (open_above_right) {
+            x = anchor.x;
+            y = anchor.y - height - anchor_gap;
+        } else {
+            x = anchor.x - width / 2;
+            y = anchor.y + anchor_gap;
+        }
     } else if (has_owner) {
         RECT orc{};
         GetWindowRect(owner, &orc);
@@ -642,8 +648,12 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
         const int work_bottom = static_cast<int>(mi.rcWork.bottom);
         x = std::clamp(x, work_left, std::max(work_left, work_right - width));
         if (anchor.x != 0 || anchor.y != 0) {
-            if (y + height > work_bottom)
-                y = anchor.y - height - MulDiv(10, dpi, 96);
+            if (open_above_right) {
+                if (y < work_top)
+                    y = anchor.y + anchor_gap; // no room above: drop below the anchor
+            } else if (y + height > work_bottom) {
+                y = anchor.y - height - anchor_gap;
+            }
         }
         y = std::clamp(y, work_top, std::max(work_top, work_bottom - height));
     }

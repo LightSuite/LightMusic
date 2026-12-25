@@ -12,6 +12,7 @@
 struct UiFonts {
     UiFont wordmark;     // 15 display semibold
     UiFont title;        // 15 display semibold (pane header / empty state title)
+    UiFont hero;         // 24 display semibold (Player now-playing title)
     UiFont subtitle;     // 12 text regular
     UiFont section;      // 11 text semibold (uppercase sidebar headers)
     UiFont body;         // 13 text regular
@@ -42,6 +43,7 @@ inline UiFonts make_ui_fonts(int dpi, int zoom_percent = 100)
     UiFonts f;
     f.wordmark = make_ui_font(px(15), 600, display, dpi);
     f.title = make_ui_font(px(15), 600, display, dpi);
+    f.hero = make_ui_font(px(24), 600, display, dpi);
     f.subtitle = make_ui_font(px(12), 400, body, dpi);
     f.section = make_ui_font(px(11), 600, body, dpi);
     f.body = make_ui_font(px(13), 400, body, dpi);
@@ -294,7 +296,7 @@ struct SegmentButton {
     int id = 0;
 };
 
-// Two-segment pill (Library|Explorer, Full|Minimal) with accent active pill and
+// Two-segment pill (Library|Explorer, YouTube Songs|Playlists) with accent active pill and
 // hover/press states for both segments.
 inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const UiFont& font,
                                     const RECT& outer, const SegmentButton& first,

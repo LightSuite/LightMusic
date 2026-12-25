@@ -765,8 +765,7 @@ bool App::init(HINSTANCE instance, bool start_minimized)
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
 
-    if (!settings_.minimal_mode &&
-        (!settings_.library_roots.empty() || !settings_.imported_files.empty()))
+    if (!settings_.library_roots.empty() || !settings_.imported_files.empty())
         rescan();
 
     if (!start_minimized)
@@ -2842,16 +2841,13 @@ void App::play_radio_station(const Track& station)
     main_window_.reveal_playlist_track(0);
 }
 
-void App::set_minimal_mode(bool on)
+void App::set_player_mode(bool on)
 {
-    if (settings_.minimal_mode == on)
+    if (settings_.player_mode == on)
         return;
-    settings_.minimal_mode = on;
+    settings_.player_mode = on;
     save_settings_now();
-    main_window_.on_minimal_mode_changed();
-    // Only the very first full-mode switch without any loaded library needs a
-    // scan; switching modes later reuses the already loaded/cached library
-    // instead of rescanning every time.
+    main_window_.on_player_mode_changed();
     if (!on && !scan_active_ && library_.tracks().empty() &&
         (!settings_.library_roots.empty() || !settings_.imported_files.empty())) {
         rescan();
@@ -2860,8 +2856,8 @@ void App::set_minimal_mode(bool on)
 
 void App::toggle_playlist_sidebar()
 {
-    if (settings_.minimal_mode)
-        return; // the queue is always the primary view in minimal mode
+    if (settings_.player_mode)
+        return; // the queue is always visible in the Player workspace
     settings_.playlist_sidebar = !settings_.playlist_sidebar;
     save_settings_now();
     main_window_.on_playlist_sidebar_changed();
@@ -4295,6 +4291,84 @@ void App::play_visible_row(int row)
     play_snapshot_tracks(snapshot, visible_, row);
 }
 
+void App::play_visible_rows(const std::vector<int>& rows, int current_row)
+{
+    if (rows.empty())
+        return;
+    if (view_mode_ == ViewMode::YouTubeSearch || view_mode_ == ViewMode::Radio ||
+        view_mode_ == ViewMode::RadioSearch) {
+        play_visible_row(current_row);
+        return;
+    }
+    if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
+        if (current_row < 0 || static_cast<size_t>(current_row) >= explorer_entries_.size())
+            return;
+        if (explorer_entries_[static_cast<size_t>(current_row)].is_folder) {
+            play_visible_row(current_row);
+            return;
+        }
+        const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+        if (!snapshot)
+            return;
+        std::vector<uint32_t> indices;
+        indices.reserve(rows.size());
+        int current = -1;
+        auto append = [&](int row) {
+            if (row < 0 || static_cast<size_t>(row) >= explorer_entries_.size())
+                return;
+            const ExplorerEntry& entry = explorer_entries_[static_cast<size_t>(row)];
+            if (entry.is_folder || entry.track_index >= snapshot->size())
+                return;
+            if (row == current_row)
+                current = static_cast<int>(indices.size());
+            indices.push_back(entry.track_index);
+        };
+        if (rows.size() > 1) {
+            for (int row : rows)
+                append(row);
+        }
+        if (indices.empty() || current < 0) {
+            indices.clear();
+            current = -1;
+            append(current_row);
+        }
+        if (indices.empty() || current < 0)
+            return;
+        play_snapshot_tracks(snapshot, indices, current);
+        return;
+    }
+    if (current_row < 0 || static_cast<size_t>(current_row) >= visible_.size())
+        return;
+    const std::shared_ptr<const std::vector<Track>> snapshot = active_snapshot();
+    if (!snapshot || snapshot->empty())
+        return;
+    std::vector<uint32_t> indices;
+    indices.reserve(rows.size());
+    int current = -1;
+    auto append = [&](int row) {
+        if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+            return;
+        const uint32_t index = visible_[static_cast<size_t>(row)];
+        if (index >= snapshot->size())
+            return;
+        if (row == current_row)
+            current = static_cast<int>(indices.size());
+        indices.push_back(index);
+    };
+    if (rows.size() > 1) {
+        for (int row : rows)
+            append(row);
+    }
+    if (indices.empty() || current < 0) {
+        indices.clear();
+        current = -1;
+        append(current_row);
+    }
+    if (indices.empty() || current < 0)
+        return;
+    play_snapshot_tracks(snapshot, indices, current);
+}
+
 void App::play_tracks(std::vector<Track> items, int current)
 {
     if (items.empty())
@@ -5299,9 +5373,9 @@ void App::on_files_dropped(const DropTarget& target,
         return;
     }
 
-    // Library pane / left sidebar (Full mode only): folders become watched
-    // roots, loose audio files become persisted imported library entries.
-    if (target.kind == DropTargetKind::Library && !settings_.minimal_mode) {
+    // Library pane / left sidebar: folders become watched roots, loose audio
+    // files become persisted imported library entries.
+    if (target.kind == DropTargetKind::Library && !settings_.player_mode) {
         bool roots_changed = false;
         for (const std::wstring& folder : folders) {
             if (add_root_internal(folder))
@@ -5338,8 +5412,8 @@ void App::on_files_dropped(const DropTarget& target,
         return;
     }
 
-    // Queue target (Minimal mode, right playlist sidebar, or the rest of the
-    // window in Full mode): append dropped tracks without interrupting playback.
+    // Queue target (Player workspace, right playlist sidebar, or the rest of
+    // the window): append dropped tracks without interrupting playback.
     {
         std::vector<std::wstring> paths = folders;
         paths.insert(paths.end(), files.begin(), files.end());
@@ -5358,6 +5432,7 @@ void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fa
     const PlayerInfo info = player_.info();
     cached_transport_.now_title = track_display_title(track);
     cached_transport_.now_artist = track_display_artist(track);
+    cached_transport_.now_album = track_display_album(track);
     cached_transport_.now_path = track.path;
     const std::wstring play_path = resolved_play_path(track);
     const bool same_track = !info.path.empty() && (info.path == track.path || info.path == play_path);
@@ -5397,7 +5472,7 @@ const TransportState& App::transport_state() const
     state.has_queue = !queue_.empty() || radio_active_;
     state.shuffle = settings_.shuffle;
     state.repeat = static_cast<RepeatMode>(settings_.repeat_mode);
-    state.queue_view = settings_.playlist_sidebar || settings_.minimal_mode;
+    state.queue_view = settings_.playlist_sidebar || settings_.player_mode;
     state.volume = settings_.volume;
     state.error = status_error_;
     state.status = status_note_;
@@ -5406,6 +5481,7 @@ const TransportState& App::transport_state() const
         if (cached_transport_has_strings_) {
             state.now_title.clear();
             state.now_artist.clear();
+            state.now_album.clear();
             state.now_path.clear();
             state.info_line.clear();
             cached_transport_track_ = nullptr;
@@ -5625,7 +5701,7 @@ void App::show_tray_menu()
     HWND hwnd = main_window_.hwnd();
     if (!hwnd)
         return;
-    enum { CMD_OPEN = 1, CMD_PLAY_PAUSE, CMD_NEXT, CMD_PREVIOUS, CMD_MINIMAL, CMD_QUIT };
+    enum { CMD_OPEN = 1, CMD_PLAY_PAUSE, CMD_NEXT, CMD_PREVIOUS, CMD_PLAYER, CMD_QUIT };
     ThemedMenuSpec open_spec{ L"Open LightMusic", CMD_OPEN };
     open_spec.is_default = true;
     const std::vector<ThemedMenuSpec> specs = {
@@ -5634,7 +5710,7 @@ void App::show_tray_menu()
         { L"Next", CMD_NEXT },
         { L"Previous", CMD_PREVIOUS },
         { L"", 0, true },
-        { L"Minimal mode", CMD_MINIMAL, false, settings_.minimal_mode },
+        { L"Player mode", CMD_PLAYER, false, settings_.player_mode },
         { L"", 0, true },
         { L"Quit", CMD_QUIT },
     };
@@ -5648,7 +5724,7 @@ void App::show_tray_menu()
     case CMD_PLAY_PAUSE: toggle_play_pause(); break;
     case CMD_NEXT: next_track(); break;
     case CMD_PREVIOUS: prev_track(); break;
-    case CMD_MINIMAL: set_minimal_mode(!settings_.minimal_mode); break;
+    case CMD_PLAYER: set_player_mode(!settings_.player_mode); break;
     case CMD_QUIT: request_quit(); break;
     default: break;
     }

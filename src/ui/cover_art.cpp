@@ -177,44 +177,42 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
         return false;
     }
 
+    (void)theme;
     HBITMAP bitmap = lookup_or_schedule(path, std::min(w, h));
     if (bitmap == nullptr) {
         return false;
     }
 
-    // Rounded card: border ring + card fill. Kept as the frame around the art.
+    // Paint edge-to-edge over the current surface and clip to the rounded
+    // rect; no card/border ring so covers never get a pale halo on any row or
+    // pane background. The decoded thumbnail already fits this box, so a match
+    // blits 1:1 without a second resample.
     const int radius = std::max(0, canvas.s(corner_radius_logical));
-    const int edge = std::max(1, canvas.s(1));
-    canvas.ring(rect.left, rect.top, rect.right, rect.bottom, radius, edge, theme.border,
-                theme.card);
-
-    RECT inner{ rect.left + edge, rect.top + edge, rect.right - edge, rect.bottom - edge };
-    const int avail_w = rect_width(inner);
-    const int avail_h = rect_height(inner);
-    if (avail_w <= 0 || avail_h <= 0) {
-        return true;
-    }
+    const int avail_w = w;
+    const int avail_h = h;
 
     BITMAP bm{};
     if (GetObjectW(bitmap, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
         return true;
     }
 
-    // Center the thumbnail inside the inner rect, preserving its aspect ratio.
     const int bw = bm.bmWidth;
     const int bh = bm.bmHeight;
-    const double scale =
-        std::min(static_cast<double>(avail_w) / bw, static_cast<double>(avail_h) / bh);
-    int dw = std::clamp(static_cast<int>(std::lround(bw * scale)), 1, avail_w);
-    int dh = std::clamp(static_cast<int>(std::lround(bh * scale)), 1, avail_h);
+    int dw = bw;
+    int dh = bh;
+    if (bw > avail_w || bh > avail_h) {
+        const double scale =
+            std::min(static_cast<double>(avail_w) / bw, static_cast<double>(avail_h) / bh);
+        dw = std::clamp(static_cast<int>(std::lround(bw * scale)), 1, avail_w);
+        dh = std::clamp(static_cast<int>(std::lround(bh * scale)), 1, avail_h);
+    }
     const int ox = canvas.origin_x();
     const int oy = canvas.origin_y();
-    const int dx = inner.left + (avail_w - dw) / 2 - ox;
-    const int dy = inner.top + (avail_h - dh) / 2 - oy;
+    const int dx = static_cast<int>(rect.left) + (avail_w - dw) / 2 - ox;
+    const int dy = static_cast<int>(rect.top) + (avail_h - dh) / 2 - oy;
 
-    const int inner_radius = std::max(0, radius - edge);
-    HRGN rgn = CreateRoundRectRgn(inner.left - ox, inner.top - oy, inner.right - ox,
-                                  inner.bottom - oy, inner_radius * 2, inner_radius * 2);
+    HRGN rgn = CreateRoundRectRgn(rect.left - ox, rect.top - oy, rect.right - ox,
+                                  rect.bottom - oy, radius * 2, radius * 2);
     HDC target = canvas.dc();
     HDC mem = CreateCompatibleDC(target);
     if (mem != nullptr) {

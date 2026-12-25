@@ -48,7 +48,7 @@ with LightAPO when installed.
   - `artwork.*` - embedded cover-art extraction (ID3/FLAC/MP4/Ogg/WAV/AIFF).
   - `format.*` - duration, sizes, bitrate, sample rate formatting.
   - `settings.*` - `AppSettings` INI parse/format (`playlist_sidebar`,
-    `sidebar_width`, `playlist_sidebar_width`, `explorer_view`, `minimal_mode`,
+    `sidebar_width`, `playlist_sidebar_width`, `explorer_view`, `player_mode`,
     `visible_columns`, `imported_file`).
   - `youtube.*` - pure YouTube URL parsing, `youtube:<videoId>` track paths,
     yt-dlp listing parsing (JSON-escaped fields) and `youtube_playlists.txt`
@@ -109,8 +109,15 @@ with LightAPO when installed.
     keyboard/submenu behaviour; no classic square Win32 menus. The
     prompt/confirm dialogs (`playlist_prompt.*`) are borderless
     custom-caption windows with the same styling (never `MessageBoxW`).
-- Full | Minimal switch (`minimal_mode` in config.ini): Minimal shows the
-  play queue full-width only (no library/sidebar/search).
+- Player workspace (`player_mode` in config.ini): the single Full layout is
+  always the default; the toolbar `Player` button (or tray `Player mode`,
+  Ctrl+M) switches to a dedicated two-pane listening view: large rounded cover,
+  title/artist/album/metadata and clickable `Add to Liked Songs`/`Liked` chip on
+  the left, full-height Spotify-style queue table on the right; narrow windows
+  stack a compact cover strip above the queue. Player mode replaces the library
+  sidebar/search with a `Library` back button, has no library keyboard
+  shortcuts, and returns to Full when opening a folder/artist/album from a
+  queue menu. The old Full | Minimal toggle and `minimal_mode` setting are gone.
 - Drag-and-drop targets: queue, saved playlist row, library/imported files.
 - Right playlist context menu: `Open Folder` (folder view in main, or Explorer
   folder when Explorer mode is on) and `Open Album` (smart album view) for the
@@ -131,7 +138,10 @@ with LightAPO when installed.
   Title column with an accent folder glyph, bold name and `Folder`/root-path
   subtitle plus a right chevron, so mixed folders stay visually consistent.
   Explorer default sort is Title; folders stay before files. Right-clicking the
-  column header toggles column visibility (`visible_columns`).
+  column header toggles column visibility (`visible_columns`). Album/section
+  headers use only a subtle band + top border (no vertical rail); the accent
+  left rail belongs exclusively to the playing row (with equalizer bars and
+  accent title) so headers and now-playing rows stay visually distinct.
 - `third_party\stb_vorbis.c` - vendored Ogg Vorbis decoder (public domain/MIT).
 - `src\tests\` - `test_main.cpp`, `test_core.cpp`, `test_audio.cpp`.
 
@@ -206,7 +216,8 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   in several saved playlists or removed from several (`playlist_choice_data` /
   `apply_playlist_choice`), for local, YouTube and radio (Liked Songs only).
   The track context menu (including right-click on the row/art area) mirrors
-  Spotify's: Play, Play Next, Add to Queue, Add to Liked Songs, Add to
+  Spotify's: Play, Play Next, Add to Queue, Add to Liked Songs (or Remove from
+  Liked Songs when the clicked track is already liked), Add to
   Playlist / Add to YouTube Playlist submenu, Remove from Playlist when inside
   a saved playlist, Go to Artist / Go to Album / Open Folder for local tracks,
   Copy Link / Copy Path and Reveal in Explorer. The bottom-left transport
@@ -241,7 +252,7 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   existing configs on load (`layout_version=2`); they remain available in the
   column menu (`kVisibleColumnsAllowed`, `kYouTube*ColumnsAllowed`). The right
   `Playlist` sidebar uses the same two-line title/artist treatment and row
-  states (both compact and Minimal full-width table) but without album art.
+  states (both compact and Player full-width queue table) but without album art.
   `TrackList::set_youtube_mode(1|2|3)` adapts column presets (playlist:
   `# Title Playlist Duration`; playlist search:
   `# Playlist Link`; song search: `# Title Duration`) with
@@ -253,11 +264,7 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   advance to the next queue row, with a queue-length guard so all-failing
   queues stop cleanly instead of looping.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
-- Minimal mode keeps the toolbar search field (local filter; YouTube song or
-  playlist search in YouTube views; radio station search in Radio views; local
-  typing reveals the library pane) and adds a
-  `Columns` button opening the column selector for the visible table (library,
-  YouTube or queue). Radio search mirrors YouTube search:
+- Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab keeps
   `Search stations...` above `LightMusic Radios` / `Liked Songs`. Radio columns

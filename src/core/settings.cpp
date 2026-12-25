@@ -177,7 +177,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"playlist_sidebar_width", settings.playlist_sidebar_width);
     int_line(L"sort_numbered_first", settings.sort_numbered_first ? 1 : 0);
     int_line(L"explorer_view", settings.explorer_view ? 1 : 0);
-    int_line(L"minimal_mode", settings.minimal_mode ? 1 : 0);
+    int_line(L"player_mode", settings.player_mode ? 1 : 0);
     int_line(L"visible_columns",
              static_cast<long long>(settings.visible_columns & kVisibleColumnsAllowed));
     int_line(L"youtube_visible_columns",
@@ -307,8 +307,8 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_bool(value, true, settings.sort_numbered_first);
         } else if (key == L"explorer_view") {
             apply_bool(value, false, settings.explorer_view);
-        } else if (key == L"minimal_mode") {
-            apply_bool(value, false, settings.minimal_mode);
+        } else if (key == L"player_mode") {
+            apply_bool(value, false, settings.player_mode);
         } else if (key == L"visible_columns") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed)) {

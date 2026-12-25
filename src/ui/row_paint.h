@@ -50,10 +50,11 @@ inline void paint_row_background(Canvas& canvas, const Theme& theme, int left, i
 inline void paint_section_header(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                                  int left, int top, int right, int bottom, const std::wstring& label)
 {
+    // Section headers are just a subtle band + top border; the accent rail is
+    // reserved exclusively for the playing row so the two never read as the
+    // same marker. The label aligns with the row artwork/text inset.
     canvas.fill_rect(left, top + canvas.s(1), right, bottom - canvas.s(1), style_header_bg(theme));
     canvas.fill_rect(left, top + canvas.s(1), right, top + canvas.s(2), theme.border);
-    canvas.fill_rect(left + canvas.s(6), top + canvas.s(7), left + canvas.s(8),
-                     bottom - canvas.s(7), theme.accent);
     RECT lr{ left + canvas.s(14), top, right - canvas.s(8), bottom };
     canvas.text(fonts.small_strong, label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
 }

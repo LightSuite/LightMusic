@@ -30,4 +30,4 @@ struct PlaylistPickerResult {
 
 bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring& title,
                     const std::vector<PlaylistPickerItem>& items, bool allow_new, POINT anchor,
-                    PlaylistPickerResult& out);
+                    bool open_above_right, PlaylistPickerResult& out);

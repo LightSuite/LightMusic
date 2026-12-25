@@ -50,8 +50,7 @@ UI change as done based only on compilation or "it looked fine after a second".
 
 ### Column system (every table, every source)
 - **No table may ship with columns locked by default.** Every table gets drag
-  resize on header borders, a visibility menu (right-click header + `Columns`
-  button in Minimal), auto-fit/default widths, and per-view persistence in
+  resize on header borders, a visibility menu (right-click header), auto-fit/default widths, and per-view persistence in
   `AppSettings`. At least one column always stays visible.
 - Adapted presets and persistence keys:
   - Local library: `visible_columns` + `library_column_widths` (`# Title Album
@@ -93,8 +92,10 @@ UI change as done based only on compilation or "it looked fine after a second".
   popover (`Add to playlist`): search, `New playlist`, `Saved in` Liked Songs,
   `Your playlists`, multi-select toggles and Cancel/Done; Done applies all
   add/remove changes at once so a track can live in multiple playlists. The
-  right-click `Add to Liked Songs` item mirrors adding. Track context menus
-  include Play, Play Next, Add to Queue, Add to Liked Songs, Add to Playlist /
+  right-click `Add to Liked Songs` item mirrors adding and flips to `Remove
+  from Liked Songs` for tracks already liked (library, custom playlists, queue
+  and transport menus). Track context menus
+  include Play, Play Next, Add to Queue, Add/Remove from Liked Songs, Add to Playlist /
   Add to YouTube Playlist submenu, Remove from Playlist, Go to Artist / Go to
   Album / Open Folder (local), Copy Link/Path and Reveal in Explorer. The
   transport now-playing block shows the same green liked check and has a
@@ -108,10 +109,22 @@ UI change as done based only on compilation or "it looked fine after a second".
   px) with a rounded album-art thumbnail in `Title`, bold title above and
   small secondary artist/channel underneath; local artwork decodes on a
   background worker (`row_artwork.*`) and never blocks paint; YouTube/radio
-  use the themed note placeholder. The right `Playlist` sidebar (compact and
-  Minimal full-width) uses the same two-line title/artist rows and state
-  colors, without album art, and shows the green check indicator on rows that
-  are saved in Liked Songs.
+  use the themed note placeholder. Row thumbnails paint edge-to-edge with a
+  rounded clip (no card/border halo) and blit 1:1 from the decoded edge, so
+  hover/selected/alternating rows stay sharp and halo-free. The right `Playlist`
+  sidebar (compact and Player full-width queue table) uses the same two-line
+  title/artist rows and state colors, without album art; the full-width Player
+  queue reserves the same trailing action strip as the library table so the
+  liked check / hover `+` sits at the far right before the scrollbar (clicking
+  `+` adds to Liked Songs, clicking the check opens the multi-playlist picker,
+  and the queue context menu toggles Add/Remove from Liked Songs). The Player
+  Liked chip opens its playlist picker above-right of the chip (left aligned,
+  extending right) instead of dropping over the art/bottom edge. Section
+  headers are a subtle band + top border with no vertical rail; the accent
+  left rail is exclusive to the playing row (plus equalizer and accent title),
+  so album/section headers and the playing row are clearly differentiated. Player workspace: large cover + now-playing info +
+  Liked chip left, queue right; narrow windows stack the compact cover strip
+  above the queue.
 - **Playing or opening a search result never auto-saves it to the sidebar.**
   YouTube song results play on double-click and right-click offers
   Add to YouTube Playlist / New Playlist...; playlist results double-click to
@@ -152,7 +165,7 @@ UI change as done based only on compilation or "it looked fine after a second".
   glyph (`glyph::kPlaySolid`); radio/local rows tint their existing icon.
 - The currently playing row paints animated 3-bar equalizer bars beside the
   track number (never covering/replacing it) in both the main table
-  (`TrackList`) and the queue table (`PlaylistSidebar`, narrow and Minimal
+  (`TrackList`) and the queue table (`PlaylistSidebar`, narrow and Player
   full-width); paused/stopped rows show only their track number (never a play
   glyph). Animation ticks on the 100 ms timer and invalidates only the current
   row rects.
@@ -210,7 +223,7 @@ Run this for **every** UI change. Do not skip steps because a diff looks small.
      after moving away).
    - Right playlist: double-click row jumps, Delete removes, Clear empties.
    - Column system (any new view): drag-resize a column border, right-click the
-     header (and use `Columns` in Minimal), toggle columns off/on, verify
+     header, toggle columns off/on, verify
      reflow and persistence in config.ini; verify radio, YouTube playlist,
      YouTube search, local and queue tables all expose it.
    - Source search/save lifecycle (if touched): run a directory search, verify

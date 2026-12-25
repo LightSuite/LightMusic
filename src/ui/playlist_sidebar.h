@@ -30,7 +30,7 @@ struct PlaylistHit {
 
 // Right playlist sidebar: header ("PLAYLIST", track count, Clear button) plus
 // a dense virtual list of play queue entries (position, title, artist, time).
-// In full-width mode (Minimal player mode) it becomes the primary table with
+// In full-width mode (Player workspace) it becomes the primary queue table with
 // columns #, Title, Artist, Album, Duration and Format.
 class PlaylistSidebar {
 public:
@@ -79,6 +79,10 @@ public:
     RECT rows_rect() const;
     RECT full_column_rect(int column) const;
     RECT queue_row_rect(int queue_row) const;
+    // Full-width queue: inline liked check / hover "+" button right after the
+    // title (same liked-songs UX as the library rows).
+    RECT full_like_rect(int queue_row, const QueueRowModel& model) const;
+    int like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const;
     RECT clear_rect() const { return clear_rect_; }
     int visible_rows() const;
 
