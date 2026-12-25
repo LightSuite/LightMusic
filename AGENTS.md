@@ -124,7 +124,13 @@ with LightAPO when installed.
   natural file name, and labels sections with the folder leaf name.
 - Explorer (folder/path-first) mode is optional: toggled by
   `Library | Explorer` in the pane header, persisted as `explorer_view`
-  (default off); standard Library view stays the default. Right-clicking the
+  (default off); standard Library view stays the default. Explorer shares the
+  Library Spotify-style list and column set: track rows use the same two-line
+  Title cell (album art, bold title, artist underneath), row states, like
+  button and animated equalizer; folder rows use the same rounded tile in the
+  Title column with an accent folder glyph, bold name and `Folder`/root-path
+  subtitle plus a right chevron, so mixed folders stay visually consistent.
+  Explorer default sort is Title; folders stay before files. Right-clicking the
   column header toggles column visibility (`visible_columns`).
 - `third_party\stb_vorbis.c` - vendored Ogg Vorbis decoder (public domain/MIT).
 - `src\tests\` - `test_main.cpp`, `test_core.cpp`, `test_audio.cpp`.

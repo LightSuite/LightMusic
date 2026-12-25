@@ -53,10 +53,10 @@ enum TrackListColumn {
 
 constexpr uint32_t kAllColumnsMask = 0x1FFu;
 
-// Explorer column order: Name, Title, Artist, Album, Duration, Format,
-// Bitrate, Size (bits 0..7 of settings.visible_columns).
-constexpr int kExplorerColumnCount = 8;
-constexpr uint32_t kExplorerColumnsMask = 0xFFu;
+// Explorer shares the Library column set and default order so folder browsing
+// uses the same Spotify-style rows (Title with cover art, Album, Duration...).
+constexpr int kExplorerColumnCount = COL_COUNT;
+constexpr uint32_t kExplorerColumnsMask = kAllColumnsMask;
 
 // Maps between UI columns and TrackQuery::sort_column (0..5), -1 when unsortable.
 int track_sort_column_for_ui(int ui_column);

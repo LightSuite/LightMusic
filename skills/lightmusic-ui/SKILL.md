@@ -56,8 +56,11 @@ UI change as done based only on compilation or "it looked fine after a second".
 - Adapted presets and persistence keys:
   - Local library: `visible_columns` + `library_column_widths` (`# Title Album
     Duration Format Bitrate Size Path`; `Artist` is available in the menu but
-    hidden by default because artist renders under the title); Explorer:
-    `explorer_column_widths`.
+    hidden by default because artist renders under the title). Explorer uses
+    the same Library columns/style plus `explorer_column_widths`; its folder
+    rows render through the Title cell with the shared rounded accent tile,
+    bold name, subtitle and right chevron, and default sort is Title with
+    folders kept before files.
   - YouTube playlist: `youtube_visible_columns` + `youtube_column_widths`
     (`# Title Playlist Duration`; `Channel` hidden under the title).
   - YouTube playlist search: `youtube_search_visible_columns` +

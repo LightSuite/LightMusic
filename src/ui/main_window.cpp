@@ -3300,10 +3300,12 @@ void MainWindow::on_mouse_down(POINT pt)
         switch (hit.kind) {
         case TrackListHit::Header:
             if (hit.column >= 0) {
-                if (app_->explorer_mode())
-                    app_->explorer_toggle_sort(hit.column);
-                else
+                if (app_->explorer_mode()) {
+                    if (hit.column != COL_NUMBER)
+                        app_->explorer_toggle_sort(hit.column);
+                } else {
                     app_->toggle_sort(hit.column);
+                }
             }
             return;
         case TrackListHit::Row:
@@ -3467,7 +3469,8 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     }
     if (point_in(track_list_.bounds(), pt)) {
         const size_t count = app_->row_count();
-        if (track_list_.like_button_row_at(pt, count) >= 0)
+        const int like_row = track_list_.like_button_row_at(pt, count);
+        if (like_row >= 0 && app_->visible_track(like_row) != nullptr)
             return;
         const TrackListHit hit = track_list_.hit_test(pt, count);
         if (hit.kind == TrackListHit::Row) {
@@ -4845,16 +4848,14 @@ void MainWindow::show_column_menu(POINT screen_pt)
     if (!app_)
         return;
     const bool exp = app_->explorer_mode();
-    const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
+    const int ncols = COL_COUNT;
     const uint32_t mask = app_->settings().visible_columns;
-    const bool exp_mask_empty = (mask & kExplorerColumnsMask) == 0;
     enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001, CMD_DEFAULT_SORT = 1002 };
     std::vector<ThemedMenuSpec> specs;
     for (int c = 0; c < ncols; ++c) {
-        const bool checked = exp ? (exp_mask_empty ? c == 0 : (mask & track_list_column_bit(c)) != 0)
-                                 : (mask & track_list_column_bit(c)) != 0;
+        const bool checked = (mask & track_list_column_bit(c)) != 0;
         ThemedMenuSpec spec;
-        spec.text = exp ? explorer_column_label(c) : track_list_column_label(c);
+        spec.text = track_list_column_label(c);
         spec.id = c + 1;
         spec.checked = checked;
         specs.push_back(std::move(spec));
@@ -4881,20 +4882,10 @@ void MainWindow::show_column_menu(POINT screen_pt)
             app_->set_library_column_widths({});
     } else if (cmd >= 1 && cmd <= ncols) {
         const uint32_t bit = track_list_column_bit(cmd - 1);
-        uint32_t next = mask;
-        if (exp && exp_mask_empty) {
-            // Explorer falls back to Name when bits 0..7 are all clear.
-            next = (mask & ~kExplorerColumnsMask) | bit;
-        } else {
-            next = mask ^ bit;
-        }
+        const uint32_t next = mask ^ bit;
         // At least one column always stays visible.
-        if (exp) {
-            if ((next & kExplorerColumnsMask) != 0)
-                app_->set_visible_columns(next);
-        } else if (next != 0) {
+        if (next != 0)
             app_->set_visible_columns(next);
-        }
     }
 }
 

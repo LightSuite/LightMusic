@@ -64,6 +64,8 @@ void toggle_sort_state(int& column, bool& descending, int next_column)
 
 TrackSortKey explorer_sort_key(int column)
 {
+    // Explorer now shares the Library column order (# Title Artist Album
+    // Duration Format Bitrate Size Path).
     switch (column) {
     case 1: return TrackSortKey::Title;
     case 2: return TrackSortKey::Artist;
@@ -72,9 +74,10 @@ TrackSortKey explorer_sort_key(int column)
     case 5: return TrackSortKey::Format;
     case 6: return TrackSortKey::Bitrate;
     case 7: return TrackSortKey::Size;
+    case 8: return TrackSortKey::Path;
     case 0:
     default:
-        return TrackSortKey::Name;
+        return TrackSortKey::Title;
     }
 }
 
@@ -1547,7 +1550,7 @@ void App::switch_view(ViewStateSpec spec)
         explorer_root_.clear();
         explorer_folder_.clear();
         explorer_root_name_.clear();
-        explorer_sort_column_ = 0;
+        explorer_sort_column_ = 1; // Title, matching Library default
         explorer_sort_desc_ = false;
         explorer_entries_.clear();
     }
@@ -3456,7 +3459,7 @@ size_t App::explorer_file_count() const
 
 void App::explorer_toggle_sort(int column)
 {
-    if (column < 0 || column >= kExplorerColumnCount)
+    if (column <= COL_NUMBER || column >= COL_COUNT)
         return;
     toggle_sort_state(explorer_sort_column_, explorer_sort_desc_, column);
     recompute_explorer_entries();
@@ -3562,7 +3565,7 @@ void App::sort_explorer_entries()
                          const ExplorerEntry& ea = explorer_entries_[a];
                          const ExplorerEntry& eb = explorer_entries_[b];
                          int c = text_name_compare(ea.name, eb.name);
-                         if (column == 0 && desc)
+                         if (desc)
                              c = -c;
                          if (c != 0)
                              return c < 0;
@@ -4230,7 +4233,7 @@ void App::clear_playlist_order_backup()
 void App::reset_view_sort_default()
 {
     if (settings_.explorer_view) {
-        explorer_sort_column_ = 0;
+        explorer_sort_column_ = 1;
         explorer_sort_desc_ = false;
         recompute_explorer_entries();
         main_window_.on_view_changed(true, false);

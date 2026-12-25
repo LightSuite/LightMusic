@@ -576,7 +576,7 @@ private:
     std::wstring explorer_root_;
     std::wstring explorer_folder_;
     std::wstring explorer_root_name_;
-    int explorer_sort_column_ = 0; // 0 Name, 1 Title, 2 Artist, 3 Album, 4 Duration, 5 Format, 6 Bitrate, 7 Size
+    int explorer_sort_column_ = 1; // Library TrackListColumn index (1 = Title)
     bool explorer_sort_desc_ = false;
     int radio_sort_column_ = 0; // 0 Station, 4 Format
     bool radio_sort_desc_ = false;
