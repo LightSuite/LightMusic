@@ -122,13 +122,33 @@ not acceptable behavior.
 - Search/save UX is one shared lifecycle across sources (see UI skill): the
   search box transforms per source, searching/playing never auto-saves,
   YouTube search defaults to songs (`YouTubeSearchKind::Songs`) with a
-  `Songs | Playlists` pane-header switch, song results/tracks can be added to
+  toolbar `Songs | Playlists` switch, song results/tracks can be added to
   saved or newly-created local YouTube playlists (`local_<n>`, url `local`),
-  previews are unsaved (`youtube_preview_`), explicit
-  `Save`/`Rename`/`Delete` pane-header actions manage saved items, and
-  `Library | Explorer` appears only in local views. Any new online source
-  implements the whole lifecycle in one pass with tests; do not ship
-  per-source one-off variants.
+  previews are unsaved (`youtube_preview_`) and saved via `Save Playlist` in
+  the right queue sidebar header, saved YouTube playlists rename/remove from
+  the sidebar context menu, and `Library | Explorer` appears only in local
+  views. Any new online source implements the whole lifecycle in one pass with
+  tests; do not ship per-source one-off variants.
+- **Playback context & row actions:** use `App::play_visible_rows` for every
+  play trigger (Enter, double-click, context Play): Library/song-search single
+  -> one track; multi-select -> selected; local saved/YouTube playlist single
+  -> whole playlist at clicked track; radio -> one station. In YouTube playlist
+  search, row `+` calls `add_youtube_playlist(..., open_after=false)` so the
+  import saves in background without navigating and check state comes from
+  `youtube_playlist_index_for_url`, never from Liked/radio checks; playlist URLs
+  must never enter Liked Songs/user_radios. Menu labels/actions derive from
+  live liked state. Full matrix in `skills/lightmusic-ux-regression/SKILL.md`.
+- **Drag/artwork rendering invariants:** sidebar insertion line painting is
+  independent of `need_scrollbar_` (short YouTube lists have no scrollbar);
+  grip dots and `IDC_SIZEALL` are mandatory on both Local and YouTube playlist
+  rows. Row/cover art paints edge-to-edge with rounded clip, no card/border
+  ring, 1:1 blit from the decoded edge; visible-first row artwork workers.
+- **Safe live testing:** target only the specific LightMusic/picker HWND with
+  `PostMessageW`; never send keys/clicks to `GetForegroundWindow()` from test
+  scripts (it can hit OpenCode's stop control). Back up and restore user data
+  files mutated during tests; copy the fresh build to the installed exe path
+  and leave it running before reporting done. Release steps live in
+  `skills/lightmusic-release/SKILL.md`.
 - Playlist is the right sidebar; `Queue` is not a left source or a main view.
 - LightAPO integration is read-only (never write LightAPO files); opening
   LightAPO sends `WM_APP + 12` (`WM_SHOW_EXISTING`) so its own thread shows and

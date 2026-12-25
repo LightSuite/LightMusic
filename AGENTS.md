@@ -89,7 +89,7 @@ with LightAPO when installed.
   - `source_sidebar.*` - All Tracks, smart views (Artists/Albums/Genres),
     saved playlists, MUSIC FOLDERS tree.
   - `playlist_sidebar.*` - right-hand PLAYLIST queue sidebar and full-width
-    Playlist-only view in Minimal mode.
+    primary queue table in the Player workspace (`player_mode`).
   - `transport.*` - centered transport bar, hover glow, seek/volume
     (5-step snapping + percentage indicator), cover art, playlist toggle.
   - `cover_art.*` - rounded cover-art thumbnail widget over `artwork_cache`.
@@ -158,6 +158,41 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - `skills\lightmusic-ui\SKILL.md` - hard UI rules and the mandatory visual
   verification gate (resize/maximize/restore captures, held drag states, light/
   dark, cleanup). Any UI change is incomplete until that gate passes.
+- `skills\lightmusic-ux-regression\SKILL.md` - mandatory playback-context
+  matrix, liked/action semantics, save/playlist flows, drag affordances,
+  artwork/section-rail rules, live verification matrix and safe agent testing
+  rules (no global keys/clicks, backup/restore user data).
+- `skills\lightmusic-release\SKILL.md` - mandatory local + GitHub release
+  workflow (version/manifest bump, commits, push main, tag, CI/Release watch,
+  assets, installed exe verification). Run only when release is requested.
+
+## Session Guardrails (hard, from repeated UI iterations)
+
+- Every action row button must be **state- and view-aware**; never reuse
+  generic song logic for playlist URLs (YouTube playlist search `+` saves the
+  playlist in background without navigating; check opens it; it never enters
+  Liked Songs/radio). Same trailing action strip at far right across Library,
+  playlists, Player queue and right sidebar; menu labels/actions always derive
+  from live liked/saved state.
+- Playback context: Library/song-search single -> only that track; multi-select
+  -> only selected; local saved playlist and YouTube playlist (saved/preview)
+  single -> whole playlist at clicked track; radio -> one station. Enter,
+  double-click, Play Selected and context `Play` all share one helper.
+- Drag affordances are complete only with **both** the 2x3 grip dots (Local and
+  YouTube sidebar rows) **and** the accent insertion line, independent of
+  whether the tab needs a scrollbar, plus `IDC_SIZEALL` during drag. Test short
+  and scrolling lists and persistence; restore test order afterwards.
+- Header actions live with the surface they affect: Save Playlist for a preview
+  is in the right queue/sidebar header; saved YouTube playlists rename/remove
+  from the sidebar context menu (no Rename/Delete pane-header buttons).
+- Artwork paints edge-to-edge with rounded clip, no card/border ring and 1:1
+  blit from the thumbnail decoded at the target edge; visible-first worker pool
+  for row thumbs. Section headers have no vertical rail; the accent rail is
+  exclusive to the playing row and aligned across list and queue.
+- Do not invent decorative circles/glows; keep Player workspace (not Minimal)
+  as the only alternative layout. Any change in these areas runs the full
+  matrix in `skills\lightmusic-ux-regression\SKILL.md` in one pass and finishes
+  with the updated installed exe running.
 
 
 ## Rules
@@ -199,12 +234,20 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   query in the other mode. Song rows use `Track::path = youtube:<videoId>` and
   play on double-click; playlist rows use the canonical playlist URL and
   double-click opens the playlist as a **preview** (`youtube_preview_`, not
-  saved), with `Save Playlist` in the pane header (`save_youtube_preview()`).
+  saved), with `Save Playlist` in the right queue/sidebar header
+  (`save_youtube_preview()`).
   Song results/playlist tracks expose `Add to Liked Songs` and
   `Add to YouTube Playlist` (saved playlists + `New Playlist...`) in the
   context menu; new playlists are local (`local_<n>` id, url `local`, empty
   entries allowed) and persist in `youtube_playlists.txt`; saved playlists show
   `Rename...` / `Delete` and `Remove from Playlist` removes selected tracks.
+  In YouTube playlist search results the row action is Save Playlist: `+`
+  imports and saves the playlist without leaving the search results (so
+  several can be saved in a row), the check marks already-saved playlists and
+  clicking it opens that playlist; the context menu also offers `Save Playlist`.
+  Left-sidebar local/YouTube playlist rows show a 2x3 dot drag grip at the far
+  right as an affordance for drag reordering (it highlights in accent while
+  dragging).
   A built-in `Liked Songs` playlist (`local_liked`) is auto-created first in the
   YouTube list and protected from rename/delete. Each track row shows a
   neutral `+` only on hover at the right (before the scrollbar): clicking it
