@@ -1301,11 +1301,22 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
             canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
-            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            RECT lr{ r.left + S(38), r.top, r.right - S(66), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body, item.name, lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
+            const bool dragging = playlist_drag_active_ && playlist_drag_youtube_ &&
+                                  playlist_drag_from_ == static_cast<int>(row.youtube);
+            const COLORREF grip_color =
+                dragging ? theme.accent : ((selected || hot) ? theme.text : theme.text2);
+            const int gx = static_cast<int>(r.right) - S(19);
+            const int gy = static_cast<int>(r.top + r.bottom) / 2;
+            const int dot = std::max(1, S(1));
+            for (int col = 0; col < 2; ++col) {
+                for (int dy = -1; dy <= 1; ++dy)
+                    canvas.fill_circle(gx + col * S(4), gy + dy * S(4), dot, grip_color);
+            }
             break;
         }
         case Row::SectionSmart: {
@@ -1413,11 +1424,22 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
             canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
                         selected ? theme.text : theme.text2);
-            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            RECT lr{ r.left + S(38), r.top, r.right - S(66), r.bottom };
             canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
+            const bool dragging = playlist_drag_active_ && !playlist_drag_youtube_ &&
+                                  playlist_drag_from_ == static_cast<int>(row.playlist);
+            const COLORREF grip_color =
+                dragging ? theme.accent : ((selected || hot) ? theme.text : theme.text2);
+            const int gx = static_cast<int>(r.right) - S(19);
+            const int gy = static_cast<int>(r.top + r.bottom) / 2;
+            const int dot = std::max(1, S(1));
+            for (int col = 0; col < 2; ++col) {
+                for (int dy = -1; dy <= 1; ++dy)
+                    canvas.fill_circle(gx + col * S(4), gy + dy * S(4), dot, grip_color);
+            }
             break;
         }
         case Row::SectionFolders: {
@@ -1522,8 +1544,8 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         }
     }
 
-    if (need_scrollbar_) {
-        // Sidebar playlist drag-reorder insertion marker.
+    // Sidebar playlist drag-reorder insertion marker (independent of whether
+    // the current tab happens to need a scrollbar, e.g. short YouTube lists).
     if (playlist_drag_active_ && playlist_drag_drop_ >= 0) {
         int line_y = -1;
         int first_top = -1;
@@ -1557,7 +1579,8 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         }
     }
 
-    scrollbar::paint(canvas, theme, scrollbar_layout(), scrollbar_metrics(), scrollbar_hot_,
+    if (need_scrollbar_) {
+        scrollbar::paint(canvas, theme, scrollbar_layout(), scrollbar_metrics(), scrollbar_hot_,
                          scrollbar_drag_);
     }
 }

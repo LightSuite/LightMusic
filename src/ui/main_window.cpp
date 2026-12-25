@@ -3375,7 +3375,7 @@ void MainWindow::on_mouse_down(POINT pt)
                         app_->open_youtube_playlist(saved_index);
                     } else {
                         std::wstring error;
-                        if (!app_->add_youtube_playlist(track->path, &error) &&
+                        if (!app_->add_youtube_playlist(track->path, &error, false) &&
                             !error.empty()) {
                             app_->report_status_error(error);
                         }
@@ -4732,7 +4732,7 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             app_->play_visible_row(row);
         else if (cmd == CMD_SAVE) {
             std::wstring error;
-            if (!app_->add_youtube_playlist(copy.path, &error) && !error.empty())
+            if (!app_->add_youtube_playlist(copy.path, &error, false) && !error.empty())
                 app_->report_status_error(error);
         } else if (cmd == CMD_COPY_LINK) {
             app_->copy_to_clipboard(copy.path);
@@ -5706,6 +5706,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     }
     if (drag_ == DRAG_PLAYLIST_ROW)
         return playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
+    if (drag_ == DRAG_SIDEBAR_PLAYLIST)
+        return sidebar_playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
     if (drag_ != DRAG_NONE || list_pressed_)
         return IDC_HAND;
     const int id = control_at(pt);

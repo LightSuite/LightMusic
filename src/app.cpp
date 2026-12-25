@@ -2027,12 +2027,13 @@ void App::ensure_youtube_library(int index)
 }
 
 bool App::launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
-                                int replace_index, bool save)
+                                int replace_index, bool save, bool open_after)
 {
     auto state = std::make_shared<YouTubePendingImport>();
     state->id = playlist_id;
     state->replace_index = replace_index;
     state->save = save;
+    state->open_after = open_after;
     youtube_imports_.push_back(state);
     status_error_.clear();
     if (find_ytdlp_path().empty())
@@ -2061,7 +2062,8 @@ bool App::launch_youtube_import(const std::wstring& url, const std::wstring& pla
     return true;
 }
 
-bool App::add_youtube_playlist(const std::wstring& url, std::wstring* error_out)
+bool App::add_youtube_playlist(const std::wstring& url, std::wstring* error_out,
+                               bool open_after)
 {
     const YouTubeUrlInfo info = parse_youtube_url(url);
     if (!info.valid) {
@@ -2083,7 +2085,7 @@ bool App::add_youtube_playlist(const std::wstring& url, std::wstring* error_out)
             return false;
         }
     }
-    return launch_youtube_import(info.canonical_url, info.playlist_id, -1);
+    return launch_youtube_import(info.canonical_url, info.playlist_id, -1, true, open_after);
 }
 
 void App::refresh_youtube_playlist(int index)
@@ -5215,6 +5217,7 @@ void App::drain_youtube_imports()
         const std::shared_ptr<YouTubePendingImport> state = *it;
         bool ok = false;
         bool save = true;
+        bool open_after = true;
         int replace_index = -1;
         YouTubePlaylist playlist;
         std::wstring error;
@@ -5226,6 +5229,7 @@ void App::drain_youtube_imports()
             }
             ok = state->ok;
             save = state->save;
+            open_after = state->open_after;
             replace_index = state->replace_index;
             playlist = std::move(state->playlist);
             error = std::move(state->error);
@@ -5291,7 +5295,7 @@ void App::drain_youtube_imports()
             ensure_youtube_library(open_index);
             recompute_view();
             main_window_.on_view_changed(false, true);
-        } else if (replace_index < 0 && open_index >= 0) {
+        } else if (replace_index < 0 && open_index >= 0 && open_after) {
             open_youtube_playlist(open_index);
         }
         main_window_.on_playback_changed();
