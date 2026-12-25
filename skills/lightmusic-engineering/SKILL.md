@@ -17,6 +17,48 @@ not acceptable behavior.
 4. After editing: build, run tests, run the app, verify visually (see UI skill),
    leave the latest build running.
 
+## Context Zoom (hard method)
+
+Two lenses; using the wrong one is how shared-infrastructure regressions ship.
+
+- **Zoom in**: smallest repro, exact call site, verify locally before editing.
+  Use for well-localized defects (wrong constant, missing bounds check).
+- **Zoom out**: before editing shared infrastructure (text/layout caches,
+  format registry, paint pipeline, `layout()`), enumerate every consumer and
+  writer of the shared state and re-check their invariants:
+  - *Aliasing across nested calls*: never hold a pointer/reference into a
+    container (`g_formats` entries, cache buckets) across a nested call that
+    can mutate it (`get_format` swap/push_back+realloc during ellipsis trim
+    in `text_draw` silently retargeted the caller's `FormatEntry*` to a NEAR
+    format — every trimmed cell top-aligned). Copy the needed value (COM
+    pointer, scalar) before nested calls, or re-fetch after. Reordering a
+    registry (move-to-front) is a semantics change for every holder.
+  - *Cache-key completeness*: keys must include every input dimension that
+    changes the artifact unless the difference is provably compensated at
+    use. Verified cases: layout-cache width may be dropped only with integer
+    origin compensation (phase-preserving); layout height must stay in the
+    key (cross-context reuse, subtitle vs full-row cell, misplaced glyphs).
+  - *Color-space identity*: cached rasterized text must be composited in the
+    same space the renderer blends in. DirectWrite ClearType blends in
+    linear light; extracting coverage from white-on-black and blending in
+    gamma space produced rainbow fringes. The verified model is sRGB
+    piecewise: capture black-on-white, `cov_lin = 1 - decode_srgb(px)`,
+    composite `encode(fg_lin*cov + dst_lin*(1-cov))` (max error 2/255 vs the
+    direct render; gamma-space extraction measured 58/255).
+- Symptom in several unrelated surfaces at once ⇒ shared layer, zoom out.
+  Symptom in exactly one place ⇒ zoom in. Audit all consumers of a shared
+  layer before shipping a change to it.
+- Levels: N0 pixel/line · N1 function/component · N2 module/pipeline ·
+  N3 global state/config/caches/registries · N4 OS/drivers/hardware/network.
+  Declare the current level in the diagnosis log; one hypothesis + prediction
+  at a time, cheapest refuting test first, revert on refutation.
+- Mandatory zoom-out triggers: 2 failed attempts at one level; a measurement
+  contradicts the local code; the fix needs magic numbers/sleeps/special
+  cases; works isolated, fails integrated; same symptom elsewhere; previous
+  fix moved the problem. Closure requires the full causal chain
+  (cause → mechanism → symptom) plus a regression test at the cause's level;
+  after 3 zoom-outs without progress, stop and hand over the log.
+
 ## Layout and Resize Invariants (hard)
 
 1. **One source of truth for geometry.** Every rect used by paint, hit-test,
