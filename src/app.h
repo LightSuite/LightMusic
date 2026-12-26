@@ -720,6 +720,7 @@ private:
     bool pending_play_youtube_ = false;
     bool pending_play_youtube_stream_ = false; // pending open is a stream URL
     int stream_resolve_retries_ = 0;
+    double pending_stream_resume_sec_ = 0.0; // >0: resume re-resolved stream here
     // Currently-playing YouTube stream (URL + id); empty when not streaming.
     std::wstring youtube_stream_url_;
     std::wstring youtube_stream_id_;

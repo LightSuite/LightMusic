@@ -87,7 +87,24 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   catches up (10 s failsafe, cleared on track change/stop). State
   committed on `main` for the round-2 external review; zip with
   player.h/main.cpp/playlist/session_store/util/track_list/gfx at
-  `Desktop\LightMusic-round2.zip`.
+  `Desktop\LightMusic-round2.zip`. ROUND 3 (round-2 feedback applied,
+  external reviewer out of quota): seek commits ONCE on mouse-up (press
+  and 100 ms drag commits removed — they relaunched ffmpeg repeatedly
+  and favoured upstream 403s); `Player::seek` publishes the target
+  position immediately and the render loop does not overwrite it while
+  a seek is requested/pending (thumb fixed at the source); mid-stream
+  403/error now re-resolves and resumes at the same position (max 2,
+  `pending_stream_resume_sec_`) instead of skipping the track; Quit
+  uses `TerminateProcess` (ExitProcess DLL teardown could hang on
+  cut-mid-flight threads and leave a windowless zombie blocking the
+  single-instance check). Search box normalized to a single
+  anchor+caret selection state with mouse drag-select (type replaces,
+  Backspace/Delete delete, arrows collapse, Shift+arrows extend,
+  Ctrl+A all, double-click word); `search_all_selected_` deleted.
+  Next step if pursued: single playback session (B5) — one request
+  object carrying URL + User-Agent + duration + start position;
+  kills the extra ffmpeg duration probe, the global UA variable, and
+  the A→B→A stale-cancelled-work case.
 - 2026-12-26 — uncommitted. Files: `src/ui/source_sidebar.h/.cpp`,
   `src/ui/main_window.h/.cpp`, `AGENTS.md`, `skills/lightmusic-ui/SKILL.md`.
   MUSIC FOLDERS multi-select for playback (hold-drag range, Ctrl toggle,

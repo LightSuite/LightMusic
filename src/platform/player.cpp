@@ -1075,7 +1075,7 @@ struct Player::Impl {
                 if (pos < 0.0)
                     pos = 0.0;
                 std::lock_guard<std::mutex> lk(m_);
-                if (state_ != PlayerState::Stopped) {
+                if (state_ != PlayerState::Stopped && !req_seek_ && !pending_seek_) {
                     if (duration_ > 0.0 && pos > duration_)
                         pos = duration_;
                     position_ = pos;
@@ -1270,6 +1270,10 @@ bool Player::seek(double seconds)
         seconds = impl_->duration_;
     impl_->req_seek_ = true;
     impl_->req_seek_sec_ = seconds;
+    // Report the destination immediately: the worker only republishes the
+    // true position after the (possibly slow) decoder relaunch, and the
+    // seek bar would otherwise paint the stale pre-seek position meanwhile.
+    impl_->position_ = seconds;
     impl_->cv_.notify_all();
     return true;
 }

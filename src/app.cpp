@@ -915,7 +915,11 @@ void App::request_quit()
         main_window_.destroy();
     // The window is gone; exit now. Waiting for player/scan threads could
     // hang forever on a stuck network read (see ~Player: detach + leak).
-    ExitProcess(0);
+    // TerminateProcess, not ExitProcess: everything is already saved, and
+    // ExitProcess runs DLL teardown that can hang on threads cut mid-flight,
+    // leaving a windowless zombie that blocks the next launch (single-
+    // instance check in main.cpp).
+    TerminateProcess(GetCurrentProcess(), 0);
 }
 
 void App::on_main_destroyed()
@@ -5715,12 +5719,19 @@ void App::drain_youtube_streams()
         pending_play_youtube_stream_ = true;
         pending_youtube_id_.clear();
         pending_play_path_ = done.url;
-        pending_restore_path_.clear();
-        pending_restore_sec_ = 0.0;
+        // Mid-stream-error resume: seek the fresh stream to the position
+        // where the old one died (restore-seek runs on open completion).
+        // stream_restart_count_ intentionally survives so resumes stay
+        // bounded; fresh plays (resume sec 0) reset it below.
+        pending_restore_path_ = pending_stream_resume_sec_ > 0.0 ? done.url : std::wstring();
+        pending_restore_sec_ = pending_stream_resume_sec_;
+        const bool resumed = pending_stream_resume_sec_ > 0.0;
+        pending_stream_resume_sec_ = 0.0;
         youtube_stream_url_ = done.url;
         youtube_stream_id_ = done.id;
         youtube_download_retries_ = 0;
-        stream_restart_count_ = 0;
+        if (!resumed)
+            stream_restart_count_ = 0;
         stream_last_pos_ = -1.0;
         status_error_.clear();
         status_note_.clear();
@@ -6346,6 +6357,8 @@ void App::on_timer()
                             pending_play_youtube_stream_ = false;
                             pending_youtube_id_ = yt_id;
                             pending_play_path_ = cur->path;
+                            // Keep a mid-stream resume position across re-resolves.
+                            pending_stream_resume_sec_ = restore_sec;
                             status_note_ = L"Retrying YouTube stream...";
                             start_youtube_stream(yt_id);
                             update_current_row();
@@ -6454,6 +6467,23 @@ void App::on_timer()
                     pending_restore_sec_ = info.position_sec;
                     apply_audio_settings();
                     player_.play_file_async(cached);
+                    update_current_row();
+                    main_window_.on_playback_changed();
+                } else if (!yt_id.empty() && stream_restart_count_ < 2) {
+                    // Mid-stream failure (e.g. 403 after a seek): resolve a
+                    // fresh URL and resume at the same position.
+                    ++stream_restart_count_;
+                    status_error_.clear();
+                    last_player_error_.clear();
+                    pending_play_ = true;
+                    pending_play_radio_ = false;
+                    pending_play_youtube_ = true;
+                    pending_play_youtube_stream_ = false;
+                    pending_youtube_id_ = yt_id;
+                    pending_play_path_ = cur->path;
+                    pending_stream_resume_sec_ = info.position_sec;
+                    status_note_ = L"Retrying YouTube stream...";
+                    start_youtube_stream(yt_id);
                     update_current_row();
                     main_window_.on_playback_changed();
                 } else {

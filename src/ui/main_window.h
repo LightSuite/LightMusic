@@ -223,6 +223,7 @@ private:
     void set_search_focus(bool focused);
     RECT search_text_rect() const;
     int search_caret_at(POINT pt) const;
+    bool search_selection(int& lo, int& hi) const; // [lo,hi) range, false if collapsed
     const wchar_t* cursor_for_point(POINT pt) const;
 
     // Track list selection and marquee.
@@ -360,8 +361,9 @@ private:
     double seek_preview_duration_ = 0.0; // duration at commit; mismatch clears preview
     ULONGLONG seek_preview_deadline_ms_ = 0; // failsafe: drop preview after this tick
     bool search_focused_ = false;
-    bool search_all_selected_ = false; // whole search text selected (dbl-click / Ctrl+A)
-    int search_caret_ = 0; // caret index (UTF-16 units) into search_box_text()
+    int search_anchor_ = -1; // selection anchor index; -1 = collapsed at caret
+    int search_caret_ = 0; // active caret index (UTF-16 units) into search_box_text()
+    bool search_select_dragging_ = false; // mouse held down inside the search box
     bool playlist_active_ = false;
     bool player_stacked_ = false; // Player workspace stacks now-playing above the queue
     mutable CoverArt player_art_;
@@ -414,7 +416,6 @@ private:
 
     // Volume percentage indicator timeout (GetTickCount64 deadline).
     uint64_t volume_indicator_until_ms_ = 0;
-    uint64_t last_seek_commit_ms_ = 0;
     uint64_t last_splitter_layout_ms_ = 0; // coalesces splitter-drag relayouts
     uint64_t last_resize_paint_ms_ = 0;    // coalesces WM_SIZE repaints during window-edge drags
     int timer_interval_ms_ = 100;

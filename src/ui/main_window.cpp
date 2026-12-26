@@ -2271,12 +2271,21 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                                                       : L"Search library"));
             canvas.text(fonts_.subtitle, placeholder, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
         } else {
-            if (search_all_selected_ && focused) {
-                const SIZE fs = canvas.text_size(fonts_.subtitle, filter);
+            int sel_lo = 0, sel_hi = 0;
+            if (focused && search_selection(sel_lo, sel_hi)) {
+                const SIZE fs_lo = sel_lo == 0
+                                       ? SIZE{ 0, 0 }
+                                       : canvas.text_size(fonts_.subtitle,
+                                                          filter.substr(0, static_cast<size_t>(sel_lo)));
+                const SIZE fs_hi = canvas.text_size(fonts_.subtitle,
+                                                    filter.substr(0, static_cast<size_t>(sel_hi)));
+                const int avail_w =
+                    std::max(0, static_cast<int>(tr.right - tr.left));
+                const int sel_left = tr.left + std::min(static_cast<int>(fs_lo.cx), avail_w);
                 const int sel_right =
-                    std::min(tr.right, tr.left + static_cast<int>(fs.cx) + S(2));
-                if (sel_right > tr.left)
-                    canvas.fill_rect(tr.left, rc_search_.top + S(5), sel_right,
+                    tr.left + std::min(static_cast<int>(fs_hi.cx) + S(2), avail_w);
+                if (sel_right > sel_left)
+                    canvas.fill_rect(sel_left, rc_search_.top + S(5), sel_right,
                                      rc_search_.bottom - S(5),
                                      blend_color(theme.control, theme.accent, 0.45));
             }
@@ -2284,10 +2293,8 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
         }
 
         if (focused) {
-            const int caret = search_all_selected_
-                                  ? static_cast<int>(filter.size())
-                                  : std::clamp(search_caret_, 0,
-                                               static_cast<int>(filter.size()));
+            const int caret = std::clamp(search_caret_, 0,
+                                         static_cast<int>(filter.size()));
             SIZE fs = caret == 0 ? SIZE{ 0, 0 }
                                  : canvas.text_size(fonts_.subtitle,
                                                     filter.substr(0, static_cast<size_t>(caret)));
@@ -3058,6 +3065,8 @@ void MainWindow::activate_control(int id)
         } else {
             app_->clear_filter();
         }
+        search_anchor_ = -1;
+        search_caret_ = 0;
         break;
     case ID_CHIP:
         app_->open_lightapo();
@@ -3399,6 +3408,7 @@ void MainWindow::reset_interaction_state(unsigned flags)
     if (flags & kResetDrag) {
         if (drag_ == DRAG_SIDEBAR_PLAYLIST)
             sidebar_.set_playlist_drag(false, false, -1, -1);
+        search_select_dragging_ = false;
         drag_ = DRAG_NONE;
         drag_column_ = -1;
         playlist_drag_started_ = false;
@@ -3475,15 +3485,30 @@ int MainWindow::search_caret_at(POINT pt) const
     return caret;
 }
 
+bool MainWindow::search_selection(int& lo, int& hi) const
+{
+    lo = hi = 0;
+    if (search_anchor_ < 0)
+        return false;
+    const int size = static_cast<int>(search_box_text().size());
+    const int a = std::clamp(search_anchor_, 0, size);
+    const int c = std::clamp(search_caret_, 0, size);
+    lo = std::min(a, c);
+    hi = std::max(a, c);
+    return hi > lo;
+}
+
 void MainWindow::set_search_focus(bool focused)
 {
     if (!focused)
-        search_all_selected_ = false;
+        search_anchor_ = -1;
     if (search_focused_ == focused)
         return;
     search_focused_ = focused;
-    if (focused)
+    if (focused) {
         search_caret_ = static_cast<int>(search_box_text().size());
+        search_anchor_ = -1;
+    }
     if (hwnd_)
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
 }
@@ -3597,11 +3622,12 @@ void MainWindow::on_mouse_down(POINT pt)
     }
 
     if (point_in(rc_search_, pt)) {
+        // Press places the caret/selection anchor; holding and dragging
+        // extends the selection (handled in on_mouse_move).
         set_search_focus(true);
-        // Single click places the caret at the click point (and drops any
-        // select-all from an earlier double-click).
-        search_all_selected_ = false;
-        search_caret_ = search_caret_at(pt);
+        search_caret_ = search_anchor_ = search_caret_at(pt);
+        search_select_dragging_ = true;
+        SetCapture(hwnd_);
         if (hwnd_)
             InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         return;
@@ -4118,11 +4144,12 @@ void MainWindow::on_mouse_down(POINT pt)
         const TransportControl c = transport_.hit_test(pt, st);
         if (c == TransportControl::SeekTrack) {
             if (st.player_state != PlayerState::Stopped && st.duration_sec > 0.0) {
+                // Preview only: the real seek commits once on mouse up.
+                // Seeking on press (and repeatedly while dragging) relaunches
+                // the decoder again and again, favouring upstream 403s.
                 drag_ = DRAG_SEEK;
                 seek_drag_fraction_ = transport_.seek_fraction_at(pt.x);
                 SetCapture(hwnd_);
-                app_->seek_to(transport_.seek_fraction_at(pt.x) * st.duration_sec);
-                last_seek_commit_ms_ = GetTickCount64();
                 hover_transport_ = c;
                 invalidate_transport();
             }
@@ -4161,11 +4188,22 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         return;
     if (point_in(rc_search_, pt)) {
         set_search_focus(true);
-        // Double-click selects all search text (type to replace, Backspace
-        // or Delete to clear it in one keystroke).
-        if (!search_box_text().empty()) {
-            search_all_selected_ = true;
-            search_caret_ = static_cast<int>(search_box_text().size());
+        // Double-click selects the word (run of spaces or non-spaces)
+        // under the pointer.
+        const std::wstring& t = search_box_text();
+        const int size = static_cast<int>(t.size());
+        if (size > 0) {
+            int idx = search_caret_at(pt);
+            if (idx >= size)
+                idx = size - 1;
+            const bool space = t[static_cast<size_t>(idx)] == L' ';
+            int lo = idx, hi = idx + 1;
+            while (lo > 0 && (t[static_cast<size_t>(lo - 1)] == L' ') == space)
+                --lo;
+            while (hi < size && (t[static_cast<size_t>(hi)] == L' ') == space)
+                ++hi;
+            search_anchor_ = lo;
+            search_caret_ = hi;
             if (hwnd_)
                 InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         }
@@ -4235,6 +4273,13 @@ void MainWindow::on_mouse_move(POINT pt)
 {
     if (!app_)
         return;
+
+    if (search_select_dragging_) {
+        search_caret_ = search_caret_at(pt);
+        if (hwnd_)
+            InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+        return;
+    }
 
     if (list_pressed_) {
         if (!marquee_active_) {
@@ -4311,14 +4356,8 @@ void MainWindow::on_mouse_move(POINT pt)
     case DRAG_SEEK: {
         const TransportState st = app_->transport_state();
         if (st.player_state != PlayerState::Stopped && st.duration_sec > 0.0) {
-            const uint64_t now = GetTickCount64();
+            // Preview only while dragging; seek once on mouse up.
             seek_drag_fraction_ = transport_.seek_fraction_at(pt.x);
-            // Throttle real decoder/WASAPI seeks while dragging; the final
-            // position is committed on mouse up.
-            if (now - last_seek_commit_ms_ >= 100) {
-                app_->seek_to(seek_drag_fraction_ * st.duration_sec);
-                last_seek_commit_ms_ = now;
-            }
             hover_transport_ = TransportControl::SeekTrack;
             invalidate_transport();
         }
@@ -4455,6 +4494,14 @@ void MainWindow::on_mouse_up(POINT pt)
     if (!app_)
         return;
 
+    if (search_select_dragging_) {
+        // End of a search-box select drag; the selection itself stays.
+        search_select_dragging_ = false;
+        if (GetCapture() == hwnd_)
+            ReleaseCapture();
+        return;
+    }
+
     if (caption_pressed_ != 0) {
         const int pressed = caption_pressed_;
         caption_pressed_ = 0;
@@ -4518,7 +4565,6 @@ void MainWindow::on_mouse_up(POINT pt)
                 seek_preview_deadline_ms_ = GetTickCount64() + 10000;
                 app_->seek_to(seek_drag_fraction_ * st.duration_sec);
             }
-            last_seek_commit_ms_ = 0;
             app_->persist_session();
         } else if (finished == DRAG_LIST_THUMB) {
             track_list_.set_scrollbar_active(false, false);
@@ -4878,7 +4924,7 @@ void MainWindow::on_key_down(WPARAM vk)
         if (vk == 'A') {
             if (search_focused_) {
                 if (!search_box_text().empty()) {
-                    search_all_selected_ = true;
+                    search_anchor_ = 0;
                     search_caret_ = static_cast<int>(search_box_text().size());
                     if (hwnd_)
                         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
@@ -4901,7 +4947,7 @@ void MainWindow::on_key_down(WPARAM vk)
         const bool youtube_search = app_->youtube_view_active();
         const bool radio_search = app_->radio_view_active();
         auto set_search_text = [&](const std::wstring& text) {
-            search_all_selected_ = false;
+            search_anchor_ = -1;
             if (youtube_search) {
                 app_->set_youtube_query(text);
                 on_filter_edited();
@@ -4926,12 +4972,16 @@ void MainWindow::on_key_down(WPARAM vk)
         }
         if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END) {
             const int size = static_cast<int>(search_box_text().size());
+            const bool extend = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            const int caret_before = search_caret_;
+            int sel_lo = 0, sel_hi = 0;
+            const bool sel = search_selection(sel_lo, sel_hi);
             if (vk == VK_HOME) {
                 search_caret_ = 0;
             } else if (vk == VK_END) {
                 search_caret_ = size;
-            } else if (search_all_selected_) {
-                search_caret_ = vk == VK_LEFT ? 0 : size;
+            } else if (sel && !extend) {
+                search_caret_ = vk == VK_LEFT ? sel_lo : sel_hi;
             } else if (vk == VK_LEFT && search_caret_ > 0) {
                 const std::wstring& t = search_box_text();
                 search_caret_ -= (search_caret_ >= 2 && t[search_caret_ - 1] >= 0xDC00 &&
@@ -4949,18 +4999,19 @@ void MainWindow::on_key_down(WPARAM vk)
                                      ? 2
                                      : 1;
             }
-            if (search_all_selected_ ||
-                vk == VK_LEFT || vk == VK_RIGHT || vk == VK_HOME || vk == VK_END) {
-                search_all_selected_ = false;
-                if (hwnd_)
-                    InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
-            }
+            search_anchor_ =
+                extend ? (search_anchor_ >= 0 ? search_anchor_ : caret_before) : -1;
+            if (hwnd_)
+                InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
             return;
         }
         if (vk == VK_BACK) {
-            if (search_all_selected_) {
-                set_search_text(std::wstring());
-                search_caret_ = 0;
+            int sel_lo = 0, sel_hi = 0;
+            if (search_selection(sel_lo, sel_hi)) {
+                std::wstring text = search_box_text();
+                text.erase(static_cast<size_t>(sel_lo), static_cast<size_t>(sel_hi - sel_lo));
+                search_caret_ = sel_lo;
+                set_search_text(text);
                 return;
             }
             if (search_caret_ > 0) {
@@ -4978,10 +5029,12 @@ void MainWindow::on_key_down(WPARAM vk)
             return;
         }
         if (vk == VK_DELETE) {
-            if (search_all_selected_) {
-                if (!search_box_text().empty())
-                    set_search_text(std::wstring());
-                search_caret_ = 0;
+            int sel_lo = 0, sel_hi = 0;
+            if (search_selection(sel_lo, sel_hi)) {
+                std::wstring text = search_box_text();
+                text.erase(static_cast<size_t>(sel_lo), static_cast<size_t>(sel_hi - sel_lo));
+                search_caret_ = sel_lo;
+                set_search_text(text);
             } else if (search_caret_ < static_cast<int>(search_box_text().size())) {
                 std::wstring text = search_box_text();
                 int erase = 1;
@@ -5135,18 +5188,18 @@ void MainWindow::on_char(WPARAM ch)
     const bool youtube_search = app_->youtube_view_active();
     const bool radio_search = app_->radio_view_active();
     std::wstring text = search_box_text();
-    if (search_all_selected_) {
-        // Typing replaces the whole selection.
-        text.assign(1, c);
-        search_all_selected_ = false;
-        search_caret_ = 1;
-    } else {
-        if (text.size() >= 160)
-            return;
-        search_caret_ = std::clamp(search_caret_, 0, static_cast<int>(text.size()));
-        text.insert(static_cast<size_t>(search_caret_), 1, c);
-        ++search_caret_;
+    int sel_lo = 0, sel_hi = 0;
+    if (search_selection(sel_lo, sel_hi)) {
+        // Typing replaces the selection.
+        text.erase(static_cast<size_t>(sel_lo), static_cast<size_t>(sel_hi - sel_lo));
+        search_caret_ = sel_lo;
+        search_anchor_ = -1;
     }
+    if (text.size() >= 160)
+        return;
+    search_caret_ = std::clamp(search_caret_, 0, static_cast<int>(text.size()));
+    text.insert(static_cast<size_t>(search_caret_), 1, c);
+    ++search_caret_;
     if (youtube_search) {
         app_->set_youtube_query(text);
     } else if (radio_search) {
