@@ -426,8 +426,12 @@ void MainWindow::show(bool maximized)
 
 void MainWindow::hide()
 {
-    if (hwnd_)
+    if (hwnd_) {
         ShowWindow(hwnd_, SW_HIDE);
+        // Hidden in the tray: drop the retained full-window DIB and its
+        // DirectWrite target instead of holding them until the next show.
+        Canvas::release_thread_cache();
+    }
 }
 
 bool MainWindow::is_visible() const
@@ -2672,7 +2676,8 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     const int dw = static_cast<int>(clip.right - clip.left);
     const int dh = static_cast<int>(clip.bottom - clip.top);
     Canvas canvas;
-    if (!canvas.begin(target, dw, dh, theme.bg, dpi_, clip.left, clip.top))
+    if (!canvas.begin(target, dw, dh, theme.bg, dpi_, clip.left, clip.top,
+                      dw == width && dh == height))
         return;
 
     auto hits = [&](const RECT& r) {
@@ -6378,6 +6383,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     }
 
     case WM_SIZE:
+        if (wparam == SIZE_MINIMIZED)
+            Canvas::release_thread_cache();
         if (wparam != SIZE_MINIMIZED) {
             client_w_ = LOWORD(lparam);
             client_h_ = HIWORD(lparam);

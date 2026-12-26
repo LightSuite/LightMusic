@@ -19,6 +19,24 @@ struct ArtworkBlob;
 struct IWICImagingFactory;
 struct Track;
 
+// Shared thumbnail edge buckets: UI surfaces snap their requested edge up to
+// one of these sizes before lookup, so nearby sizes (DPI steps, resize
+// intermediates) share one decoded bitmap instead of one entry per exact
+// pixel size. Edges up to 128 are returned exact: resampling a 64/128 bucket
+// down to a small thumbnail aliases against the exact-edge decode. The cache
+// itself keys by the exact edge it is given.
+inline int artwork_bucket_edge(int edge_px)
+{
+    const int edge = edge_px < 16 ? 16 : (edge_px > 1024 ? 1024 : edge_px);
+    if (edge <= 128)
+        return edge;
+    if (edge <= 256)
+        return 256;
+    if (edge <= 512)
+        return 512;
+    return 1024;
+}
+
 // Decodes cover art into small HBITMAP thumbnails for the custom-drawn UI,
 // with a bounded LRU cache. Embedded artwork (via core/artwork) wins; when a
 // track has none (or its embedded image fails to decode), a conventional
@@ -32,9 +50,9 @@ struct Track;
 //     alias entry pointing at that shared bitmap for fast repeat lookups.
 //
 // Ownership: every HBITMAP returned here is owned by the cache. It stays valid
-// until clear(), cache destruction or LRU eviction (48 entries); callers must
-// not DeleteObject it and must not hold it across other lookups that may evict
-// it.
+// until clear(), cache destruction or LRU eviction (bounded by the entry cap
+// passed to the constructor, 256 by default); callers must not DeleteObject
+// it and must not hold it across other lookups that may evict it.
 //
 // Pixel format: top-down 32bpp BI_RGB DIB section (CreateDIBSection) with
 // premultiplied BGRA pixels, ready for AlphaBlend with AC_SRC_ALPHA or
@@ -46,7 +64,9 @@ struct Track;
 // return nullptr gracefully.
 class ArtworkCache {
 public:
-    ArtworkCache();
+    // max_entries bounds the LRU (0 is clamped to 1). Single-track surfaces
+    // construct with a small cap; the row cache keeps the 256 default.
+    explicit ArtworkCache(size_t max_entries = 256);
     ~ArtworkCache();
     ArtworkCache(const ArtworkCache&) = delete;
     ArtworkCache& operator=(const ArtworkCache&) = delete;
@@ -126,5 +146,6 @@ private:
 
     EntryList entries_; // most recently used first
     EntryMap map_;
+    size_t max_entries_ = 256;
     IWICImagingFactory* factory_ = nullptr;
 };

@@ -42,6 +42,9 @@ int rect_height(const RECT& r)
 } // namespace
 
 CoverArt::CoverArt()
+    // Single-track surface (transport, Player cover, tray tile): a handful of
+    // recent tracks is plenty, unlike the 256-entry row cache.
+    : cache_(16)
 {
     worker_ = std::thread([this]() { worker_main(); });
 }
@@ -132,6 +135,7 @@ void CoverArt::drain_results()
 
 HBITMAP CoverArt::lookup_or_schedule(const std::wstring& path, int edge_px)
 {
+    edge_px = artwork_bucket_edge(edge_px);
     drain_results();
     if (path.empty())
         return nullptr;

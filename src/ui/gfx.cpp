@@ -142,10 +142,23 @@ struct Surface {
         return true;
     }
 
-    bool prepare(HDC reference, int w, int h)
+    bool prepare(HDC reference, int w, int h, bool allow_shrink = false)
     {
         // Grow-only surface: small dirty-rect repaints reuse the existing DIB
         // and DirectWrite render target instead of recreating them each paint.
+        // A whole-client repaint (allow_shrink) recreates the surface at the
+        // requested size when the area the grow-only path would retain (the
+        // per-dimension max) is more than ~1.5x the requested area, so a
+        // maximized or cross-dimension surface is not retained after the
+        // window shrinks or swaps aspect; the recreation also drops the
+        // DirectWrite target's own DIB.
+        if (dc && allow_shrink) {
+            const int64_t have =
+                static_cast<int64_t>(std::max(w, width)) * std::max(h, height);
+            const int64_t want = static_cast<int64_t>(w) * h;
+            if (have * 2 > want * 3)
+                return create(reference, w, h);
+        }
         if (dc && width >= w && height >= h) {
             if (!target && pixels)
                 target = text_create_render_target(dc, width, height);
@@ -206,7 +219,7 @@ void Canvas::cleanup()
 }
 
 bool Canvas::begin(HDC target, int width, int height, COLORREF background, int dpi,
-                   int origin_x, int origin_y)
+                   int origin_x, int origin_y, bool full_surface)
 {
     if (width <= 0 || height <= 0)
         return false;
@@ -223,7 +236,7 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
     if (!cache.in_use) {
         cache.in_use = true;
         using_cache_ = true;
-        if (!cache.surface.prepare(target, width, height)) {
+        if (!cache.surface.prepare(target, width, height, full_surface)) {
             cleanup();
             return false;
         }

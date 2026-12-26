@@ -137,7 +137,11 @@ struct GlyphBox {
     std::vector<GlyphRun> runs;
 };
 constexpr size_t kMaxGlyphCache = 1024;
+// Byte budget for the coverage payloads (w*h*3 each): the entry cap alone
+// allowed ~1024 large boxes, so eviction tracks the retained bytes too.
+constexpr size_t kMaxGlyphCacheBytes = 4u * 1024u * 1024u;
 std::unordered_map<LayoutKey, GlyphBox, LayoutKeyHash> g_glyph_cache;
+size_t g_glyph_cache_bytes = 0;
 
 // Ellipsis trim results per (font, text, width): during splitter drags the
 // width changes every step, and re-running the bisection (~8 measures with
@@ -209,11 +213,31 @@ void evict_some_entries(Map& cache)
     }
 }
 
+size_t glyph_box_bytes(const GlyphBox& box)
+{
+    return box.cov.size() + box.runs.size() * sizeof(GlyphRun);
+}
+
+// Evicts glyph boxes until `needed` more bytes fit the budget (and the entry
+// cap holds). Entries are dropped from the unordered_map front, matching the
+// arbitrary-order partial eviction the other caches use.
+void evict_glyphs_for(size_t needed)
+{
+    while (!g_glyph_cache.empty() &&
+           (g_glyph_cache_bytes + needed > kMaxGlyphCacheBytes ||
+            g_glyph_cache.size() >= kMaxGlyphCache)) {
+        auto it = g_glyph_cache.begin();
+        g_glyph_cache_bytes -= glyph_box_bytes(it->second);
+        g_glyph_cache.erase(it);
+    }
+}
+
 void clear_text_caches()
 {
     g_measure_cache.clear();
     g_trim_cache.clear();
     g_glyph_cache.clear();
+    g_glyph_cache_bytes = 0;
     clear_layout_cache();
 }
 
@@ -862,9 +886,16 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             glyph_key.height = layout_height;
             glyph_key.ellipsis = (format & DT_END_ELLIPSIS) != 0;
             glyph_key.text = *text;
-            if (g_glyph_cache.size() >= kMaxGlyphCache)
-                evict_some_entries(g_glyph_cache);
+            const size_t box_bytes = glyph_box_bytes(box);
+            if (box_bytes > kMaxGlyphCacheBytes) {
+                // A single box larger than the whole budget is never cached.
+                composite_glyphs(box, draw_left, draw_top);
+                return;
+            }
+            evict_glyphs_for(box_bytes);
             auto inserted = g_glyph_cache.emplace(std::move(glyph_key), std::move(box));
+            if (inserted.second)
+                g_glyph_cache_bytes += box_bytes;
             composite_glyphs(inserted.first->second, draw_left, draw_top);
             return;
         }

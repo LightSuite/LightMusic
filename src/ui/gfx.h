@@ -23,8 +23,11 @@ public:
     // width/height describe the off-screen surface; origin_x/origin_y let a
     // small surface cover a dirty sub-rect of the client while all draw calls
     // keep using absolute client coordinates (they are clipped to the surface).
+    // full_surface marks a whole-client repaint: only then may the cached
+    // surface shrink, so small dirty-rect repaints (equalizer row strips)
+    // reuse the full-size DIB instead of recreating it on every tick.
     bool begin(HDC target, int width, int height, COLORREF background, int dpi,
-               int origin_x = 0, int origin_y = 0);
+               int origin_x = 0, int origin_y = 0, bool full_surface = false);
     void end(int x, int y);
     void discard();
 

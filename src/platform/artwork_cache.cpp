@@ -15,7 +15,6 @@
 
 namespace {
 
-constexpr size_t kMaxEntries = 256;
 constexpr uint64_t kMaxSidecarBytes = 24ull * 1024ull * 1024ull;
 
 template <typename T>
@@ -149,7 +148,10 @@ size_t ArtworkCache::KeyHash::operator()(const Key& key) const
     return h;
 }
 
-ArtworkCache::ArtworkCache() = default;
+ArtworkCache::ArtworkCache(size_t max_entries)
+    : max_entries_(max_entries == 0 ? 1 : max_entries)
+{
+}
 
 ArtworkCache::~ArtworkCache()
 {
@@ -242,7 +244,7 @@ HBITMAP ArtworkCache::insert_entry(Key key, BitmapPtr bitmap)
 
 void ArtworkCache::evict_over_limit()
 {
-    while (entries_.size() > kMaxEntries) {
+    while (entries_.size() > max_entries_) {
         Entry& last = entries_.back();
         map_.erase(Key{last.path, last.file_size, last.mtime_unix, last.max_edge_px});
         entries_.pop_back();

@@ -119,6 +119,7 @@ void RowArtwork::begin_paint()
 
 HBITMAP RowArtwork::lookup_or_schedule(const std::wstring& path, int edge_px)
 {
+    edge_px = artwork_bucket_edge(edge_px);
     if (path.empty())
         return nullptr;
     bool known_negative = false;

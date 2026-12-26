@@ -6290,7 +6290,10 @@ void App::poll_lightlink_commands(uint64_t now_ms)
 {
     if (!lightlink_ready_)
         return;
-    if (last_lightlink_poll_ms_ != 0 && now_ms - last_lightlink_poll_ms_ < 250u)
+    // At rest there is nothing time-sensitive to drain; poll half as often.
+    const uint64_t interval_ms =
+        player_.info_fast().state == PlayerState::Playing ? 250u : 500u;
+    if (last_lightlink_poll_ms_ != 0 && now_ms - last_lightlink_poll_ms_ < interval_ms)
         return;
     last_lightlink_poll_ms_ = now_ms;
     lightlink_poll_commands("music", &App::lightlink_command_callback, this);
