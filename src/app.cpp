@@ -4669,6 +4669,28 @@ bool App::play_current(bool from_error_skip)
             return true;
         }
         if (find_cached_youtube_file(id).empty()) {
+            if (track->duration_sec > 0.0 && track->duration_sec <= 900.0) {
+                // Short tracks download-to-cache first: streaming them
+                // through the egress proxy dies mid-song when decoder
+                // backpressure idles the upstream connection, while a
+                // <=15 min file lands in seconds and plays from disk.
+                // Long tracks keep progressive streaming below.
+                lm_log(L"app", L"short track download-first id=" + id);
+                status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
+                                                         : L"Loading YouTube audio...";
+                session_ = PlaySession{};
+                session_.active = true;
+                session_.is_youtube = true;
+                session_.video_id = id;
+                session_.expect_path = track->path;
+                player_.stop();
+                player_.set_next_file(std::wstring());
+                youtube_cancel_resolve();
+                start_youtube_download(id);
+                update_current_row();
+                main_window_.on_playback_changed();
+                return true;
+            }
             status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
                                                      : L"Loading YouTube audio...";
             session_ = PlaySession{}; // fresh request: no stale flags/counters

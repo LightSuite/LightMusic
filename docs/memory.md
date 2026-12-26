@@ -115,7 +115,11 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   on scroll-to-bottom, next batch prefetched in background) for YouTube
   and radio, and YouTube search uses a direct Innertube POST with
   continuation tokens (~0.7 s/page) falling back to yt-dlp; paging
-  appends must keep scroll position (`on_view_changed(..., false)`). B5 DONE (same night, fallback
+  appends must keep scroll position (`on_view_changed(..., false)`).
+  Also: search drains always clear the stale “Searching…” status even
+  when completing outside the search view, searching from a playlist
+  view jumps to results, tab switches to YouTube/Radio land focused in
+  the search box, and the search caret blinks (530 ms, reset on edit). B5 DONE (same night, fallback
   point was `7bf7a3a`): one `App::PlaySession` owns the in-flight play
   request plus the opened stream's transport (URL/UA/duration/retries/
   resume position); resolver returns `YoutubeStreamInfo` (URL + UA +

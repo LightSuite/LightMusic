@@ -2293,7 +2293,7 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
             canvas.text(fonts_.subtitle, filter, tr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
         }
 
-        if (focused) {
+        if (focused && search_caret_visible_) {
             const int caret = std::clamp(search_caret_, 0,
                                          static_cast<int>(filter.size()));
             SIZE fs = caret == 0 ? SIZE{ 0, 0 }
@@ -3510,6 +3510,8 @@ void MainWindow::set_search_focus(bool focused)
     if (focused) {
         search_caret_ = static_cast<int>(search_box_text().size());
         search_anchor_ = -1;
+        search_caret_visible_ = true;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
     }
     if (hwnd_)
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
@@ -3628,6 +3630,8 @@ void MainWindow::on_mouse_down(POINT pt)
         // extends the selection (handled in on_mouse_move).
         set_search_focus(true);
         search_caret_ = search_anchor_ = search_caret_at(pt);
+        search_caret_visible_ = true;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
         search_select_dragging_ = true;
         SetCapture(hwnd_);
         if (hwnd_)
@@ -3934,6 +3938,8 @@ void MainWindow::on_mouse_down(POINT pt)
                 if (mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch)
                     app_->open_youtube_search();
             }
+            if (tab != SidebarTab::Local)
+                set_search_focus(true); // land ready to type
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
@@ -4952,6 +4958,8 @@ void MainWindow::on_key_down(WPARAM vk)
         };
         search_caret_ = std::clamp(search_caret_, 0,
                                    static_cast<int>(search_box_text().size()));
+        search_caret_visible_ = true;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
         if (vk == VK_ESCAPE) {
             if (!search_box_text().empty()) {
                 set_search_text(std::wstring());
@@ -5192,6 +5200,8 @@ void MainWindow::on_char(WPARAM ch)
     text.insert(static_cast<size_t>(search_caret_), 1, c);
     ++search_caret_;
     search_anchor_ = -1; // typing always ends with a collapsed caret
+    search_caret_visible_ = true;
+    search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
     if (youtube_search) {
         app_->set_youtube_query(text);
     } else if (radio_search) {
@@ -6994,6 +7004,12 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         if (wparam == 1 && app_) {
             app_->on_timer();
             app_->maybe_extend_search(track_list_.scroll_row() + track_list_.visible_rows() - 1);
+            if (search_focused_ && search_caret_blink_deadline_ms_ != 0 &&
+                GetTickCount64() >= search_caret_blink_deadline_ms_) {
+                search_caret_visible_ = !search_caret_visible_;
+                search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+                InvalidateRect(hwnd_, &rc_search_, FALSE);
+            }
             if (app_->scanning() && is_foreground_active()) {
                 ++scan_tick_;
                 invalidate_toolbar(false);

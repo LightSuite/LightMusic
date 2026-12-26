@@ -363,6 +363,8 @@ private:
     bool search_focused_ = false;
     int search_anchor_ = -1; // selection anchor index; -1 = collapsed at caret
     int search_caret_ = 0; // active caret index (UTF-16 units) into search_box_text()
+    bool search_caret_visible_ = true; // caret blink phase (reset on typing/click)
+    ULONGLONG search_caret_blink_deadline_ms_ = 0;
     bool search_select_dragging_ = false; // mouse held down inside the search box
     bool playlist_active_ = false;
     bool player_stacked_ = false; // Player workspace stacks now-playing above the queue
