@@ -69,6 +69,15 @@ jobs:
           $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"
           & scripts\release-local.ps1
           if ($LASTEXITCODE -ne 0) { throw "release-local.ps1 failed with exit code $LASTEXITCODE" }
+      - name: Prune MSYS2 tree for cache
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          foreach ($p in @('C:\msys64\usr\share\doc','C:\msys64\usr\share\man','C:\msys64\usr\share\info','C:\msys64\mingw64\share\doc','C:\msys64\mingw64\share\man','C:\msys64\mingw64\share\info','C:\msys64\mingw64\share\gtk-doc')) {
+            if (Test-Path $p) { Remove-Item $p -Recurse -Force }
+          }
+          $pkgcache = 'C:\msys64\var\cache\pacman\pkg'
+          if (Test-Path $pkgcache) { Get-ChildItem $pkgcache -File | Remove-Item -Force }
       - name: Attest build provenance
         if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@v4
