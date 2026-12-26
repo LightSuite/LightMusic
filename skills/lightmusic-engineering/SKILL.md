@@ -236,3 +236,24 @@ Local levels: N0 pixel/line · N1 function/component · N2 module/pipeline · N3
       persistence; all sources: search → preview/play unsaved → Save → Rename →
       Delete; sidebar/marker/queue/player/empty/running/error states), not
       only the specific surface named in the request.
+
+## Agent-driven Windows UI QA (elevated end-to-end, always)
+
+Follow the global canonical method (`Agent-driven Windows UI QA` in the
+user-level AGENTS.md). LightMusic profile: setup
+window class `LightMusic.Setup`; elevated
+Done capture/click are same-integrity direct (from medium integrity clicks
+are silently dropped by UIPI — verified 2026-12-26, `click-finish` helper
+exit 0; that helper pattern is only the medium-integrity fallback). Assert surfaces:
+installed exe SHA256 vs `build\LightMusic.exe`, `seed-associations.flag`,
+`HKCU\Software\LightMusic AssocSeeded`, `FileExts\<ext>\UserChoiceLatest`
+ProgIds, HKLM uninstall entry, `%APPDATA%`/`%LOCALAPPDATA%\LightMusic`,
+action-log seeded line. Known leftover: taskbar pin `.lnk` is NOT removed by
+the uninstaller — report as `KNOWN-DEFECT`, never as PASS.
+Capture preflight (verified): a minimized/cloaked target yields a failed
+`PrintWindow` that does not raise — restore/show the window first, then
+capture and validate the PNG. Elevated helpers must live in a durable
+directory (repo/workspace scratch), never `%TEMP%`: a sibling cleaner's own
+run deleted `%TEMP%` helpers mid-test. User clicks inside the app mid-run are
+tolerated: keep steps idempotent and re-verify state by condition before
+asserting, instead of assuming exclusive control of the window.

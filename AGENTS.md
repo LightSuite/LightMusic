@@ -233,6 +233,15 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - `docs\memory.md` - short non-normative handoff log (newest/current entries
   operative; promote lasting invariants into this file or a skill).
 
+External skills (optional, NOT vendored in this repo): Microsoft's
+`winapp-ui-automation` (`microsoft/winappcli`, installed workspace-wide under
+`windows_tools\.agents\skills\`) and Vercel's `find-skills` for discovery.
+Use the Microsoft skill when the `winapp` CLI is present and real UIA
+controls exist; LightMusic surfaces are owner-drawn, so the fallback in
+`lightmusic-engineering` (PrintWindow/PostMessage, same-integrity elevated
+helpers) stays canonical here. This repo must remain fully workable without
+the external skills — treat them as accelerators, never as dependencies.
+
 ## Session Guardrails (hard, from repeated UI iterations)
 
 - Every action row button must be **state- and view-aware**; never reuse
