@@ -6448,8 +6448,11 @@ void App::on_timer()
         const PlayerInfo full = player_.info();
         if (!full.error.empty() && full.error != last_player_error_) {
             last_player_error_ = full.error;
-            status_error_ = full.error;
+            // Only surface the error once handled below: resume branches
+            // clear it, and a superseded open (session_.active) must never
+            // flash "Failed to decode audio" while the next track opens.
             if (radio_active_) {
+                status_error_ = full.error;
                 mark_radio_failed(radio_track_.path);
                 main_window_.on_playback_changed();
             } else if (info.state == PlayerState::Stopped && !session_.active) {
@@ -6497,9 +6500,11 @@ void App::on_timer()
                     update_current_row();
                     main_window_.on_playback_changed();
                 } else {
+                    status_error_ = full.error;
                     skip_after_error(full.error);
                 }
             } else {
+                // Superseded/new play already pending: stay silent.
                 main_window_.invalidate_transport();
             }
         }

@@ -265,7 +265,11 @@ public:
             return 0;
         std::lock_guard<std::mutex> lock(ring_mutex_);
         if (g_abort_gen.load() != gen_)
-            return -1; // superseded: unwind promptly
+            // Superseded by a newer open/stop: not a decode failure. Report
+            // starved so the player unwinds via its stop/new-play handling
+            // instead of publishing a spurious "Failed to decode audio"
+            // while the next track is still opening.
+            return kDecodeStarved;
         const size_t want_bytes = static_cast<size_t>(max_frames) * 8; // 2ch f32
         const size_t avail = std::min(ring_count_, want_bytes);
         if (avail < 8) { // less than one whole frame buffered
