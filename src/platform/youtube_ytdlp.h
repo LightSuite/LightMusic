@@ -24,12 +24,19 @@ void youtube_cleanup_temp();
 // All blocking; call from background workers.
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out, std::wstring& error_out);
+// end_index: fetch the first N flat results (paging refetches a growing
+// prefix and the caller keeps the new tail). When continuation_io is
+// given, an empty *continuation_io requests the first direct (Innertube)
+// page and stores its continuation token; a non-empty one pages with it.
+// Direct failures fall back to the yt-dlp path inside.
 bool search_youtube_songs(const std::wstring& query,
                           std::vector<YouTubeEntry>& results_out,
-                          std::wstring& error_out);
+                          std::wstring& error_out, int end_index = 25,
+                          std::wstring* continuation_io = nullptr);
 bool search_youtube_playlists(const std::wstring& query,
                               std::vector<YouTubeSearchResult>& results_out,
-                              std::wstring& error_out);
+                              std::wstring& error_out, int end_index = 25,
+                              std::wstring* continuation_io = nullptr);
 bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out,
                             std::wstring& error_out);
 // Everything one progressive-playback open needs, resolved together so the

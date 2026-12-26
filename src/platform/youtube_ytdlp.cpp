@@ -23,6 +23,9 @@
 #include <tlhelp32.h>
 
 #include "platform/action_log.h"
+#include "platform/egress_proxy.h"
+#include "json.h"
+#include "utf8.h"
 #include "platform/platform_internal.h"
 #include "platform/util.h"
 
@@ -484,6 +487,10 @@ bool winhttp_download(const std::wstring& url, const std::wstring& dest, std::ws
     return ok;
 }
 
+struct EgressEndpoint;
+std::vector<EgressEndpoint> load_endpoints();
+EgressEndpoint current_endpoint(const std::vector<EgressEndpoint>& endpoints);
+
 std::wstring ensure_ytdlp(std::wstring& error)
 {
     error.clear();
@@ -667,6 +674,432 @@ ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& bui
     }
     return res;
 }
+
+// ---- Direct Innertube search (fast path) ----
+// One HTTPS POST to the WEB client's search endpoint replaces the
+// yt-dlp process spawn (~0.7 s vs ~3 s), and continuation tokens page
+// through results without refetching prefixes. Any failure (botgate,
+// parse) falls back to the yt-dlp rotating path. Egress matches the
+// rotating endpoints: explicit proxy directly, or our loopback proxy
+// bound to the endpoint source address.
+struct DirectHit {
+    std::wstring id;
+    std::wstring title;
+    std::wstring channel;
+    double duration_sec = 0.0;
+};
+
+bool winhttp_post_text(const wchar_t* host, const wchar_t* path, const std::string& body,
+                       const std::wstring& proxy_url, std::string& response,
+                       std::wstring& error)
+{
+    response.clear();
+    HINTERNET session = nullptr;
+    const wchar_t* kAgent =
+        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+        L"Chrome/131.0.0.0 Safari/537.36";
+    if (!proxy_url.empty()) {
+        std::wstring named = proxy_url;
+        const size_t scheme = named.find(L"://");
+        if (scheme != std::wstring::npos)
+            named = named.substr(scheme + 3);
+        session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, named.c_str(),
+                              WINHTTP_NO_PROXY_BYPASS, 0);
+    } else {
+        session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!session)
+            session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                  WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    }
+    if (!session) {
+        error = L"YouTube: could not start the search request.";
+        return false;
+    }
+    WinHttpSetTimeouts(session, 10000, 10000, 15000, 20000);
+    HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET request =
+        connect ? WinHttpOpenRequest(connect, L"POST", path, nullptr, WINHTTP_NO_REFERER,
+                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
+                : nullptr;
+    bool ok = false;
+    DWORD status = 0;
+    if (request) {
+        const std::wstring headers = L"Content-Type: application/json\r\n";
+        if (WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
+                               const_cast<char*>(body.data()),
+                               static_cast<DWORD>(body.size()),
+                               static_cast<DWORD>(body.size()), 0) &&
+            WinHttpReceiveResponse(request, nullptr)) {
+            DWORD status_size = sizeof(status);
+            if (!WinHttpQueryHeaders(request,
+                                     WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                                     WINHTTP_NO_HEADER_INDEX))
+                status = 0;
+            if (status == 200) {
+                const size_t kMaxBytes = 4u * 1024u * 1024u;
+                std::vector<char> buffer(32 * 1024);
+                DWORD got = 0;
+                ok = true;
+                while (WinHttpReadData(request, buffer.data(),
+                                       static_cast<DWORD>(buffer.size()), &got) &&
+                       got > 0) {
+                    if (response.size() + got > kMaxBytes) {
+                        ok = false;
+                        break;
+                    }
+                    response.append(buffer.data(), got);
+                }
+            }
+        }
+    }
+    if (request)
+        WinHttpCloseHandle(request);
+    if (connect)
+        WinHttpCloseHandle(connect);
+    WinHttpCloseHandle(session);
+    if (!ok) {
+        error = (status != 0 && status != 200)
+                    ? L"YouTube search failed (HTTP " + std::to_wstring(status) + L")."
+                    : L"YouTube search request failed.";
+        return false;
+    }
+    return true;
+}
+
+std::string json_escape_utf8(const std::string& s)
+{
+    std::string out;
+    out.reserve(s.size() + 8);
+    static const char* kHex = "0123456789ABCDEF";
+    for (const unsigned char c : s) {
+        if (c == '"')
+            out += "\\\"";
+        else if (c == '\\')
+            out += "\\\\";
+        else if (c < 0x20) {
+            out += "\\u00";
+            out += kHex[(c >> 4) & 0xF];
+            out += kHex[c & 0xF];
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    return out;
+}
+
+double parse_length_text(const std::wstring& text)
+{
+    double total = 0.0;
+    size_t pos = 0;
+    bool any = false;
+    while (pos < text.size()) {
+        const size_t colon = text.find(L':', pos);
+        const std::wstring part =
+            text.substr(pos, colon == std::wstring::npos ? std::wstring::npos : colon - pos);
+        wchar_t* end = nullptr;
+        const double v = wcstod(part.c_str(), &end);
+        if (!end || end == part.c_str() || *end != L'\0')
+            return 0.0;
+        total = total * 60.0 + v;
+        any = true;
+        if (colon == std::wstring::npos)
+            break;
+        pos = colon + 1;
+    }
+    return any ? total : 0.0;
+}
+
+// Streaming scan of an Innertube search response: collects
+// videoRenderer (Songs) or playlistRenderer (Playlists) entries and the
+// continuation token, skipping everything else.
+struct DirectScanner {
+    jsonmini::JsonParser& p;
+    bool playlists = false;
+    std::vector<DirectHit> hits;
+    std::wstring token;
+
+    bool parse_text_field(bool join_all, std::wstring& out)
+    {
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c != L'{')
+            return p.skip_value();
+        if (!p.consume(L'{'))
+            return false;
+        bool have_simple = false;
+        for (;;) {
+            if (p.consume(L'}'))
+                return have_simple || !out.empty();
+            std::wstring key;
+            if (!p.parse_string(key) || !p.consume(L':'))
+                return false;
+            if (key == L"simpleText") {
+                std::wstring v;
+                if (!p.parse_string(v))
+                    return false;
+                if (out.empty())
+                    out = v;
+                have_simple = true;
+            } else if (key == L"runs") {
+                if (!parse_runs(join_all, out))
+                    return false;
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L'}'))
+                return have_simple || !out.empty();
+            return false;
+        }
+    }
+
+    bool parse_runs(bool join_all, std::wstring& out)
+    {
+        if (!p.consume(L'['))
+            return false;
+        for (;;) {
+            if (p.consume(L']'))
+                return true;
+            wchar_t c = 0;
+            if (!p.peek(c))
+                return false;
+            if (c == L'{') {
+                if (!p.consume(L'{'))
+                    return false;
+                for (;;) {
+                    if (p.consume(L'}'))
+                        break;
+                    std::wstring key;
+                    if (!p.parse_string(key) || !p.consume(L':'))
+                        return false;
+                    if (key == L"text") {
+                        std::wstring v;
+                        if (!p.parse_string(v))
+                            return false;
+                        if (join_all)
+                            out += v;
+                        else if (out.empty())
+                            out = v;
+                    } else if (!p.skip_value()) {
+                        return false;
+                    }
+                    if (p.consume(L','))
+                        continue;
+                    if (p.consume(L'}'))
+                        break;
+                    return false;
+                }
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L']'))
+                return true;
+            return false;
+        }
+    }
+
+    bool parse_renderer(DirectHit& hit)
+    {
+        if (!p.consume(L'{'))
+            return false;
+        for (;;) {
+            if (p.consume(L'}'))
+                return true;
+            std::wstring key;
+            if (!p.parse_string(key) || !p.consume(L':'))
+                return false;
+            if (key == L"videoId" || key == L"playlistId") {
+                if (!p.parse_string(hit.id))
+                    return false;
+            } else if (key == L"title") {
+                if (!parse_text_field(true, hit.title))
+                    return false;
+            } else if (key == L"ownerText") {
+                if (!parse_text_field(false, hit.channel))
+                    return false;
+            } else if (key == L"lengthText") {
+                std::wstring len;
+                if (!parse_text_field(true, len))
+                    return false;
+                hit.duration_sec = parse_length_text(len);
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L'}'))
+                return true;
+            return false;
+        }
+    }
+
+    bool scan_for_token(int depth)
+    {
+        if (depth > 80)
+            return p.skip_value();
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c == L'{') {
+            if (!p.consume(L'{'))
+                return false;
+            for (;;) {
+                if (p.consume(L'}'))
+                    return true;
+                std::wstring key;
+                if (!p.parse_string(key) || !p.consume(L':'))
+                    return false;
+                if (key == L"token" && token.empty()) {
+                    if (!p.parse_string(token))
+                        return false;
+                } else if (!scan_for_token(depth + 1)) {
+                    return false;
+                }
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L'}'))
+                    return true;
+                return false;
+            }
+        }
+        if (c == L'[') {
+            if (!p.consume(L'['))
+                return false;
+            for (;;) {
+                if (p.consume(L']'))
+                    return true;
+                if (!scan_for_token(depth + 1))
+                    return false;
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L']'))
+                    return true;
+                return false;
+            }
+        }
+        return p.skip_value();
+    }
+
+    bool scan_value(int depth)
+    {
+        if (depth > 80)
+            return p.skip_value();
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c == L'{') {
+            if (!p.consume(L'{'))
+                return false;
+            for (;;) {
+                if (p.consume(L'}'))
+                    return true;
+                std::wstring key;
+                if (!p.parse_string(key) || !p.consume(L':'))
+                    return false;
+                if (!playlists && key == L"videoRenderer") {
+                    DirectHit hit;
+                    if (!parse_renderer(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
+                } else if (playlists && key == L"playlistRenderer") {
+                    DirectHit hit;
+                    if (!parse_renderer(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
+                } else if (key == L"continuationItemRenderer") {
+                    if (!scan_for_token(depth + 1))
+                        return false;
+                } else if (!scan_value(depth + 1)) {
+                    return false;
+                }
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L'}'))
+                    return true;
+                return false;
+            }
+        }
+        if (c == L'[') {
+            if (!p.consume(L'['))
+                return false;
+            for (;;) {
+                if (p.consume(L']'))
+                    return true;
+                if (!scan_value(depth + 1))
+                    return false;
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L']'))
+                    return true;
+                return false;
+            }
+        }
+        return p.skip_value();
+    }
+};
+
+bool direct_youtube_search(const std::wstring& query, bool playlists,
+                           const std::wstring& token_in, std::vector<DirectHit>& hits,
+                           std::wstring& token_out, std::wstring& error_out)
+{
+    hits.clear();
+    token_out.clear();
+    error_out.clear();
+    const std::vector<EgressEndpoint> endpoints = load_endpoints();
+    const EgressEndpoint endpoint = current_endpoint(endpoints);
+    LocalEgressProxy local;
+    std::wstring proxy_url;
+    if (endpoint.is_proxy) {
+        proxy_url = endpoint.value;
+    } else if (!endpoint.value.empty()) {
+        if (!local.start(endpoint.value)) {
+            error_out = L"YouTube: could not start the local egress proxy.";
+            return false;
+        }
+        proxy_url = local.url();
+    }
+
+    std::string body =
+        "{\"context\":{\"client\":{\"clientName\":\"WEB\","
+        "\"clientVersion\":\"2.20261226.00.00\",\"hl\":\"en\",\"gl\":\"US\"}},";
+    if (!token_in.empty()) {
+        body += "\"continuation\":\"" + json_escape_utf8(wide_to_utf8(token_in)) + "\"}";
+    } else {
+        body += "\"query\":\"" + json_escape_utf8(wide_to_utf8(query)) +
+                "\",\"params\":\"EgIQAQ%3D%3D\"}";
+    }
+    std::string response;
+    const std::wstring path =
+        L"/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+    if (!winhttp_post_text(L"www.youtube.com", path.c_str(), body, proxy_url, response,
+                           error_out))
+        return false;
+    const std::wstring wide = lm_utf8_to_wide(response);
+    jsonmini::JsonParser parser(wide);
+    DirectScanner scanner{ parser, playlists, {}, L"" };
+    if (!scanner.scan_value(0)) {
+        error_out = L"YouTube: could not parse search results.";
+        return false;
+    }
+    hits = std::move(scanner.hits);
+    token_out = scanner.token;
+    if (hits.empty()) {
+        error_out = wide.find(L"Sign in to confirm") != std::wstring::npos
+                        ? L"YouTube: Sign in to confirm you're not a bot."
+                        : L"YouTube: no results found.";
+        return false;
+    }
+    return true;
+}
+
 
 std::vector<std::wstring> base_args()
 {
@@ -1114,13 +1547,32 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
 
 bool search_youtube_songs(const std::wstring& query,
                           std::vector<YouTubeEntry>& results_out,
-                          std::wstring& error_out)
+                          std::wstring& error_out, int end_index,
+                          std::wstring* continuation_io)
 {
     results_out.clear();
     error_out.clear();
     if (trim_ws(query).empty()) {
         error_out = L"YouTube: type something to search.";
         return false;
+    }
+    // Direct Innertube fast path (with continuation paging); yt-dlp below
+    // remains the fallback for any direct failure.
+    {
+        const std::wstring token_in = continuation_io ? *continuation_io : std::wstring();
+        std::vector<DirectHit> hits;
+        std::wstring tok;
+        std::wstring derr;
+        if (direct_youtube_search(query, false, token_in, hits, tok, derr)) {
+            for (const DirectHit& hit : hits)
+                results_out.push_back(YouTubeEntry{ hit.id, hit.title, hit.channel,
+                                                    hit.duration_sec });
+            if (continuation_io)
+                *continuation_io = tok;
+            return true;
+        }
+        if (continuation_io)
+            continuation_io->clear();
     }
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
@@ -1129,7 +1581,7 @@ bool search_youtube_songs(const std::wstring& query,
         std::vector<std::wstring> args = base_args();
         args.push_back(L"--flat-playlist");
         args.push_back(L"--playlist-end");
-        args.push_back(L"50");
+        args.push_back(std::to_wstring(end_index));
         args.push_back(L"--print");
         args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s\t%(extractor_key)s");
         args.push_back(youtube_song_search_url(query));
@@ -1160,13 +1612,32 @@ bool search_youtube_songs(const std::wstring& query,
 
 bool search_youtube_playlists(const std::wstring& query,
                               std::vector<YouTubeSearchResult>& results_out,
-                              std::wstring& error_out)
+                              std::wstring& error_out, int end_index,
+                              std::wstring* continuation_io)
 {
     results_out.clear();
     error_out.clear();
     if (trim_ws(query).empty()) {
         error_out = L"YouTube: type something to search.";
         return false;
+    }
+    {
+        const std::wstring token_in = continuation_io ? *continuation_io : std::wstring();
+        std::vector<DirectHit> hits;
+        std::wstring tok;
+        std::wstring derr;
+        if (direct_youtube_search(query, true, token_in, hits, tok, derr)) {
+            for (const DirectHit& hit : hits) {
+                results_out.push_back(YouTubeSearchResult{
+                    hit.id, hit.title, hit.channel,
+                    L"https://www.youtube.com/playlist?list=" + hit.id });
+            }
+            if (continuation_io)
+                *continuation_io = tok;
+            return true;
+        }
+        if (continuation_io)
+            continuation_io->clear();
     }
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
@@ -1175,7 +1646,7 @@ bool search_youtube_playlists(const std::wstring& query,
         std::vector<std::wstring> args = base_args();
         args.push_back(L"--flat-playlist");
         args.push_back(L"--playlist-end");
-        args.push_back(L"50");
+        args.push_back(std::to_wstring(end_index));
         args.push_back(L"--print");
         args.push_back(L"S\t%(id)s\t%(title)j\t%(channel)j");
         args.push_back(youtube_playlist_search_url(query));

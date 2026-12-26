@@ -295,6 +295,10 @@ public:
     // Playlist-search result: open the playlist and play it from the top.
     void play_youtube_search_playlist(int row);
     bool youtube_search_has_query() const { return !youtube_search_title_.empty(); }
+    // Endless-scroll paging: reveal the next fetched batch (25) when the
+    // last visible row nears the shown bottom, and prefetch one more
+    // batch in the background. Called from the UI timer.
+    void maybe_extend_search(int last_visible_row);
     bool youtube_search_running() const
     {
         return static_cast<bool>(youtube_search_state_) ||
@@ -607,18 +611,31 @@ private:
         std::wstring query;
         std::vector<Track> results;
         std::wstring error;
+        int end_index = 0; // page fetches only: prefix length requested
+        std::wstring continuation; // direct-search token for the next page
     };
     std::shared_ptr<YouTubePendingSearch> youtube_search_state_;
     // Simultaneous songs+playlists search: the inactive kind's results are
     // cached per query so switching the Songs|Playlists toggle is instant
     // without re-querying.
     std::shared_ptr<YouTubePendingSearch> youtube_playlist_search_state_;
+    // Endless-scroll paging for search results: 25 rows shown at a time;
+    // scrolling near the bottom reveals the next already-fetched batch
+    // instantly and prefetches one more batch in the background.
+    std::shared_ptr<YouTubePendingSearch> youtube_page_state_;
+    std::wstring youtube_continuation_[2]; // direct-search tokens by kind
+    bool youtube_has_more_[2] = { true, true }; // by kind (Songs=0, Playlists=1)
+    size_t youtube_search_shown_ = 25;
     std::vector<Track> youtube_song_search_cache_;
     std::vector<Track> youtube_playlist_search_cache_;
     std::wstring youtube_song_search_cache_query_;
     std::wstring youtube_playlist_search_cache_query_;
     bool launch_youtube_search_kind(YouTubeSearchKind kind, const std::wstring& query);
     void drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot);
+    void launch_youtube_page(YouTubeSearchKind kind);
+    void drain_youtube_page();
+    void launch_radio_page();
+    void drain_radio_page();
     std::wstring radio_query_;
     std::wstring radio_search_title_;
     std::vector<Track> radio_search_tracks_;
@@ -631,6 +648,9 @@ private:
         std::wstring error;
     };
     std::shared_ptr<RadioPendingSearch> radio_search_state_;
+    std::shared_ptr<RadioPendingSearch> radio_page_state_;
+    bool radio_has_more_ = true;
+    size_t radio_search_shown_ = 25;
     int64_t source_root_id_ = -1;
     std::wstring source_folder_prefix_;
     std::wstring view_title_ = L"All Tracks";

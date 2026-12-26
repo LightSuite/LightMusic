@@ -86,11 +86,11 @@ bool http_get(const std::wstring& host, const std::wstring& path, std::string& b
 
 bool search_radio_stations(const std::wstring& query,
                            std::vector<RadioStationResult>& results_out,
-                           std::wstring& error_out)
+                           std::wstring& error_out, int limit, int offset)
 {
     results_out.clear();
     error_out.clear();
-    const std::wstring path = radio_search_api_path(query);
+    const std::wstring path = radio_search_api_path(query, limit, offset);
     static const wchar_t* const kHosts[] = {
         L"all.api.radio-browser.info",
         L"de1.api.radio-browser.info",

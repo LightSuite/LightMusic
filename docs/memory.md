@@ -104,7 +104,18 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   Next step if pursued: single playback session (B5) — one request
   object carrying URL + User-Agent + duration + start position;
   kills the extra ffmpeg duration probe, the global UA variable, and
-  the A→B→A stale-cancelled-work case. B5 DONE (same night, fallback
+  the A→B→A stale-cancelled-work case. Follow-ups merged for v1.4.3:
+  egress endpoints also rotate for listing/search calls (not just
+  resolve/download) and stop rotating on media-stage 403/unavailable;
+  the local egress proxy no longer sets socket timeouts (a 15 s idle
+  timeout under ring-buffer backpressure killed streams mid-song,
+  surfacing as premature natural end); search drains always clear the
+  "Searching..." status, and searching from a playlist view now jumps
+  to the results view; results page in batches of 25 (shown rows grow
+  on scroll-to-bottom, next batch prefetched in background) for YouTube
+  and radio, and YouTube search uses a direct Innertube POST with
+  continuation tokens (~0.7 s/page) falling back to yt-dlp; paging
+  appends must keep scroll position (`on_view_changed(..., false)`). B5 DONE (same night, fallback
   point was `7bf7a3a`): one `App::PlaySession` owns the in-flight play
   request plus the opened stream's transport (URL/UA/duration/retries/
   resume position); resolver returns `YoutubeStreamInfo` (URL + UA +

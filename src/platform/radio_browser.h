@@ -9,4 +9,4 @@
 // background worker only.
 bool search_radio_stations(const std::wstring& query,
                            std::vector<RadioStationResult>& results_out,
-                           std::wstring& error_out);
+                           std::wstring& error_out, int limit = 25, int offset = 0);

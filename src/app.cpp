@@ -1673,8 +1673,10 @@ void App::recompute_view()
         view_title_ = youtube_search_title_.empty()
                           ? (songs ? L"YouTube Songs" : L"YouTube Playlists")
                           : L"YouTube: " + youtube_search_title_;
-        visible_.reserve(youtube_search_tracks_.size());
-        for (uint32_t i = 0; i < youtube_search_tracks_.size(); ++i)
+        const size_t shown =
+            std::min(youtube_search_shown_, youtube_search_tracks_.size());
+        visible_.reserve(shown);
+        for (uint32_t i = 0; i < shown; ++i)
             visible_.push_back(i);
         displayed_count_ = visible_.size();
         update_current_row();
@@ -1683,8 +1685,10 @@ void App::recompute_view()
     if (view_mode_ == ViewMode::RadioSearch) {
         view_title_ = radio_search_title_.empty() ? L"Radio Stations"
                                                   : L"Radio: " + radio_search_title_;
-        visible_.reserve(radio_search_tracks_.size());
-        for (uint32_t i = 0; i < radio_search_tracks_.size(); ++i)
+        const size_t shown =
+            std::min(radio_search_shown_, radio_search_tracks_.size());
+        visible_.reserve(shown);
+        for (uint32_t i = 0; i < shown; ++i)
             visible_.push_back(i);
         displayed_count_ = visible_.size();
         update_current_row();
@@ -1906,6 +1910,8 @@ bool App::start_radio_search(const std::wstring& query)
     if (view_mode_ != ViewMode::Radio && view_mode_ != ViewMode::RadioSearch)
         open_radio_search();
     radio_query_ = trimmed;
+    radio_search_shown_ = 25;
+    radio_has_more_ = true;
     lm_log(L"radio-search", L"start q=" + trimmed);
     auto state = std::make_shared<RadioPendingSearch>();
     state->query = trimmed;
@@ -2227,6 +2233,7 @@ void App::set_youtube_search_kind(YouTubeSearchKind kind)
                                          : youtube_playlist_search_cache_query_;
     if (!query.empty() && cache_query == query && !cache.empty()) {
         youtube_search_tracks_ = cache;
+        youtube_search_shown_ = std::min<size_t>(25, cache.size());
         youtube_search_title_ = query;
         ViewStateSpec spec;
         spec.mode = ViewMode::YouTubeSearch;
@@ -2263,14 +2270,29 @@ bool App::start_youtube_search(const std::wstring& query)
     trimmed = trimmed.substr(first, last - first + 1);
     if (trimmed.empty())
         return false;
-    if (view_mode_ != ViewMode::YouTubePlaylist && view_mode_ != ViewMode::YouTubeSearch)
+    if (view_mode_ == ViewMode::YouTubePlaylist) {
+        // Searching from a playlist view: jump to the results view instead
+        // of caching silently (drain's active_kind requires this view).
+        // Keep kind/query (open_youtube_search would reset both).
+        ViewStateSpec spec;
+        spec.mode = ViewMode::YouTubeSearch;
+        spec.title = L"YouTube: " + trimmed;
+        spec.reset_explorer_view = true;
+        switch_view(std::move(spec));
+        recompute_view();
+        main_window_.on_view_changed(false, true);
+    } else if (view_mode_ != ViewMode::YouTubeSearch) {
         open_youtube_search();
+    }
     youtube_query_ = trimmed;
     lm_log(L"search", L"start kind=" +
                           std::wstring(youtube_search_kind_ == YouTubeSearchKind::Songs
                                            ? L"Songs"
                                            : L"Playlists") +
                           L" q=" + trimmed);
+    youtube_search_shown_ = 25;
+    youtube_has_more_[static_cast<int>(youtube_search_kind_)] = true;
+    youtube_continuation_[static_cast<int>(youtube_search_kind_)].clear();
     // Fetch only the visible kind; the other kind is fetched when the user
     // switches (and cached per query), so a search never queues behind the
     // other kind's run.
@@ -2301,16 +2323,17 @@ bool App::launch_youtube_search_kind(YouTubeSearchKind kind, const std::wstring&
     std::thread([state, trimmed, kind]() {
         std::vector<Track> tracks;
         std::wstring error;
+        std::wstring continuation;
         bool ok = false;
         if (kind == YouTubeSearchKind::Songs) {
             std::vector<YouTubeEntry> hits;
-            ok = search_youtube_songs(trimmed, hits, error);
+            ok = search_youtube_songs(trimmed, hits, error, 25, &continuation);
             tracks.reserve(hits.size());
             for (const YouTubeEntry& hit : hits)
                 tracks.push_back(youtube_entry_to_track(hit, std::wstring()));
         } else {
             std::vector<YouTubeSearchResult> hits;
-            ok = search_youtube_playlists(trimmed, hits, error);
+            ok = search_youtube_playlists(trimmed, hits, error, 25, &continuation);
             tracks.reserve(hits.size());
             for (const YouTubeSearchResult& hit : hits) {
                 Track track;
@@ -2323,6 +2346,7 @@ bool App::launch_youtube_search_kind(YouTubeSearchKind kind, const std::wstring&
         std::lock_guard<std::mutex> lock(state->mutex);
         state->results = std::move(tracks);
         state->error = std::move(error);
+        state->continuation = std::move(continuation);
         state->ok = ok && !state->results.empty();
         state->done = true;
     }).detach();
@@ -5983,6 +6007,7 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
     std::wstring query;
     std::vector<Track> results;
     std::wstring error;
+    std::wstring continuation;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if (!state->done)
@@ -5990,10 +6015,12 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
         ok = state->ok;
         kind = state->kind;
         query = state->query;
+        continuation = state->continuation;
         results = std::move(state->results);
         error = std::move(state->error);
     }
     slot.reset();
+    youtube_continuation_[static_cast<int>(kind)] = continuation;
     lm_log(L"search", L"done kind=" +
                           std::wstring(kind == YouTubeSearchKind::Songs ? L"Songs" : L"Playlists") +
                           L" q=" + query + (ok ? L" ok n=" : L" FAIL err=") +
@@ -6015,11 +6042,13 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
             cache = std::move(results);
             cache_query = query;
         }
+        status_note_.clear(); // the search is over even when not shown
         return;
     }
     if (!ok || results.empty()) {
         cache.clear();
         cache_query.clear();
+        status_note_.clear(); // finished either way (see active_kind note above)
         if (active_kind) {
             status_note_.clear();
             status_error_ = error.empty()
@@ -6034,8 +6063,12 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
     }
     cache = results;
     cache_query = query;
-    if (!active_kind)
-        return; // cached for an instant switch; view unchanged
+    if (!active_kind) {
+        // Cached for an instant switch; view unchanged, but the search is
+        // finished — leaving the note set made it look permanently stuck.
+        status_note_.clear();
+        return;
+    }
     status_note_.clear();
     status_error_.clear();
     youtube_search_tracks_ = std::move(results);
@@ -6050,14 +6083,265 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
     main_window_.on_playback_changed();
 }
 
+void App::launch_youtube_page(YouTubeSearchKind kind)
+{
+    if (youtube_page_state_)
+        return;
+    const int ki = static_cast<int>(kind);
+    if (!youtube_has_more_[ki])
+        return;
+    const std::vector<Track>& cache = kind == YouTubeSearchKind::Songs
+                                          ? youtube_song_search_cache_
+                                          : youtube_playlist_search_cache_;
+    const std::wstring& cache_query = kind == YouTubeSearchKind::Songs
+                                          ? youtube_song_search_cache_query_
+                                          : youtube_playlist_search_cache_query_;
+    if (cache_query != youtube_query_ || cache.empty())
+        return;
+    const int end_index = static_cast<int>(cache.size()) + 25;
+    if (end_index > 1000) {
+        youtube_has_more_[ki] = false;
+        return;
+    }
+    auto state = std::make_shared<YouTubePendingSearch>();
+    state->kind = kind;
+    state->query = youtube_query_;
+    state->end_index = end_index;
+    youtube_page_state_ = state;
+    const std::wstring query = youtube_query_;
+    lm_log(L"search", L"page start kind=" +
+                          std::wstring(kind == YouTubeSearchKind::Songs ? L"Songs" : L"Playlists") +
+                          L" end=" + std::to_wstring(end_index));
+    std::wstring token = youtube_continuation_[ki];
+    std::thread([state, query, kind, end_index, token]() mutable {
+        std::vector<Track> tracks;
+        std::wstring error;
+        bool ok = false;
+        if (kind == YouTubeSearchKind::Songs) {
+            std::vector<YouTubeEntry> hits;
+            ok = search_youtube_songs(query, hits, error, end_index, &token);
+            tracks.reserve(hits.size());
+            for (const YouTubeEntry& hit : hits)
+                tracks.push_back(youtube_entry_to_track(hit, std::wstring()));
+        } else {
+            std::vector<YouTubeSearchResult> hits;
+            ok = search_youtube_playlists(query, hits, error, end_index, &token);
+            tracks.reserve(hits.size());
+            for (const YouTubeSearchResult& hit : hits) {
+                Track track;
+                track.path = hit.url;
+                track.title = hit.title;
+                track.artist = hit.channel;
+                tracks.push_back(std::move(track));
+            }
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->results = std::move(tracks);
+        state->error = std::move(error);
+        state->continuation = std::move(token);
+        state->ok = ok && !state->results.empty();
+        state->done = true;
+    }).detach();
+}
+
+void App::drain_youtube_page()
+{
+    if (!youtube_page_state_)
+        return;
+    const std::shared_ptr<YouTubePendingSearch> state = youtube_page_state_;
+    bool ok = false;
+    YouTubeSearchKind kind = YouTubeSearchKind::Songs;
+    std::wstring query;
+    std::wstring error;
+    std::wstring continuation;
+    std::vector<Track> results;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done)
+            return;
+        ok = state->ok;
+        kind = state->kind;
+        query = state->query;
+        error = std::move(state->error);
+        continuation = state->continuation;
+        results = std::move(state->results);
+    }
+    youtube_page_state_.reset();
+    youtube_continuation_[static_cast<int>(kind)] = continuation;
+    const int ki = static_cast<int>(kind);
+    lm_log(L"search", L"page done kind=" +
+                          std::wstring(kind == YouTubeSearchKind::Songs ? L"Songs" : L"Playlists") +
+                          (ok ? L" ok n=" : L" FAIL err=") +
+                          (ok ? std::to_wstring(results.size()) : error));
+    if (!ok) {
+        youtube_has_more_[ki] = false;
+        return;
+    }
+    std::vector<Track>& cache = kind == YouTubeSearchKind::Songs
+                                    ? youtube_song_search_cache_
+                                    : youtube_playlist_search_cache_;
+    std::wstring& cache_query = kind == YouTubeSearchKind::Songs
+                                    ? youtube_song_search_cache_query_
+                                    : youtube_playlist_search_cache_query_;
+    if (cache_query != query)
+        return; // superseded by a newer search
+    std::unordered_set<std::wstring> have;
+    have.reserve(cache.size() * 2 + 16);
+    for (const Track& t : cache)
+        have.insert(t.path);
+    size_t appended = 0;
+    for (Track& t : results) {
+        if (have.insert(t.path).second) {
+            cache.push_back(std::move(t));
+            ++appended;
+        }
+    }
+    // Direct pages continue while a token remains; prefix refetches
+    // continue as long as a page appended new playable entries.
+    youtube_has_more_[ki] = !continuation.empty() || appended > 0;
+    const bool active = kind == youtube_search_kind_ && query == youtube_query_ &&
+                        view_mode_ == ViewMode::YouTubeSearch;
+    if (active && appended > 0) {
+        youtube_search_tracks_ = cache;
+        recompute_view();
+        main_window_.on_view_changed(false, false); // keep scroll position
+    }
+}
+
 void App::drain_youtube_search()
 {
     drain_one_youtube_search(youtube_search_state_);
     drain_one_youtube_search(youtube_playlist_search_state_);
+    drain_youtube_page();
+}
+
+void App::maybe_extend_search(int last_visible_row)
+{
+    if (last_visible_row < 0)
+        return;
+    if (view_mode_ == ViewMode::YouTubeSearch) {
+        // Effective shown rows can be below the cap when flat results
+        // contained filtered-out playlists; drive paging off that so the
+        // view auto-fills to a full batch of playable songs.
+        const size_t effective =
+            std::min(youtube_search_shown_, youtube_search_tracks_.size());
+        if (effective >= 6 &&
+            last_visible_row < static_cast<int>(effective) - 6)
+            return;
+        if (youtube_search_shown_ < youtube_search_tracks_.size()) {
+            youtube_search_shown_ =
+                std::min(youtube_search_tracks_.size(), youtube_search_shown_ + 25);
+            recompute_view();
+            main_window_.on_view_changed(false, false); // keep scroll position
+        }
+        if (youtube_search_shown_ >= youtube_search_tracks_.size())
+            launch_youtube_page(youtube_search_kind_);
+        return;
+    }
+    if (view_mode_ == ViewMode::RadioSearch) {
+        const size_t effective =
+            std::min(radio_search_shown_, radio_search_tracks_.size());
+        if (effective >= 6 &&
+            last_visible_row < static_cast<int>(effective) - 6)
+            return;
+        if (radio_search_shown_ < radio_search_tracks_.size()) {
+            radio_search_shown_ =
+                std::min(radio_search_tracks_.size(), radio_search_shown_ + 25);
+            recompute_view();
+            main_window_.on_view_changed(false, false); // keep scroll position
+        }
+        if (radio_search_shown_ >= radio_search_tracks_.size())
+            launch_radio_page();
+    }
+}
+
+void App::launch_radio_page()
+{
+    if (radio_page_state_ || !radio_has_more_)
+        return;
+    const int offset = static_cast<int>(radio_search_tracks_.size());
+    if (offset >= 1000) {
+        radio_has_more_ = false;
+        return;
+    }
+    auto state = std::make_shared<RadioPendingSearch>();
+    state->query = radio_query_;
+    radio_page_state_ = state;
+    const std::wstring query = radio_query_;
+    lm_log(L"radio-search", L"page start offset=" + std::to_wstring(offset));
+    std::thread([state, query, offset]() {
+        std::vector<RadioStationResult> hits;
+        std::wstring error;
+        const bool ok = search_radio_stations(query, hits, error, 25, offset);
+        std::vector<Track> tracks;
+        tracks.reserve(hits.size());
+        for (const RadioStationResult& hit : hits) {
+            Track track;
+            track.path = hit.url;
+            track.title = hit.name;
+            track.artist = hit.tags;
+            track.album = hit.country;
+            track.format_ext = hit.codec.empty() ? L"mp3" : hit.codec;
+            track.bitrate_kbps = hit.bitrate_kbps > 0 ? static_cast<uint32_t>(hit.bitrate_kbps) : 0;
+            tracks.push_back(std::move(track));
+        }
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->results = std::move(tracks);
+        state->error = std::move(error);
+        state->ok = ok && !state->results.empty();
+        state->done = true;
+    }).detach();
+}
+
+void App::drain_radio_page()
+{
+    if (!radio_page_state_)
+        return;
+    const std::shared_ptr<RadioPendingSearch> state = radio_page_state_;
+    bool ok = false;
+    std::wstring query;
+    std::wstring error;
+    std::vector<Track> results;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (!state->done)
+            return;
+        ok = state->ok;
+        query = state->query;
+        error = std::move(state->error);
+        results = std::move(state->results);
+    }
+    radio_page_state_.reset();
+    lm_log(L"radio-search", L"page done q=" + query +
+                                (ok ? L" ok n=" : L" FAIL err=") +
+                                (ok ? std::to_wstring(results.size()) : error));
+    if (!ok) {
+        radio_has_more_ = false;
+        return;
+    }
+    radio_has_more_ = results.size() >= 25;
+    if (query != radio_query_ || view_mode_ != ViewMode::RadioSearch)
+        return;
+    std::unordered_set<std::wstring> have;
+    have.reserve(radio_search_tracks_.size() * 2 + 16);
+    for (const Track& t : radio_search_tracks_)
+        have.insert(t.path);
+    size_t appended = 0;
+    for (Track& t : results) {
+        if (have.insert(t.path).second) {
+            radio_search_tracks_.push_back(std::move(t));
+            ++appended;
+        }
+    }
+    if (appended > 0) {
+        recompute_view();
+        main_window_.on_view_changed(false, false); // keep scroll position
+    }
 }
 
 void App::drain_radio_search()
 {
+    drain_radio_page();
     if (!radio_search_state_)
         return;
     const std::shared_ptr<RadioPendingSearch> state = radio_search_state_;
@@ -6090,6 +6374,7 @@ void App::drain_radio_search()
         return;
     }
     status_error_.clear();
+    radio_has_more_ = results.size() >= 25;
     radio_search_tracks_ = std::move(results);
     radio_search_title_ = query;
     ViewStateSpec spec;

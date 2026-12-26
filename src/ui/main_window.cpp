@@ -6993,6 +6993,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_TIMER:
         if (wparam == 1 && app_) {
             app_->on_timer();
+            app_->maybe_extend_search(track_list_.scroll_row() + track_list_.visible_rows() - 1);
             if (app_->scanning() && is_foreground_active()) {
                 ++scan_tick_;
                 invalidate_toolbar(false);
