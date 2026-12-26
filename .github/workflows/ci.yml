@@ -30,7 +30,9 @@ jobs:
           release: false
           update: false
           cache: true
-          install: mingw-w64-ucrt-x86_64-gcc
+          install: |
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-ccache
       - name: Cache bundled audio libraries
         uses: actions/cache@v6
         with:
@@ -40,8 +42,19 @@ jobs:
           key: ${{ runner.os }}-lightmusic-thirdparty-v2-${{ hashFiles('third_party/**', 'scripts/build-thirdparty.ps1') }}
           restore-keys: |
             ${{ runner.os }}-lightmusic-thirdparty-v2-
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: .ccache
+          key: ${{ runner.os }}-ccache-v1-${{ hashFiles('scripts/build-incremental.ps1') }}
+          restore-keys: |
+            ${{ runner.os }}-ccache-v1-
       - name: Build and test
         shell: pwsh
+        env:
+          LIGHTMUSIC_CXX: ccache g++
+          CCACHE_DIR: ${{ github.workspace }}/.ccache
+          CCACHE_MAXSIZE: 500M
         run: |
           $ErrorActionPreference = 'Stop'
           $env:PATH = "C:\msys64\ucrt64\bin;$env:PATH"

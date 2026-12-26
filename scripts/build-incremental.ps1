@@ -16,6 +16,10 @@ if ($running) {
 
 $cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-Isrc','-Isrc/core','-Isrc/platform','-Isrc/ui','-Ithird_party','-Ithird_party\ogg\include','-Ithird_party\opus\include','-Ithird_party\opusfile\include')
 $ldlibs = @('-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs','-lwinhttp','-liphlpapi','-lws2_32','-lbcrypt')
+# Optional compiler wrapper (CI sets LIGHTMUSIC_CXX="ccache g++").
+$cxxParts = if ($env:LIGHTMUSIC_CXX) { @($env:LIGHTMUSIC_CXX -split '\s+' | Where-Object { $_ }) } else { @('g++') }
+if ($cxxParts.Count -eq 0) { $cxxParts = @('g++') }
+$cxxPrefix = if ($cxxParts.Count -gt 1) { @($cxxParts[1..($cxxParts.Count - 1)]) } else { @() }
 $thirdPartyLibs = @('build\third_party\libopusfile.a','build\third_party\libopus.a','build\third_party\libogg.a')
 
 $objDir = 'build\obj'
@@ -75,8 +79,8 @@ function Build-ObjectSet([string[]]$sources, [string]$label) {
         $dep = $obj -replace '\.o$', '.d'
         $argList = @($cxxflags) + @('-MMD', '-MP', '-MF', $dep, '-c', $src, '-o', $obj)
         $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = 'g++'
-        $psi.Arguments = (($argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
+        $psi.FileName = $cxxParts[0]
+        $psi.Arguments = ((@($cxxPrefix) + $argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $false
         $proc = [System.Diagnostics.Process]::Start($psi)
@@ -202,8 +206,8 @@ if (Test-NeedsRebuild $setupSrc $setupObj) {
     $dep = $setupObj -replace '\.o$', '.d'
     $argList = @($cxxflags) + @('-MMD', '-MP', '-MF', $dep, '-c', $setupSrc, '-o', $setupObj)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = 'g++'
-    $psi.Arguments = (($argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
+    $psi.FileName = $cxxParts[0]
+    $psi.Arguments = ((@($cxxPrefix) + $argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
     $psi.UseShellExecute = $false
     $proc = [System.Diagnostics.Process]::Start($psi)
     $proc.WaitForExit()
