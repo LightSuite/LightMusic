@@ -73,7 +73,8 @@ public:
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TransportState& state,
                TransportControl hover, TransportControl pressed, bool dragging_seek,
-               bool dragging_volume, bool show_volume_indicator) const;
+               bool dragging_volume, bool show_volume_indicator,
+               double drag_seek_fraction = -1.0) const;
 
     // Background artwork decode completion notification (worker thread).
     void set_artwork_ready_callback(std::function<void()> callback);

@@ -1,7 +1,9 @@
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -10,6 +12,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <winhttp.h>
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
@@ -21,6 +24,8 @@ namespace {
 
 using MFStartupFn = HRESULT(STDAPICALLTYPE*)(ULONG, DWORD);
 using MFCreateMediaTypeFn = HRESULT(STDAPICALLTYPE*)(IMFMediaType**);
+using MFCreateSourceReaderFromByteStreamFn =
+    HRESULT(STDAPICALLTYPE*)(IMFByteStream*, IMFAttributes*, IMFSourceReader**);
 using MFCreateSourceReaderFromURLFn = HRESULT(STDAPICALLTYPE*)(LPCWSTR, IMFAttributes*,
                                                               IMFSourceReader**);
 
@@ -32,6 +37,7 @@ struct MfApi {
     MFStartupFn startup = nullptr;
     MFCreateMediaTypeFn create_media_type = nullptr;
     MFCreateSourceReaderFromURLFn create_source_reader_from_url = nullptr;
+    MFCreateSourceReaderFromByteStreamFn create_source_reader_from_byte_stream = nullptr;
 };
 
 MfApi& mf_api()
@@ -60,6 +66,9 @@ HRESULT ensure_mf_started()
             return;
         api.create_source_reader_from_url = reinterpret_cast<MFCreateSourceReaderFromURLFn>(
             reinterpret_cast<void*>(GetProcAddress(api.readwrite, "MFCreateSourceReaderFromURL")));
+        api.create_source_reader_from_byte_stream =
+            reinterpret_cast<MFCreateSourceReaderFromByteStreamFn>(reinterpret_cast<void*>(
+                GetProcAddress(api.readwrite, "MFCreateSourceReaderFromByteStream")));
         if (!api.create_source_reader_from_url)
             return;
         hr = api.startup(MF_VERSION, MFSTARTUP_FULL);
@@ -67,13 +76,24 @@ HRESULT ensure_mf_started()
     return hr;
 }
 
+// Cooperative abort for in-flight audio opens: when a new play request
+// supersedes the current one (e.g. the user picks another song while a slow
+// network stream open is running), the blocked open unwinds immediately
+// instead of holding the player worker for the full network timeout.
+
+
+// IMFByteStream over WinHTTP with on-demand Range requests, for direct
+// googlevideo media URLs. MF's built-in HTTP source downloads/caches
+// sequentially: seeking a hours-long MP4 through it stalls for minutes and
+// freezes playback. Here Seek() only records the offset; the next Read()
+// issues one ranged request at that offset, and sequential reads stream
+
 class MfDecoder final : public AudioDecoder {
 public:
     ~MfDecoder() override { close(); }
 
     bool open(const std::wstring& path, std::wstring& error) override
     {
-        close();
         error.clear();
         if (FAILED(ensure_mf_started())) {
             error = L"Media Foundation unavailable";
@@ -211,7 +231,15 @@ public:
         ZeroMemory(&var, sizeof(var));
         var.vt = VT_I8;
         var.hVal.QuadPart = static_cast<LONGLONG>(std::llround(hns_d));
+        // The synchronous source reader rejects a seek while internal
+        // read-ahead requests are in flight (MF_E_INVALIDREQUEST); flushing
+        // clears them. Retry once after the flush, then report failure so
+        // the player keeps the current position instead of a dead seek.
         HRESULT hr = reader_->SetCurrentPosition(GUID_NULL, var);
+        if (FAILED(hr)) {
+            reader_->Flush(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS));
+            hr = reader_->SetCurrentPosition(GUID_NULL, var);
+        }
         if (FAILED(hr))
             return false;
         pcm_carry_.clear();

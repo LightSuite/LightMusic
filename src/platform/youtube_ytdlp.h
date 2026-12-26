@@ -17,6 +17,8 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id);
 // Stops any running yt-dlp processes (kills the whole child tree) on quit and
 // removes leftover temp capture files from previous runs.
 void youtube_cancel_active_processes();
+void youtube_cancel_download();
+void youtube_cancel_resolve();
 void youtube_cleanup_temp();
 
 // All blocking; call from background workers.
@@ -30,3 +32,10 @@ bool search_youtube_playlists(const std::wstring& query,
                               std::wstring& error_out);
 bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out,
                             std::wstring& error_out);
+// Resolves the direct media stream URL (yt-dlp -g) for progressive playback
+// while the full file still downloads to the cache in the background. The URL
+// is short-lived (minutes to hours); callers must not persist it. Blocking.
+// User-Agent yt-dlp used for the last resolved stream URL (may be empty).
+std::wstring youtube_stream_user_agent();
+bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_out,
+                                std::wstring& error_out);

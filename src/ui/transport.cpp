@@ -203,7 +203,8 @@ void Transport::set_artwork_ready_callback(std::function<void()> callback)
 void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                       const TransportState& state, TransportControl hover,
                       TransportControl pressed, bool dragging_seek,
-                      bool dragging_volume, bool show_volume_indicator) const
+                      bool dragging_volume, bool show_volume_indicator,
+                      double drag_seek_fraction) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
@@ -416,9 +417,18 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     if (!state.live) {
         bool seek_enabled = state.player_state != PlayerState::Stopped && state.duration_sec > 0.0;
         double frac = 0.0;
-        if (seek_enabled)
+        double shown_pos = state.position_sec;
+        // While dragging the seek bar (and briefly after committing), show
+        // the seek target instead of the reported position: the player only
+        // reports the destination once the decoder finishes relaunching, so
+        // the thumb would otherwise jump back to the pre-seek position.
+        if (drag_seek_fraction >= 0.0 && state.duration_sec > 0.0) {
+            frac = std::clamp(drag_seek_fraction, 0.0, 1.0);
+            shown_pos = frac * state.duration_sec;
+        } else if (seek_enabled) {
             frac = std::clamp(state.position_sec / state.duration_sec, 0.0, 1.0);
-        const std::wstring elapsed = format_duration(seek_enabled ? state.position_sec : 0.0);
+        }
+        const std::wstring elapsed = format_duration(seek_enabled ? shown_pos : 0.0);
         const std::wstring total = format_duration(state.has_track ? state.duration_sec : 0.0);
         canvas.text(fonts.time, elapsed, rc_elapsed_, DT_RIGHT,
                     seek_enabled ? theme.text : theme.text2);

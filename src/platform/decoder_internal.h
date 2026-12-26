@@ -15,6 +15,11 @@ void lmVorbisClose(void* handle);
 }
 
 std::unique_ptr<AudioDecoder> make_mf_decoder();
+std::unique_ptr<AudioDecoder> make_ffmpeg_decoder();
 std::unique_ptr<AudioDecoder> make_vorbis_decoder();
 std::unique_ptr<AudioDecoder> make_aiff_decoder();
 std::unique_ptr<AudioDecoder> make_wav_decoder();
+
+// Aborts any in-flight (slow, network) audio open so a superseding play
+// request can start immediately. Call before posting the new request.
+void abort_pending_audio_opens();

@@ -220,6 +220,20 @@ void test_youtube_store()
     CHECK(parsed.empty());
 }
 
+void test_youtube_stream_url()
+{
+    std::wstring url;
+    CHECK(parse_youtube_stream_url(L"https://rr1---sn.googlevideo.com/videoplayback?expire=1&ei=x\n",
+                                   url));
+    CHECK_EQ(url, std::wstring(L"https://rr1---sn.googlevideo.com/videoplayback?expire=1&ei=x"));
+    // Leading blank lines / CR are skipped; first URL line wins.
+    CHECK(parse_youtube_stream_url(L"\r\n  https://example.com/a.m4a?x=1 \r\nhttps://example.com/b\n",
+                                   url));
+    CHECK_EQ(url, std::wstring(L"https://example.com/a.m4a?x=1"));
+    CHECK(!parse_youtube_stream_url(L"", url));
+    CHECK(!parse_youtube_stream_url(L"WARNING: something\nnot a url\n", url));
+}
+
 } // namespace
 
 void run_youtube_tests()
@@ -229,4 +243,5 @@ void run_youtube_tests()
     test_youtube_listing();
     test_youtube_search();
     test_youtube_store();
+    test_youtube_stream_url();
 }

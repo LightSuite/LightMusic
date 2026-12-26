@@ -20,6 +20,7 @@
 
 #include "cache.h"
 #include "decoder.h"
+#include "decoder_internal.h"
 #include "format.h"
 #include "options_dialog.h"
 #include "radio_browser.h"
@@ -857,11 +858,8 @@ void App::shutdown()
         save_window_state();
         save_settings_now();
         save_session_now();
-        stop_scan_thread();
-        youtube_cancel_active_processes();
-        cancel_pending_playback();
-        player_.stop();
-        taskbar_buttons_.shutdown();
+        // Window first, then detach (never join) background threads: a
+        // worker stuck in network/file I/O must not block process exit.
         if (main_window_.hwnd()) {
             UnregisterHotKey(main_window_.hwnd(), kHotkeyPlayPause);
             UnregisterHotKey(main_window_.hwnd(), kHotkeyNext);
@@ -873,6 +871,15 @@ void App::shutdown()
         }
         if (tray_.added())
             tray_.remove();
+        taskbar_buttons_.shutdown();
+        scan_cancel_.store(true);
+        scan_pending_ = false;
+        if (scan_thread_.joinable())
+            scan_thread_.detach();
+        scan_active_ = false;
+        youtube_cancel_active_processes();
+        abort_pending_audio_opens();
+        cancel_pending_playback();
         initialized_ = false;
     }
     abandon_session_restore();
@@ -888,10 +895,17 @@ void App::request_quit()
     save_settings_now();
     save_session_now();
     abandon_session_restore();
-    stop_scan_thread();
+    // Never join a thread that might be stuck in network/file I/O: cancel
+    // and detach instead. The window dies first; process exit reclaims the
+    // rest. Quit must complete under every circumstance.
+    scan_cancel_.store(true);
+    scan_pending_ = false;
+    if (scan_thread_.joinable())
+        scan_thread_.detach();
+    scan_active_ = false;
     youtube_cancel_active_processes();
+    abort_pending_audio_opens();
     cancel_pending_playback();
-    player_.stop();
     taskbar_buttons_.shutdown();
     if (main_window_.hwnd())
         KillTimer(main_window_.hwnd(), kTickTimerId);
@@ -899,8 +913,9 @@ void App::request_quit()
         tray_.remove();
     if (main_window_.hwnd())
         main_window_.destroy();
-    if (!window_destroyed_)
-        PostQuitMessage(0);
+    // The window is gone; exit now. Waiting for player/scan threads could
+    // hang forever on a stuck network read (see ~Player: detach + leak).
+    ExitProcess(0);
 }
 
 void App::on_main_destroyed()
@@ -2240,10 +2255,10 @@ bool App::start_youtube_search(const std::wstring& query)
     if (view_mode_ != ViewMode::YouTubePlaylist && view_mode_ != ViewMode::YouTubeSearch)
         open_youtube_search();
     youtube_query_ = trimmed;
-    // Fetch BOTH kinds in parallel so switching Songs|Playlists shows the
-    // other side's results instantly, with no new query.
-    launch_youtube_search_kind(YouTubeSearchKind::Songs, trimmed);
-    launch_youtube_search_kind(YouTubeSearchKind::Playlists, trimmed);
+    // Fetch only the visible kind; the other kind is fetched when the user
+    // switches (and cached per query), so a search never queues behind the
+    // other kind's run.
+    launch_youtube_search_kind(youtube_search_kind_, trimmed);
     const YouTubeSearchKind kind = youtube_search_kind_;
     status_error_.clear();
     status_note_ = find_ytdlp_path().empty()
@@ -4575,7 +4590,8 @@ void App::preload_next()
     if (is_youtube_track_path(next->path)) {
         player_.set_next_file(std::wstring());
         const std::wstring id = youtube_video_id_from_path(next->path);
-        if (!id.empty() && find_cached_youtube_file(id).empty())
+        // One download job at a time: starting another cancels the current one.
+        if (!id.empty() && find_cached_youtube_file(id).empty() && youtube_downloads_.empty())
             start_youtube_download(id);
         return;
     }
@@ -4619,17 +4635,27 @@ bool App::play_current(bool from_error_skip)
             pending_restore_sec_ = 0.0;
             player_.stop();
             player_.set_next_file(std::wstring());
-            start_youtube_download(id);
+            // Progressive playback first: resolve the direct stream URL and
+            // start buffering/playing right away (essential for hours-long
+            // tracks). The cache download starts only once the stream is
+            // playing, and a new track cancels the previous download.
+            youtube_cancel_download();
+            youtube_cancel_resolve();
+            stream_resolve_retries_ = 0;
+            start_youtube_stream(id);
             update_current_row();
             main_window_.on_playback_changed();
             return true;
         }
     }
     status_note_.clear();
+    youtube_stream_url_.clear();
+    youtube_stream_id_.clear();
     const std::wstring play_path = resolved_play_path(*track);
     pending_play_ = true;
     pending_play_radio_ = false;
     pending_play_youtube_ = false;
+    pending_play_youtube_stream_ = false;
     pending_youtube_id_.clear();
     pending_play_path_ = play_path;
     pending_restore_path_ = restore_position_path_;
@@ -5342,6 +5368,8 @@ void App::stop_playback()
 {
     const bool was_radio = radio_active_;
     radio_active_ = false;
+    youtube_cancel_download();
+    youtube_cancel_resolve();
     cancel_pending_playback();
     player_.stop();
     player_.set_next_file(std::wstring());
@@ -5364,6 +5392,9 @@ void App::seek_to(double seconds)
         return;
     if (player_.info_fast().state == PlayerState::Stopped)
         return;
+    // The decoder owns seeking: local files seek in place, YouTube streams
+    // kill + relaunch ffmpeg at the target (bounded, cancellable). This
+    // call only posts the request; it never waits on the worker.
     // Dragging the seek bar calls this many times per second: never rewrite the
     // session file here; MainWindow flushes it once on mouse up.
     player_.seek(seconds > 0.0 ? seconds : 0.0);
@@ -5619,6 +5650,87 @@ void App::start_youtube_download(const std::wstring& video_id)
     }).detach();
 }
 
+void App::start_youtube_stream(const std::wstring& video_id)
+{
+    if (video_id.empty())
+        return;
+    if (!find_cached_youtube_file(video_id).empty())
+        return;
+    if (youtube_streams_.find(video_id) != youtube_streams_.end())
+        return;
+    auto state = std::make_shared<YouTubeStreamState>();
+    state->id = video_id;
+    youtube_streams_.emplace(video_id, state);
+    std::thread([state]() {
+        std::wstring url;
+        std::wstring error;
+        const bool ok = resolve_youtube_stream_url(state->id, url, error);
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->ok = ok;
+        state->url = std::move(url);
+        state->error = std::move(error);
+        state->done = true;
+    }).detach();
+}
+
+void App::drain_youtube_streams()
+{
+    struct FinishedStream {
+        std::wstring id;
+        bool ok = false;
+        std::wstring url;
+    };
+    std::vector<FinishedStream> finished;
+    for (auto it = youtube_streams_.begin(); it != youtube_streams_.end();) {
+        const std::shared_ptr<YouTubeStreamState> state = it->second;
+        FinishedStream done;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            if (!state->done) {
+                ++it;
+                continue;
+            }
+            done.id = state->id;
+            done.ok = state->ok;
+            done.url = std::move(state->url);
+        }
+        it = youtube_streams_.erase(it);
+        finished.push_back(std::move(done));
+    }
+    for (const FinishedStream& done : finished) {
+        const Track* current = queue_.current();
+        const bool waiting = pending_play_ && pending_play_youtube_ &&
+                             pending_youtube_id_ == done.id && current &&
+                             current->path == pending_play_path_;
+        if (!done.ok || done.url.empty()) {
+            // Stream unavailable: fall back to the cache download (started
+            // only now, so no concurrent extractions compete).
+            if (waiting)
+                start_youtube_download(done.id);
+            continue;
+        }
+        if (!waiting)
+            continue;
+        pending_play_youtube_ = false;
+        pending_play_youtube_stream_ = true;
+        pending_youtube_id_.clear();
+        pending_play_path_ = done.url;
+        pending_restore_path_.clear();
+        pending_restore_sec_ = 0.0;
+        youtube_stream_url_ = done.url;
+        youtube_stream_id_ = done.id;
+        youtube_download_retries_ = 0;
+        stream_restart_count_ = 0;
+        stream_last_pos_ = -1.0;
+        status_error_.clear();
+        status_note_.clear();
+        apply_audio_settings();
+        player_.play_file_async(done.url);
+        update_current_row();
+        main_window_.on_playback_changed();
+    }
+}
+
 void App::drain_youtube_downloads()
 {
     struct FinishedDownload {
@@ -5650,6 +5762,19 @@ void App::drain_youtube_downloads()
         finished.push_back(std::move(done));
     }
     for (const FinishedDownload& done : finished) {
+        // Cache the pre-analysed gain even when playback already started from
+        // the stream (the download then only serves as a fallback/next play).
+        if (done.ok && done.has_gain)
+            rg_analysis_cache_[youtube_track_path(done.id)] = done.gain_db;
+        // A failed background download while streaming gets a few retries
+        // (transient throttle or the search-priority kill must not lose the
+        // cache fallback; yt-dlp resumes from the .part file).
+        if (!done.ok && !pending_play_youtube_ && done.id == youtube_stream_id_ &&
+            youtube_download_retries_ < 4) {
+            ++youtube_download_retries_;
+            start_youtube_download(done.id);
+            continue;
+        }
         const Track* current = queue_.current();
         const bool waiting = pending_play_ && pending_play_youtube_ &&
                              pending_youtube_id_ == done.id && current &&
@@ -6115,6 +6240,7 @@ void App::on_timer()
     drain_playlist_load();
     drain_pending_imports();
     drain_youtube_imports();
+    drain_youtube_streams();
     drain_youtube_downloads();
     drain_youtube_search();
     drain_radio_search();
@@ -6164,6 +6290,8 @@ void App::on_timer()
         if (player_.take_async_play_result(done_path, done_ok, done_error)) {
             if (pending_play_ && done_path == pending_play_path_) {
                 const bool is_radio = pending_play_radio_;
+                const bool was_yt_stream = pending_play_youtube_stream_;
+                pending_play_youtube_stream_ = false;
                 const std::wstring restore_path = pending_restore_path_;
                 const double restore_sec = pending_restore_sec_;
                 pending_play_ = false;
@@ -6179,12 +6307,72 @@ void App::on_timer()
                         update_current_row();
                         main_window_.on_playback_changed();
                     } else {
-                        player_.stop();
-                        player_.set_next_file(std::wstring());
-                        last_player_error_ = done_error;
-                        last_player_error_seq_ = player_.info_fast().error_seq;
-                        skip_after_error(done_error.empty() ? L"Unable to play this track."
-                                                            : done_error);
+                        // A failed progressive YouTube stream must not skip the
+                        // track: replay from the finished cache download, or
+                        // keep waiting for that download if it is still running.
+                        const Track* cur = queue_.current();
+                        const bool stream_open =
+                            done_path.rfind(L"http://", 0) == 0 ||
+                            done_path.rfind(L"https://", 0) == 0;
+                        const std::wstring yt_id =
+                            (stream_open && cur) ? youtube_video_id_from_path(cur->path)
+                                                 : std::wstring();
+                        const std::wstring cached =
+                            yt_id.empty() ? std::wstring() : find_cached_youtube_file(yt_id);
+                        if (!cached.empty()) {
+                            pending_play_ = true;
+                            pending_play_radio_ = false;
+                            pending_play_youtube_ = false;
+                            pending_play_youtube_stream_ = false;
+                            youtube_stream_url_.clear();
+                            youtube_stream_id_.clear();
+                            pending_youtube_id_.clear();
+                            pending_play_path_ = cached;
+                            pending_restore_path_ = cached;
+                            pending_restore_sec_ = 0.0;
+                            status_error_.clear();
+                            status_note_.clear();
+                            apply_audio_settings();
+                            player_.play_file_async(cached);
+                            update_current_row();
+                            main_window_.on_playback_changed();
+                        } else if (!yt_id.empty() && stream_resolve_retries_ < 2) {
+                            // A fresh URL can be refused (403): resolve again.
+                            OutputDebugStringW(done_error.c_str()); // ffmpeg reason
+                            ++stream_resolve_retries_;
+                            pending_play_ = true;
+                            pending_play_radio_ = false;
+                            pending_play_youtube_ = true;
+                            pending_play_youtube_stream_ = false;
+                            pending_youtube_id_ = yt_id;
+                            pending_play_path_ = cur->path;
+                            status_note_ = L"Retrying YouTube stream...";
+                            start_youtube_stream(yt_id);
+                            update_current_row();
+                            main_window_.on_playback_changed();
+                        } else if (!yt_id.empty()) {
+                            // Keep waiting for the cache download (starting it
+                            // now if the stream failed before it ever began).
+                            start_youtube_download(yt_id);
+                            pending_play_ = true;
+                            pending_play_youtube_stream_ = false;
+                            pending_play_radio_ = false;
+                            pending_play_youtube_ = true;
+                            pending_youtube_id_ = yt_id;
+                            pending_play_path_ = cur->path;
+                            status_note_ = L"Loading YouTube audio...";
+                            player_.stop();
+                            player_.set_next_file(std::wstring());
+                            update_current_row();
+                            main_window_.on_playback_changed();
+                        } else {
+                            player_.stop();
+                            player_.set_next_file(std::wstring());
+                            last_player_error_ = done_error;
+                            last_player_error_seq_ = player_.info_fast().error_seq;
+                            skip_after_error(done_error.empty() ? L"Unable to play this track."
+                                                                : done_error);
+                        }
                     }
                 } else if (is_radio) {
                     error_skip_streak_ = 0;
@@ -6208,6 +6396,8 @@ void App::on_timer()
                         restore_position_path_.clear();
                         restore_position_sec_ = 0.0;
                     }
+                    if (was_yt_stream && !youtube_stream_id_.empty())
+                        start_youtube_download(youtube_stream_id_);
                     preload_next();
                     if (player_.info_fast().state != PlayerState::Stopped)
                         was_active_ = true;
@@ -6240,7 +6430,35 @@ void App::on_timer()
                 mark_radio_failed(radio_track_.path);
                 main_window_.on_playback_changed();
             } else if (info.state == PlayerState::Stopped && !pending_play_) {
-                skip_after_error(full.error);
+                // Mid-play stream failure: resume from the completed cache
+                // download at the current position instead of skipping.
+                const Track* cur = queue_.current();
+                const bool streamed = full.path.rfind(L"http://", 0) == 0 ||
+                                      full.path.rfind(L"https://", 0) == 0;
+                const std::wstring yt_id =
+                    (streamed && cur) ? youtube_video_id_from_path(cur->path) : std::wstring();
+                const std::wstring cached =
+                    yt_id.empty() ? std::wstring() : find_cached_youtube_file(yt_id);
+                if (!cached.empty()) {
+                    status_error_.clear();
+                    last_player_error_.clear();
+                    pending_play_ = true;
+                    pending_play_radio_ = false;
+                    pending_play_youtube_ = false;
+                    pending_play_youtube_stream_ = false;
+                    youtube_stream_url_.clear();
+                    youtube_stream_id_.clear();
+                    pending_youtube_id_.clear();
+                    pending_play_path_ = cached;
+                    pending_restore_path_ = cached;
+                    pending_restore_sec_ = info.position_sec;
+                    apply_audio_settings();
+                    player_.play_file_async(cached);
+                    update_current_row();
+                    main_window_.on_playback_changed();
+                } else {
+                    skip_after_error(full.error);
+                }
             } else {
                 main_window_.invalidate_transport();
             }

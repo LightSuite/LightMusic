@@ -84,3 +84,7 @@ std::wstring youtube_playlist_search_url(const std::wstring& query);
 //   S\t<playlistId>\t<title>\t<channel>
 bool parse_youtube_search_results(const std::wstring& output,
                                   std::vector<YouTubeSearchResult>& out);
+
+// Parses yt-dlp -g output: the first non-empty line that is an http(s) URL
+// (the direct media stream URL used for progressive playback).
+bool parse_youtube_stream_url(const std::wstring& output, std::wstring& url_out);

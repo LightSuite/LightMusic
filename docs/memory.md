@@ -16,6 +16,78 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-26 (YouTube long-track progressive playback, UNRESOLVED hang) —
+  uncommitted. Files: `src/core/youtube.*` (+`parse_youtube_stream_url` +1
+  test), `src/platform/youtube_ytdlp.*` (resolve_youtube_stream_url `-g`,
+  download timeout INT_MAX, search lane mutex + 25 s timeouts, play lane
+  mutex for resolve+download — two independent yt-dlp lanes),
+  `src/platform/decoder_mf.cpp` (HttpRangeByteStream IMFByteStream over
+  WinHTTP Range used only for googlevideo URLs via
+  MFCreateSourceReaderFromByteStream; `abort_pending_audio_opens()` global
+  flag checked in open/Read/GetLength; MfDecoder::seek Flush+retry for
+  MF_E_INVALIDREQUEST), `src/platform/player.cpp` (play_file_async aborts
+  in-flight opens; stop() waits 250 ms; play_file_sync supersede-aware
+  wait 60 s http / 15 s local; sticky pending_pause_ so a stream reopen
+  while paused stays paused), `src/platform/decoder_internal.h` (+abort
+  decl), `src/app.h/.cpp` (stream-first playback: resolve stream URL, play
+  it, START download only after stream opened; serial download retries <4;
+  seek_to on YouTube stream REOPENS the stream instead of decoder seek —
+  jumps to cache file when cache complete; mid-play stream failure falls
+  back to cache at current position; stall detector 10 s frozen position
+  → cache fallback or ≤2 stream restarts; pending_play_youtube_stream_
+  flag), `src/ui/main_window.cpp/.h` + `src/ui/transport.*` (drag seek
+  preview fraction seek_drag_fraction_ shown while dragging instead of the
+  stale stream position). Search-bar caret work same session: click places
+  caret (search_text_rect/search_caret_at), caret-aware insert/backspace/
+  delete, arrows/Home/End move caret, click clears select-all.
+  Verified: `TEST_OK 3002 checks` + `BUILD_OK` clean; live test with a
+  9:15:37 track (youtube Dsp0o3N1lKM): streams and plays within ~1 s
+  without cache, cache downloaded fully in background (539 MB m4a),
+  music keeps playing while searching (lanes), Open/Quit no longer leave
+  zombie when stream open in flight. RESOLVED (same day, Claude review +
+  redesign): far seek on uncached stream now works via FfmpegDecoder
+  (ffmpeg pipe decoder; seek = kill + relaunch -ss; verified live: seek
+  click landed at 1:06:06 of 9:15:37 and kept playing). Root cause of the
+  old freeze: MF http source + reopen-seek blocking the player worker,
+  plus yt-dlp lanes blocking resolve behind downloads. Also fixed:
+  JobRunner-style per-kind yt-dlp jobs (per-process job objects, cancel
+  previous of same kind), player request tickets (req/done ids), search
+  launches only the active kind, Quit never joins threads (detach + leak,
+  window destroyed first, ExitProcess). NOTE: ffmpeg -reconnect flags
+  cause googlevideo 403 — do not re-add. FfmpegDecoder added in
+  `src/platform/decoder_ffmpeg.cpp`. Follow-up: A/B audio quality vs
+  cached file at range boundaries not yet done. PAUSED 2026-12-26 night:
+  intermittent stream-start failures remain (ffmpeg open exits 403-ish
+  ~1 of 3 attempts → silent stop at 0:00, fallback to download also
+  throttled sometimes). Desktop handoff refreshed at
+  `Desktop\LightMusic-YT-handoff\` (HANDOFF.md v2 + changes.patch) for a
+  second external review. Test playlist entry + cache for Dsp0o3N1lKM
+  were restored/cleaned; re-add the test playlist from memory.md history
+  or the zip when resuming live tests. ROUND 2 (Claude fix_stream.patch,
+  applied + `TEST_OK 3002 checks`/`BUILD_OK`): root bug was
+  `FfmpegDecoder::open` calling `close()` (re-locks `ring_mutex_`) while
+  holding it → player worker wedged forever on any open failure; fixed
+  (unlock first, ffmpeg stderr appended to the error). Also: yt-dlp
+  User-Agent forwarded to ffmpeg (`-user_agent` in probe + playback),
+  up to 2 fresh-resolve retries before download fallback,
+  `preload_next` no longer cancels the current download, partial-frame
+  and late-exit-code handling in the reader. Live aggressive test PASSED
+  end-to-end: 9:15:37 stream → seek ~1 h (1:05:50) → seek ~4 h (3:51:17)
+  → search "trance around the world" (47 songs, playback continued) →
+  2 h podcast played + instant seek (58:02). 403s are upstream:
+  yt-dlp issue #18323 (intermittent 403 with `visionos` client formats;
+  workaround `--extractor-args youtube:player_client=...,-visionos`,
+  best with a JS runtime). User took over manual testing 2026-12-26
+  night: app left running; test playlist entry + downloaded cache left
+  in place on purpose; original cache copy also at
+  `%TEMP%\opencode\Dsp0o3N1lKM.m4a.bak`. Follow-up fix (same night):
+  seek-bar thumb visually jumped back to the pre-seek position after
+  mouse-up while the decoder relaunched; `MainWindow` now holds the
+  committed seek fraction as a preview until the reported position
+  catches up (10 s failsafe, cleared on track change/stop). State
+  committed on `main` for the round-2 external review; zip with
+  player.h/main.cpp/playlist/session_store/util/track_list/gfx at
+  `Desktop\LightMusic-round2.zip`.
 - 2026-12-26 — uncommitted. Files: `src/ui/source_sidebar.h/.cpp`,
   `src/ui/main_window.h/.cpp`, `AGENTS.md`, `skills/lightmusic-ui/SKILL.md`.
   MUSIC FOLDERS multi-select for playback (hold-drag range, Ctrl toggle,

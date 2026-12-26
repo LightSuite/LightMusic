@@ -489,6 +489,8 @@ private:
     void ensure_youtube_library(int index);
     void start_youtube_download(const std::wstring& video_id);
     void drain_youtube_downloads();
+    void start_youtube_stream(const std::wstring& video_id);
+    void drain_youtube_streams();
     void drain_youtube_imports();
     void drain_youtube_search();
     void drain_radio_search();
@@ -581,6 +583,17 @@ private:
         std::wstring error;
     };
     std::unordered_map<std::wstring, std::shared_ptr<YouTubeDownloadState>> youtube_downloads_;
+    // Direct stream URL resolution for progressive playback of uncached
+    // tracks while the cache download runs in the background.
+    struct YouTubeStreamState {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        std::wstring id;
+        std::wstring url;
+        std::wstring error;
+    };
+    std::unordered_map<std::wstring, std::shared_ptr<YouTubeStreamState>> youtube_streams_;
     std::wstring youtube_query_;
     YouTubeSearchKind youtube_search_kind_ = YouTubeSearchKind::Songs;
     std::wstring youtube_search_title_;
@@ -705,6 +718,15 @@ private:
     bool pending_play_ = false;
     bool pending_play_radio_ = false;
     bool pending_play_youtube_ = false;
+    bool pending_play_youtube_stream_ = false; // pending open is a stream URL
+    int stream_resolve_retries_ = 0;
+    // Currently-playing YouTube stream (URL + id); empty when not streaming.
+    std::wstring youtube_stream_url_;
+    std::wstring youtube_stream_id_;
+    int youtube_download_retries_ = 0;
+    double stream_last_pos_ = -1.0;
+    uint64_t stream_last_pos_ms_ = 0;
+    int stream_restart_count_ = 0;
     size_t error_skip_streak_ = 0;
     std::wstring pending_youtube_id_;
     std::wstring pending_play_path_;

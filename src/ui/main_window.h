@@ -221,6 +221,8 @@ private:
     void ensure_mouse_tracking();
     void reset_interaction_state(unsigned flags);
     void set_search_focus(bool focused);
+    RECT search_text_rect() const;
+    int search_caret_at(POINT pt) const;
     const wchar_t* cursor_for_point(POINT pt) const;
 
     // Track list selection and marquee.
@@ -354,8 +356,12 @@ private:
     int last_sidebar_view_mode_ = -1;
     bool has_last_sidebar_view_mode_ = false;
     int playing_phase_ = 0;
+    double seek_drag_fraction_ = -1.0; // seek bar preview (drag + post-commit hold)
+    double seek_preview_duration_ = 0.0; // duration at commit; mismatch clears preview
+    ULONGLONG seek_preview_deadline_ms_ = 0; // failsafe: drop preview after this tick
     bool search_focused_ = false;
     bool search_all_selected_ = false; // whole search text selected (dbl-click / Ctrl+A)
+    int search_caret_ = 0; // caret index (UTF-16 units) into search_box_text()
     bool playlist_active_ = false;
     bool player_stacked_ = false; // Player workspace stacks now-playing above the queue
     mutable CoverArt player_art_;

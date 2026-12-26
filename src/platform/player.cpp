@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "platform/decoder.h"
+#include "platform/decoder_internal.h"
 #include "platform/util.h"
 
 namespace {
@@ -127,10 +128,13 @@ struct Player::Impl {
     bool async_result_ok_ = false;
     std::wstring async_result_error_;
 
-    // Play request / response handshake.
+    // Play request / response handshake, tagged by request id so a
+    // superseding request can never receive the previous request's result.
     std::mutex play_call_m_;
     std::wstring req_play_path_;
     bool req_play_pending_ = false;
+    uint64_t play_req_id_ = 0;
+    uint64_t play_done_id_ = 0;
     bool play_done_ = false;
     bool play_ok_ = false;
     std::wstring play_error_;
@@ -139,6 +143,10 @@ struct Player::Impl {
     bool req_stop_ = false;
     bool req_seek_ = false;
     double req_seek_sec_ = 0.0;
+    // Sticky pause intent: pause() during an in-flight async open must keep
+    // the freshly opened file paused (reopening a stream for a seek while
+    // paused would otherwise jump back to Playing and position 0).
+    bool pending_pause_ = false;
 
     // ---- Worker-thread-only state ----
     std::unique_ptr<AudioDecoder> decoder_;
@@ -161,6 +169,7 @@ struct Player::Impl {
     std::vector<float> mix_scratch_;
     bool decoder_eof_ = false;
     bool decode_failed_ = false;
+    bool starved_ = false; // last decode_chunk: producer buffering, no data yet
     double resample_cursor_ = 0.0;
     uint64_t written_frames_ = 0;
     double base_sec_ = 0.0;
@@ -195,6 +204,7 @@ struct Player::Impl {
                 break;
             if (req_play_pending_) {
                 std::wstring path = req_play_path_;
+                const uint64_t my_id = play_req_id_;
                 req_play_pending_ = false;
                 req_stop_ = false;
                 req_seek_ = false;
@@ -204,9 +214,13 @@ struct Player::Impl {
                 bool ok = start_playback(path, err);
 
                 lk.lock();
-                play_ok_ = ok;
-                play_error_ = err;
-                play_done_ = true;
+                // Only the still-current request may publish its result.
+                if (play_req_id_ == my_id) {
+                    play_ok_ = ok;
+                    play_error_ = err;
+                    play_done_id_ = my_id;
+                    play_done_ = true;
+                }
                 cv_.notify_all();
                 lk.unlock();
                 if (ok)
@@ -265,6 +279,7 @@ struct Player::Impl {
         mix_scratch_.clear();
         decoder_eof_ = false;
         decode_failed_ = false;
+        starved_ = false;
         resample_cursor_ = 0.0;
         written_frames_ = 0;
         base_sec_ = 0.0;
@@ -489,14 +504,15 @@ struct Player::Impl {
         }
         {
             std::lock_guard<std::mutex> lk(m_);
-            state_ = PlayerState::Playing;
+            state_ = pending_pause_ ? PlayerState::Paused : PlayerState::Playing;
+            pending_pause_ = false;
             error_.clear();
             ++error_seq_;
             position_ = 0.0;
             gain_ = volume_ * track_gain_;
             fade_frames_ = 0;
             soft_lin_ = 0.0f;
-            soft_target_ = 1.0f;
+            soft_target_ = state_ == PlayerState::Playing ? 1.0f : 0.0f;
             pending_seek_ = false;
         }
         return true;
@@ -536,6 +552,11 @@ struct Player::Impl {
         if (decode_tmp_.size() < need)
             decode_tmp_.resize(need);
         int got = decoder_->read(decode_tmp_.data(), kDecodeFrames);
+        if (got == kDecodeStarved) {
+            starved_ = true; // producer still buffering: not EOF, not error
+            return true;
+        }
+        starved_ = false;
         if (got < 0)
             return false;
         if (got == 0) {
@@ -581,6 +602,8 @@ struct Player::Impl {
                         decode_failed_ = true;
                         break;
                     }
+                    if (starved_)
+                        break;
                     continue;
                 }
                 size_t take = std::min<size_t>(max_out - produced, avail);
@@ -610,6 +633,8 @@ struct Player::Impl {
                     decode_failed_ = true;
                     break;
                 }
+                if (starved_)
+                    break;
                 continue;
             }
             double cursor = resample_cursor_ > 0.0 ? resample_cursor_ : 0.0;
@@ -824,6 +849,11 @@ struct Player::Impl {
                 soft_target_ = 1.0f;
             else
                 soft_target_ = 0.0f;
+            // Starved (no PCM arriving): the fade-out only advances while
+            // frames are produced, so force it to settle or a pending
+            // seek/exit would never be serviced.
+            if (starved_ && (exit_pending || pending_seek_))
+                soft_lin_ = 0.0f;
 
             const bool fading_paused = st == PlayerState::Paused && soft_lin_ > 0.002f;
             if (st == PlayerState::Paused && !fading_paused) {
@@ -1069,10 +1099,15 @@ Player::~Player()
         impl_->async_has_req_ = false;
     }
     impl_->cv_.notify_all();
+    abort_pending_audio_opens();
+    // Never join: a worker stuck in a network open/read must not keep the
+    // process alive. Detach both threads and leak the Impl so the detached
+    // threads keep touching valid memory until process exit reclaims them.
     if (impl_->worker_.joinable())
-        impl_->worker_.join();
+        impl_->worker_.detach();
     if (impl_->async_thread_.joinable())
-        impl_->async_thread_.join();
+        impl_->async_thread_.detach();
+    impl_.release();
 }
 
 bool Player::play_file(const std::wstring& path, std::wstring& error)
@@ -1094,6 +1129,7 @@ bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint6
         error = L"Open request superseded";
         return false;
     }
+    const uint64_t my_id = ++impl_->play_req_id_;
     impl_->req_play_path_ = path;
     impl_->req_play_pending_ = true;
     impl_->play_done_ = false;
@@ -1102,9 +1138,26 @@ bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint6
     impl_->req_stop_ = false;
     impl_->req_seek_ = false;
     impl_->cv_.notify_all();
-    impl_->cv_.wait_for(lk, std::chrono::seconds(15),
-                        [this]() { return impl_->play_done_ || impl_->quit_; });
-    if (!impl_->play_done_) {
+    // Network stream opens (e.g. long YouTube files) can need far longer
+    // than a local file to locate the container index; give them room. But
+    // never wait out the whole timeout when this async request was
+    // superseded by a newer one (user picked another song mid-open).
+    const bool is_http = path.rfind(L"http://", 0) == 0 || path.rfind(L"https://", 0) == 0;
+    const auto budget = std::chrono::seconds(is_http ? 60 : 15);
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while ((!impl_->play_done_ || impl_->play_done_id_ != my_id) && !impl_->quit_) {
+        if (from_async && async_gen != impl_->async_req_gen_)
+            break; // superseded: report quickly, the newer open owns the outcome
+        const auto now = std::chrono::steady_clock::now();
+        if (now >= deadline)
+            break;
+        impl_->cv_.wait_for(lk, std::chrono::milliseconds(50),
+                            [this, my_id]() {
+                                return (impl_->play_done_ && impl_->play_done_id_ == my_id) ||
+                                       impl_->quit_;
+                            });
+    }
+    if (!impl_->play_done_ || impl_->play_done_id_ != my_id) {
         error = impl_->quit_ ? L"Player is shutting down" : L"Timed out opening audio file";
         return false;
     }
@@ -1120,6 +1173,11 @@ void Player::play_file_async(const std::wstring& path)
     std::lock_guard<std::mutex> lk(impl_->m_);
     if (impl_->quit_)
         return;
+    // An explicit pause() issued after this call decides the start state.
+    impl_->pending_pause_ = false;
+    // Let any in-flight slow open unwind immediately; the worker picks the
+    // latest request right after.
+    abort_pending_audio_opens();
     impl_->async_req_path_ = path;
     ++impl_->async_req_gen_;
     impl_->async_has_req_ = true;
@@ -1172,11 +1230,14 @@ void Player::pause()
     std::lock_guard<std::mutex> lk(impl_->m_);
     if (impl_->state_ == PlayerState::Playing)
         impl_->state_ = PlayerState::Paused;
+    // Sticky: if an async open is in flight, the fresh file starts paused.
+    impl_->pending_pause_ = true;
 }
 
 void Player::resume()
 {
     std::lock_guard<std::mutex> lk(impl_->m_);
+    impl_->pending_pause_ = false;
     if (impl_->state_ == PlayerState::Paused)
         impl_->state_ = PlayerState::Playing;
 }
@@ -1189,9 +1250,11 @@ void Player::stop()
     impl_->async_has_req_ = false;
     ++impl_->async_req_gen_;
     impl_->async_result_ready_ = false;
+    impl_->pending_pause_ = false;
+    abort_pending_audio_opens();
     impl_->req_stop_ = true;
     impl_->cv_.notify_all();
-    impl_->cv_.wait_for(lk, std::chrono::seconds(2), [this]() {
+    impl_->cv_.wait_for(lk, std::chrono::milliseconds(250), [this]() {
         return !impl_->req_stop_ && impl_->state_ == PlayerState::Stopped;
     });
 }

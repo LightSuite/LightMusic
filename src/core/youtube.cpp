@@ -658,3 +658,23 @@ bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylis
     flush();
     return !first_line;
 }
+
+bool parse_youtube_stream_url(const std::wstring& output, std::wstring& url_out)
+{
+    url_out.clear();
+    size_t pos = 0;
+    while (pos < output.size()) {
+        size_t eol = output.find(L'\n', pos);
+        std::wstring line = trim_ws(output.substr(
+            pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos));
+        pos = eol == std::wstring::npos ? output.size() : eol + 1;
+        if (line.empty())
+            continue;
+        const std::wstring lower = lower_ascii(line.substr(0, 8));
+        if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0) {
+            url_out = line;
+            return true;
+        }
+    }
+    return false;
+}

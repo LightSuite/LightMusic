@@ -7,9 +7,13 @@
 #include <winhttp.h>
 
 #include <cwchar>
+#include <limits>
+#include <condition_variable>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
+#include <tlhelp32.h>
 
 #include "platform/platform_internal.h"
 #include "platform/util.h"
@@ -22,6 +26,56 @@ constexpr const wchar_t* kYtDlpDownloadUrl =
 std::once_flag g_job_once;
 HANDLE g_job = nullptr;
 std::mutex g_download_mutex;
+
+// yt-dlp jobs: one cancellable process per kind. Starting a new job of the
+// same kind cancels the previous one (its process tree is terminated via
+// its per-process job object); different kinds run independently. No
+// thread ever waits on a mutex held by a long yt-dlp run.
+enum class JobKind { Resolve, SearchSongs, SearchPlaylists, Listing, Download };
+
+struct JobEntry {
+    uint64_t id = 0;
+    HANDLE cancel = nullptr; // manual-reset event
+};
+std::mutex g_jobs_mutex;
+std::map<JobKind, JobEntry> g_jobs;
+uint64_t g_job_seq = 0;
+
+std::mutex g_ua_mutex;
+std::wstring g_stream_ua;
+
+uint64_t register_job(JobKind kind, HANDLE& cancel_out)
+{
+    std::lock_guard<std::mutex> lock(g_jobs_mutex);
+    auto it = g_jobs.find(kind);
+    if (it != g_jobs.end() && it->second.cancel)
+        SetEvent(it->second.cancel); // supersede previous run of this kind
+    JobEntry entry;
+    entry.id = ++g_job_seq;
+    entry.cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_jobs[kind] = entry;
+    cancel_out = entry.cancel;
+    return entry.id;
+}
+
+void unregister_job(JobKind kind, uint64_t id)
+{
+    std::lock_guard<std::mutex> lock(g_jobs_mutex);
+    auto it = g_jobs.find(kind);
+    if (it != g_jobs.end() && it->second.id == id) {
+        if (it->second.cancel)
+            CloseHandle(it->second.cancel);
+        g_jobs.erase(it);
+    }
+}
+
+void cancel_job_kind(JobKind kind)
+{
+    std::lock_guard<std::mutex> lock(g_jobs_mutex);
+    auto it = g_jobs.find(kind);
+    if (it != g_jobs.end() && it->second.cancel)
+        SetEvent(it->second.cancel);
+}
 
 HANDLE kill_on_close_job()
 {
@@ -131,18 +185,23 @@ std::wstring youtube_temp_dir()
 struct ProcessResult {
     bool started = false;
     bool timed_out = false;
+    bool cancelled = false;
     int exit_code = -1;
     std::wstring out;
     std::wstring err;
 };
 
 ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                          int timeout_ms)
+                          int timeout_ms, JobKind kind)
 {
     ProcessResult result;
+    HANDLE cancel_event = nullptr;
+    const uint64_t job_id = register_job(kind, cancel_event);
     const std::wstring tmp = youtube_temp_dir();
-    if (exe.empty())
+    if (exe.empty()) {
+        unregister_job(kind, job_id);
         return result;
+    }
     std::wstring out_path;
     std::wstring err_path;
     if (!tmp.empty()) {
@@ -174,6 +233,7 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
         if (h_in != INVALID_HANDLE_VALUE)
             CloseHandle(h_in);
         result.err = L"Unable to create temporary files.";
+        unregister_job(kind, job_id);
         return result;
     }
 
@@ -205,8 +265,16 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
     PROCESS_INFORMATION pi{};
     std::vector<wchar_t> cmd_buf(cmd.begin(), cmd.end());
     cmd_buf.push_back(L'\0');
+    // Per-process job object, assigned while suspended so children spawned
+    // in the first instants (PyInstaller python worker) are inside it too.
+    HANDLE job = CreateJobObjectW(nullptr, nullptr);
+    if (job) {
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION info{};
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        SetInformationJobObject(job, JobObjectExtendedLimitInformation, &info, sizeof(info));
+    }
     const DWORD create_flags =
-        CREATE_NO_WINDOW | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0u);
+        CREATE_NO_WINDOW | CREATE_SUSPENDED | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0u);
     const BOOL ok = CreateProcessW(exe.c_str(), cmd_buf.data(), nullptr, nullptr, TRUE,
                                    create_flags, nullptr, nullptr, &si.StartupInfo, &pi);
     if (attr_init)
@@ -215,25 +283,46 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
     CloseHandle(h_out);
     CloseHandle(h_err);
     if (!ok) {
+        if (job)
+            CloseHandle(job);
         DeleteFileW(out_path.c_str());
         DeleteFileW(err_path.c_str());
         result.err = L"Unable to start yt-dlp.";
+        unregister_job(kind, job_id);
         return result;
     }
     result.started = true;
-    if (HANDLE job = kill_on_close_job())
+    if (HANDLE global_job = kill_on_close_job())
+        AssignProcessToJobObject(global_job, pi.hProcess);
+    if (job)
         AssignProcessToJobObject(job, pi.hProcess);
-    const DWORD waited = WaitForSingleObject(pi.hProcess, static_cast<DWORD>(timeout_ms));
-    if (waited == WAIT_TIMEOUT) {
-        result.timed_out = true;
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 2000);
+    ResumeThread(pi.hThread);
+    {
+        HANDLE waits[2] = { pi.hProcess, cancel_event };
+        const DWORD waited = WaitForMultipleObjects(2, waits, FALSE,
+                                                    static_cast<DWORD>(timeout_ms));
+        if (waited == WAIT_TIMEOUT) {
+            result.timed_out = true;
+        } else if (waited == WAIT_OBJECT_0 + 1) {
+            result.cancelled = true;
+        }
+        if (result.timed_out || result.cancelled) {
+            // Terminate the whole tree (wrapper + python child + node).
+            if (job)
+                TerminateJobObject(job, 2);
+            else
+                TerminateProcess(pi.hProcess, 2);
+            WaitForSingleObject(pi.hProcess, 2000);
+        }
     }
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     result.exit_code = static_cast<int>(code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
+    if (job)
+        CloseHandle(job); // KILL_ON_JOB_CLOSE sweeps any leftover children
+    unregister_job(kind, job_id);
 
     std::string bytes;
     if (!out_path.empty() && lm_read_file_bytes(out_path, bytes))
@@ -392,8 +481,24 @@ std::vector<std::wstring> base_args()
 
 void youtube_cancel_active_processes()
 {
+    {
+        std::lock_guard<std::mutex> lock(g_jobs_mutex);
+        for (auto& entry : g_jobs)
+            if (entry.second.cancel)
+                SetEvent(entry.second.cancel);
+    }
     if (HANDLE job = kill_on_close_job())
         TerminateJobObject(job, 1);
+}
+
+void youtube_cancel_download()
+{
+    cancel_job_kind(JobKind::Download);
+}
+
+void youtube_cancel_resolve()
+{
+    cancel_job_kind(JobKind::Resolve);
 }
 
 void youtube_cleanup_temp()
@@ -478,7 +583,7 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
     args.push_back(L"--print");
     args.push_back(L"playlist:P\t%(title)j");
     args.push_back(url);
-    const ProcessResult res = run_capture(exe, args, 120000);
+    const ProcessResult res = run_capture(exe, args, 60000, JobKind::Listing);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -514,7 +619,7 @@ bool search_youtube_songs(const std::wstring& query,
     args.push_back(L"--print");
     args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
     args.push_back(youtube_song_search_url(query));
-    const ProcessResult res = run_capture(exe, args, 120000);
+    const ProcessResult res = run_capture(exe, args, 20000, JobKind::SearchSongs);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -551,7 +656,7 @@ bool search_youtube_playlists(const std::wstring& query,
     args.push_back(L"--print");
     args.push_back(L"S\t%(id)s\t%(title)j\t%(channel)j");
     args.push_back(youtube_playlist_search_url(query));
-    const ProcessResult res = run_capture(exe, args, 120000);
+    const ProcessResult res = run_capture(exe, args, 20000, JobKind::SearchPlaylists);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -592,7 +697,10 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
     args.push_back(L"-o");
     args.push_back(join_path(cache, video_id + L".%(ext)s"));
     args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
-    const ProcessResult res = run_capture(exe, args, 300000);
+    // Hours-long tracks can take far longer than 5 min to download on slow
+    // links; do not kill the transfer (track change / quit cancel it).
+    const ProcessResult res =
+        run_capture(exe, args, (std::numeric_limits<int>::max)(), JobKind::Download);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -603,6 +711,51 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
         if (file_out.empty() && res.exit_code == 0)
             error_out = L"YouTube: audio stream unavailable.";
         return false;
+    }
+    return true;
+}
+
+std::wstring youtube_stream_user_agent()
+{
+    std::lock_guard<std::mutex> lock(g_ua_mutex);
+    return g_stream_ua;
+}
+
+bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_out,
+                                std::wstring& error_out)
+{
+    url_out.clear();
+    error_out.clear();
+    const std::wstring exe = ensure_ytdlp(error_out);
+    if (exe.empty())
+        return false;
+    std::vector<std::wstring> args = base_args();
+    args.push_back(L"--no-playlist");
+    args.push_back(L"--print");
+    args.push_back(L"urls");
+    args.push_back(L"--print");
+    args.push_back(L"UA\t%(http_headers.User-Agent)s");
+    args.push_back(L"-f");
+    args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
+    args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
+    const ProcessResult res = run_capture(exe, args, 25000, JobKind::Resolve);
+    if (!res.started) {
+        error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
+        return false;
+    }
+    if (res.timed_out || res.exit_code != 0 || !parse_youtube_stream_url(res.out, url_out)) {
+        error_out = youtube_error_from(res);
+        return false;
+    }
+    const size_t ua_pos = res.out.find(L"UA\t");
+    if (ua_pos != std::wstring::npos) {
+        const size_t eol = res.out.find_first_of(L"\r\n", ua_pos);
+        std::wstring ua = trim_ws(res.out.substr(
+            ua_pos + 3, eol == std::wstring::npos ? std::wstring::npos : eol - ua_pos - 3));
+        if (ua == L"NA")
+            ua.clear();
+        std::lock_guard<std::mutex> lock(g_ua_mutex);
+        g_stream_ua = ua;
     }
     return true;
 }

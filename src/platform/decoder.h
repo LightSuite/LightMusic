@@ -10,6 +10,9 @@ struct DecodedFormat {
     double duration_sec = 0.0;
 };
 
+// read() result: producer still buffering (not EOF, not an error).
+inline constexpr int kDecodeStarved = -2;
+
 class AudioDecoder {
 public:
     virtual ~AudioDecoder() = default;
@@ -21,6 +24,8 @@ public:
 
     // Decodes up to max_frames interleaved float32 frames in [-1, 1].
     // Returns > 0 frames decoded, 0 on end of stream, < 0 on error.
+    // kDecodeStarved (-2): no data available yet, but not EOF and not an
+    // error (streaming decoders whose producer is still buffering).
     virtual int read(float* out, uint32_t max_frames) = 0;
 
     virtual bool seek(double seconds) = 0;

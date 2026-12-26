@@ -76,9 +76,32 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
         return nullptr;
     }
     if (is_stream_url(path)) {
+        // Direct YouTube media URLs decode through ffmpeg: its seek is a
+        // process restart with -ss (fast ranged input seeking) and reads
+        // never block the player worker on network stalls. Other streams
+        // (radio) keep the Media Foundation HTTP source.
+        const std::wstring lower = [&path] {
+            std::wstring s = path;
+            for (wchar_t& c : s)
+                if (c >= L'A' && c <= L'Z')
+                    c = static_cast<wchar_t>(c - L'A' + L'a');
+            return s;
+        }();
+        const bool googlevideo = lower.find(L"googlevideo.com") != std::wstring::npos &&
+                                 lower.find(L"googlevideo.com") <
+                                     lower.find(L'/', lower.find(L"://") + 3);
+        std::wstring e_mf;
+        if (googlevideo) {
+            std::wstring e_ff;
+            if (auto d = try_open(make_ffmpeg_decoder, path, e_ff))
+                return d;
+            if (auto d = try_open(make_mf_decoder, path, e_mf))
+                return d;
+            error = pick_error(e_ff, e_mf);
+            return nullptr;
+        }
         // Media Foundation's HTTP source handles Icecast/Shoutcast direct
         // streams (MP3/AAC/AAC+) and sniffs the codec from the response.
-        std::wstring e_mf;
         if (auto d = try_open(make_mf_decoder, path, e_mf))
             return d;
         error = pick_error(e_mf, std::wstring());
