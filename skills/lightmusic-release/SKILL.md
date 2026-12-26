@@ -31,7 +31,7 @@ Only run when the user explicitly asks for commit, push, merge or release.
 1. Commit feature/fix on `main` (or merge feature branch into `main` first),
    then commit version bump + manifest sync:
    `chore(release): prepare vX.Y.Z`.
-2. Push `main`: `git push origin main`.
+2. Push `main`: `git push origin main`. (An explicit release request authorizes this direct-to-main push; stage explicit paths only — never `git add -A` — and verify `git status --porcelain` lists only intended files first.)
 3. Create and push annotated/lightweight tag: `git tag vX.Y.Z` then
    `git push origin vX.Y.Z`. The `Release` workflow on tag runs
    `scripts\release-local.ps1` and publishes the custom setup/zip/sha256 to
@@ -40,7 +40,7 @@ Only run when the user explicitly asks for commit, push, merge or release.
 4. Watch both workflows to completion (`gh run list`, `gh run watch <id>
    --exit-status --interval 10`). Require success for CI and Release.
 5. Verify published assets with `gh release view vX.Y.Z --json url,assets`.
-6. Leave the freshly built `build\LightMusic.exe` running and verify its
+6. Phase 2 (parent session): leave the freshly built `build\LightMusic.exe` running and verify its
    `MainWindowTitle` shows the new version. The custom all-users setup
    installs to `%ProgramFiles%\LightMusic`; the local installed copy is only
    replaced when a full local install/setup run is requested.
@@ -52,8 +52,8 @@ Only run when the user explicitly asks for commit, push, merge or release.
   commands through buffering cmdlets that hide output; call directly and let
   output stream. Use explicit timeouts; long builds/releases may background.
 - Never send keys/clicks to `GetForegroundWindow()` or the desktop from test
-  scripts (may hit OpenCode/terminal and interrupt the agent); target the
+  scripts (may hit the agent UI/terminal and interrupt the agent); target the
   exact LightMusic/picker HWND only.
 - Never force-push/retag an existing release unless the user explicitly asks.
 - Do not publish a release unless explicitly requested; local builds/copies for
-  testing are fine and must still leave the installed app running latest.
+  testing are fine and leave the installed app running latest only in phase 2.

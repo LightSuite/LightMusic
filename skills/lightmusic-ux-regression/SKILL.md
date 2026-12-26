@@ -116,9 +116,9 @@ matrix in one pass, not only the surface named in the request.
 
 ## 7. Mandatory live verification before reporting done
 
-For any change in the areas above, build (`TEST_OK`, `BUILD_OK`), copy the exe
+Phase 2 only (parent session with the user present, or the user live): for any change in the areas above, build (`TEST_OK`, `BUILD_OK`), copy the exe
 to `%LOCALAPPDATA%\Programs\LightMusic\LightMusic.exe`, relaunch and test the
-actual running app (not just code reading). Use screenshots for both themes
+actual running app (not just code reading). Agents in phase 1 stop at build/tests and report the matrix as not verified live. Use screenshots for both themes
 and resize states when relevant. Cover the full matrix:
 
 1. Library single play -> queue count 1; Ctrl-click several -> queue count =
@@ -145,11 +145,11 @@ and resize states when relevant. Cover the full matrix:
 ## 8. Safe live-testing rules for agents
 
 - Never send `Esc`/keys or clicks to `GetForegroundWindow()` / the desktop in
-  general: the foreground window may be OpenCode itself and stops the agent or
+  general: the foreground window may be the agent's own UI and stops the agent or
   corrupts state. Target only the specific LightMusic/picker HWND with
   `PostMessageW`, or kill/relaunch LightMusic to dismiss popups.
 - Before mutating user data during tests (liked songs, playlist files,
   `youtube_playlists.txt`, drag order, config), back up the exact files and
   restore them afterwards. Do not delete pre-existing playlists/tracks/config.
 - Clean up only temp captures/scripts/logs you created; leave the app running
-  on the latest build.
+  on the latest build only in phase 2.

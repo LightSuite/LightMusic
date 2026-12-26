@@ -9,11 +9,22 @@ custom Win32 setup/uninstaller (`build\LightMusicSetup.exe`, per-machine
 install with UAC elevation); optional read-only integration with LightAPO when
 installed.
 
+## Portable agent rules (self-contained)
+
+This repo is self-contained: these rules apply in any clone, on any machine, with any agent tool or none. Optional user-level or workspace-level rules may add to — never replace — this block; identical wording across layers is intentional (loaders merge texts, they do not enforce precedence), so a rule needed everywhere is repeated verbatim instead of referenced.
+
+- Precedence: explicit user request > safety/Safe testing > this file > active repo skill > memory/history (never normative).
+- Safe by default (phase 1): investigation, tests, subagents, audits and docs-only work do not launch/close/kill/elevate/install/schedule apps, send synthetic input, trigger UAC, or touch the user's live session. Pure tests, static review, sandbox runs and attach-only measurement only; report what was not verified live.
+- Delivery (phase 2): only the parent session, only for code changes, only with the user present or on explicit request in this session. Subagents never deliver; they hand back build + checks + what was not verified live. A phase-2 code edit ends with the local rebuild installed/running (the copy this machine actually runs) left open for the user to test, with checks reported. Docs/rules-only and audit tasks end at phase 1 with a plain report.
+- Context zoom in debugging, fixes and edits (micro/macro): zoom in (micro) = smallest repro and exact call site before changing code; zoom out (macro) = who contains/controls it, who consumes the result, and shared state (caches, registries, handles, config) before editing shared infrastructure. A symptom in several surfaces ⇒ shared layer, zoom out; in exactly one place ⇒ zoom in. Enumerate every consumer/writer and re-check aliasing, cache-key completeness and cross-context reuse. Declare the level when diagnosing (not for trivial edits). This condensed form is the portable method; a fuller method in optional user-level rules may expand it when present, never contradict it.
+- Git/language: never commit/push/tag/publish unless explicitly asked; Conventional Commits in English. Chat in Spanish; code, docs and artifacts in English.
+- Verification/tests by phase: while iterating, compile only (use the repo's fast/skip-tests build path when one exists) and run only the pure test exe when pure logic changed. The full gate — complete build, full test set, installer/sandbox and visual checks — runs at phase-2 delivery, pre-release or release only; never run slow or invasive suites per iteration. Report actual output; if a check was not run or failed, say so plainly.
+
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `scripts\build.bat` | Build `build\LightMusic.exe`, `build\LightMusic-tests.exe` and `build\LightMusicSetup.exe`, then run the tests (`TEST_OK`, `BUILD_OK`) |
+| `scripts\build.bat` | Build `build\LightMusic.exe`, `build\LightMusic-tests.exe` and `build\LightMusicSetup.exe`, then run the tests (`TEST_OK`, `BUILD_OK`). `scripts\build.bat skip-tests` = compile only, does not run tests (iteration fast path) |
 | `build\LightMusic.exe` | Launch the app |
 | `build\LightMusic.exe --minimized` | Start hidden in the tray |
 | `build\LightMusic-tests.exe` | Run pure logic + decoder smoke tests directly |
@@ -219,6 +230,8 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 - `skills\lightmusic-release\SKILL.md` - mandatory local + GitHub release
   workflow (version/manifest bump, commits, push main, tag, CI/Release watch,
   assets, installed exe verification). Run only when release is requested.
+- `docs\memory.md` - short non-normative handoff log (newest/current entries
+  operative; promote lasting invariants into this file or a skill).
 
 ## Session Guardrails (hard, from repeated UI iterations)
 
@@ -252,8 +265,9 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   exclusive to the playing row and aligned across list and queue.
 - Do not invent decorative circles/glows; keep Player workspace (not Minimal)
   as the only alternative layout. Any change in these areas runs the full
-  matrix in `skills\lightmusic-ux-regression\SKILL.md` in one pass and finishes
-  with the updated installed exe running.
+  matrix in `skills\lightmusic-ux-regression\SKILL.md` in one pass; the live
+  matrix runs in phase 2 (parent session) or by the user — agents stop at
+  build/tests and report what was not verified live.
 
 
 ## Rules
@@ -441,9 +455,10 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
 
 ## Delivery
 
-- Every change ends with the freshly built app running (`build\LightMusic.exe`)
+- Delivery (phase 2 only, parent session; see Portable agent rules above):
+  for code changes, end with the freshly built app running (`build\LightMusic.exe`)
   left open for inspection if possible; if a check was not run or failed,
-  report it plainly.
+  report it plainly. Subagents and docs-only tasks stop at phase 1.
 
 ## Verification
 

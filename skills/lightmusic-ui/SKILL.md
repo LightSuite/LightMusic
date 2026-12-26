@@ -242,7 +242,7 @@ Run this for **every** UI change. Do not skip steps because a diff looks small.
    cmd /c scripts\build.bat
    ```
    Require `TEST_OK <n> checks` and `BUILD_OK`.
-2. **Stop old instance, relaunch latest build**
+2. **Phase 2 only (parent session): stop old instance, relaunch latest build** (phase 1 stops at step 1 + static review and reports what was not verified live)
    ```powershell
    Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
    Start-Process .\build\LightMusic.exe
@@ -298,10 +298,10 @@ Run this for **every** UI change. Do not skip steps because a diff looks small.
    placement in one pass.
 8. **Safe live testing**: target only specific LightMusic/picker HWNDs with
    `PostMessageW`; never send `Esc`/keys/clicks to `GetForegroundWindow()` or
-   the desktop (it may hit OpenCode and cancel the agent). Back up and restore
+   the desktop (it may hit the agent UI and cancel the agent). Back up and restore
    any user files you mutate (`youtube_playlists.txt`, playlists, config,
    liked state, drag order); remove only temp files you created.
-9. **Cleanup**: remove temp captures/test data, restore the user's config
+9. **Cleanup (phase 2)**: remove temp captures/test data, restore the user's config
    (roots, volume, library state), copy the fresh `build\LightMusic.exe` to
    `%LOCALAPPDATA%\Programs\LightMusic\LightMusic.exe`, relaunch and leave the
    installed latest build running. Verify title/version and PID match.

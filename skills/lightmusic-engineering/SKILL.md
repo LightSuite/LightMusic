@@ -14,50 +14,18 @@ not acceptable behavior.
 1. Read `AGENTS.md`, `plan.md`, and (for any UI change) `skills/lightmusic-ui/SKILL.md`.
 2. Identify every module the change touches; keep edits inside the relevant module.
 3. Check the invariants below before writing code, not after.
-4. After editing: build, run tests, run the app, verify visually (see UI skill),
-   leave the latest build running.
+4. After editing: build and run tests (phase 1). Running the app and visual
+   verification happen in phase 2 (parent session) or by the user live; see
+   the UI skill gate for the phase-2 steps.
 
-## Context Zoom (hard method)
+## Context Zoom
 
-Two lenses; using the wrong one is how shared-infrastructure regressions ship.
-
-- **Zoom in**: smallest repro, exact call site, verify locally before editing.
-  Use for well-localized defects (wrong constant, missing bounds check).
-- **Zoom out**: before editing shared infrastructure (text/layout caches,
-  format registry, paint pipeline, `layout()`), enumerate every consumer and
-  writer of the shared state and re-check their invariants:
-  - *Aliasing across nested calls*: never hold a pointer/reference into a
-    container (`g_formats` entries, cache buckets) across a nested call that
-    can mutate it (`get_format` swap/push_back+realloc during ellipsis trim
-    in `text_draw` silently retargeted the caller's `FormatEntry*` to a NEAR
-    format — every trimmed cell top-aligned). Copy the needed value (COM
-    pointer, scalar) before nested calls, or re-fetch after. Reordering a
-    registry (move-to-front) is a semantics change for every holder.
-  - *Cache-key completeness*: keys must include every input dimension that
-    changes the artifact unless the difference is provably compensated at
-    use. Verified cases: layout-cache width may be dropped only with integer
-    origin compensation (phase-preserving); layout height must stay in the
-    key (cross-context reuse, subtitle vs full-row cell, misplaced glyphs).
-  - *Color-space identity*: cached rasterized text must be composited in the
-    same space the renderer blends in. DirectWrite ClearType blends in
-    linear light; extracting coverage from white-on-black and blending in
-    gamma space produced rainbow fringes. The verified model is sRGB
-    piecewise: capture black-on-white, `cov_lin = 1 - decode_srgb(px)`,
-    composite `encode(fg_lin*cov + dst_lin*(1-cov))` (max error 2/255 vs the
-    direct render; gamma-space extraction measured 58/255).
-- Symptom in several unrelated surfaces at once ⇒ shared layer, zoom out.
-  Symptom in exactly one place ⇒ zoom in. Audit all consumers of a shared
-  layer before shipping a change to it.
-- Levels: N0 pixel/line · N1 function/component · N2 module/pipeline ·
-  N3 global state/config/caches/registries · N4 OS/drivers/hardware/network.
-  Declare the current level in the diagnosis log; one hypothesis + prediction
-  at a time, cheapest refuting test first, revert on refutation.
-- Mandatory zoom-out triggers: 2 failed attempts at one level; a measurement
-  contradicts the local code; the fix needs magic numbers/sleeps/special
-  cases; works isolated, fails integrated; same symptom elsewhere; previous
-  fix moved the problem. Closure requires the full causal chain
-  (cause → mechanism → symptom) plus a regression test at the cause's level;
-  after 3 zoom-outs without progress, stop and hand over the log.
+Method: condensed Context zoom in this repo's `AGENTS.md` (Portable agent rules) governs; an optional user-level fuller method may expand it when present. Do not fork the method here.
+LightMusic delta only — shared state to enumerate before editing shared infrastructure (text/layout caches, format registry, paint pipeline, `layout()`):
+- *Aliasing*: never hold a pointer/reference into a container (`g_formats` entries, cache buckets) across a nested call that can mutate it (`get_format` swap/push_back+realloc during ellipsis trim in `text_draw` silently retargeted the caller's `FormatEntry*` to a NEAR format — every trimmed cell top-aligned). Copy the needed value before nested calls, or re-fetch after. Reordering a registry is a semantics change for every holder.
+- *Cache-key completeness*: keys include every dimension that changes the artifact unless provably compensated at use. Verified: layout-cache width may be dropped only with integer origin compensation (phase-preserving); layout height must stay in the key (subtitle vs full-row reuse misplaced glyphs).
+- *Color-space identity*: cached rasterized text composites in the renderer's blending space. DirectWrite ClearType blends in linear light; gamma-space extraction produced rainbow fringes. Verified model (sRGB piecewise): capture black-on-white, `cov_lin = 1 - decode_srgb(px)`, composite `encode(fg_lin*cov + dst_lin*(1-cov))` (max error 2/255; gamma-space measured 58/255).
+Local levels: N0 pixel/line · N1 function/component · N2 module/pipeline · N3 global state/config/caches/registries · N4 OS/drivers/hardware/network.
 
 ## Layout and Resize Invariants (hard)
 
@@ -188,8 +156,8 @@ Two lenses; using the wrong one is how shared-infrastructure regressions ship.
   ring, 1:1 blit from the decoded edge; visible-first row artwork workers.
 - **Safe live testing:** target only the specific LightMusic/picker HWND with
   `PostMessageW`; never send keys/clicks to `GetForegroundWindow()` from test
-  scripts (it can hit OpenCode's stop control). Back up and restore user data
-  files mutated during tests; copy the fresh build to the installed exe path
+  scripts (it can hit the agent's own stop control). Back up and restore user data
+  files mutated during tests; in phase 2, copy the fresh build to the installed exe path
   and leave it running before reporting done. Release steps live in
   `skills/lightmusic-release/SKILL.md`.
 - Playlist is the right sidebar; `Queue` is not a left source or a main view.
@@ -257,7 +225,7 @@ Two lenses; using the wrong one is how shared-infrastructure regressions ship.
 
 - [ ] `scripts\build.bat` passes (`TEST_OK`, `BUILD_OK`) with zero warnings in
       touched files.
-- [ ] App rebuilt, relaunched, left running on the latest build.
+- [ ] App rebuilt; relaunched/left running only in phase 2 (parent session).
 - [ ] `skills/lightmusic-ui/SKILL.md` verification checklist completed for any
       UI change.
 - [ ] No double-tinted selection, no stale hit rect, no leftover temp/test
