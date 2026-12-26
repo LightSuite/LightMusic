@@ -1258,7 +1258,13 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         if (root >= 0 && root < static_cast<int>(sidebar_.root_count())) {
             const std::wstring prefix = app_->folder_prefix();
             for (size_t c = 0; c < sidebar_.child_count(static_cast<size_t>(root)); ++c) {
-                if (prefix == prefixed_dir(sidebar_.child_path(static_cast<size_t>(root), c))) {
+                // Folded containment, like the Explorer branch above: sidebar
+                // children are only IMMEDIATE subfolders, so a nested folder
+                // view (root\A\B via Open Folder) must resolve to its
+                // immediate ancestor child, not fall back to Root. Exact
+                // wstring equality also missed case/slash variants.
+                const std::wstring child = sidebar_.child_path(static_cast<size_t>(root), c);
+                if (path_is_within_folder(prefix, child)) {
                     sel.kind = SidebarSelection::Child;
                     sel.root = static_cast<size_t>(root);
                     sel.child = c;
@@ -1362,8 +1368,10 @@ void MainWindow::sync_sidebar()
             wanted = SidebarTab::Radio;
         else if (view_mode == ViewMode::YouTubePlaylist || view_mode == ViewMode::YouTubeSearch)
             wanted = SidebarTab::YouTube;
-        if (sidebar_.tab() != wanted)
+        if (sidebar_.tab() != wanted) {
             sidebar_playlist_anchor_valid_ = false;
+            sidebar_folder_anchor_path_.clear();
+        }
         sidebar_.set_tab(wanted);
     }
     sidebar_.set_roots(app_->settings().library_roots);
@@ -1393,6 +1401,15 @@ void MainWindow::sync_sidebar()
             yt_counts.push_back(playlist.entries.size());
         }
         sidebar_.set_youtube_playlists(yt_names, yt_counts);
+    }
+    // The playlist Shift-range anchor is index-based (in this class); a
+    // replaced list makes it point at a different playlist — invalidate it
+    // here, where the sidebar already clears the multi-selection itself.
+    const int lists_changed = sidebar_.consume_playlist_lists_changed();
+    if (sidebar_playlist_anchor_valid_ &&
+        (((lists_changed & 1) != 0 && !sidebar_playlist_anchor_youtube_) ||
+         ((lists_changed & 2) != 0 && sidebar_playlist_anchor_youtube_))) {
+        sidebar_playlist_anchor_valid_ = false;
     }
     sidebar_.set_selection(current_sidebar_selection());
     if (sidebar_.set_playing_source(current_playing_source()) && hwnd_ &&
@@ -1438,6 +1455,11 @@ void MainWindow::cancel_list_press()
 {
     if (!list_pressed_ && !marquee_active_ && !track_list_.marquee_active())
         return;
+    // A cancelled press keeps whatever selection it already applied (e.g. a
+    // partial marquee); snapshot its paths so a later by-path restore does
+    // not resurrect the pre-drag selection instead.
+    if (marquee_active_ || track_list_.marquee_active())
+        capture_selection_paths();
     list_pressed_ = false;
     marquee_active_ = false;
     track_list_.set_marquee(false, RECT{});
@@ -1501,14 +1523,24 @@ void MainWindow::update_marquee(POINT pt)
     const int y_first = std::clamp(m.top, rows.top, std::max(rows.top, rows.bottom - 1));
     const int y_last =
         std::clamp(std::max(m.top, m.bottom - 1), rows.top, std::max(rows.top, rows.bottom - 1));
-    int r_first = track_list_.row_at_y(y_first);
-    int r_last = track_list_.row_at_y(y_last);
-    if (r_first > r_last)
-        std::swap(r_first, r_last);
-    r_first = std::max(0, r_first);
-    r_last = std::min(static_cast<int>(count) - 1, r_last);
-    for (int r = r_first; r <= r_last; ++r)
-        sel.push_back(r);
+    // row_at_y returns -1 over section headers; that is a sentinel, not
+    // row 0. Resolve each edge to the nearest data row inside the rect
+    // (first at-or-below the top edge, last at-or-above the bottom edge);
+    // clamping -1 to 0 selected from the first row when crossing a header.
+    int r_first = -1;
+    for (int y = y_first; y < rows.bottom && r_first < 0; ++y)
+        r_first = track_list_.row_at_y(y);
+    int r_last = -1;
+    for (int y = y_last; y >= rows.top && r_last < 0; --y)
+        r_last = track_list_.row_at_y(y);
+    if (r_first >= 0 && r_last >= 0) {
+        if (r_first > r_last)
+            std::swap(r_first, r_last);
+        r_first = std::max(0, r_first);
+        r_last = std::min(static_cast<int>(count) - 1, r_last);
+        for (int r = r_first; r <= r_last; ++r)
+            sel.push_back(r);
+    }
     std::sort(sel.begin(), sel.end());
     sel.erase(std::unique(sel.begin(), sel.end()), sel.end());
 
@@ -1520,14 +1552,22 @@ void MainWindow::update_marquee(POINT pt)
     if (anchor < 0 || anchor >= static_cast<int>(count))
         anchor = focus;
     track_list_.set_selection(sel, focus, anchor, count);
+    // Keep the by-path snapshot in sync with the live marquee selection so
+    // a concurrent sort/rescan restores THIS selection, not the pre-drag one.
+    capture_selection_paths();
+    refresh_header_actions();
     invalidate_list();
 }
 
-void MainWindow::finish_list_press()
+void MainWindow::finish_list_press(POINT pt)
 {
     if (!list_pressed_)
         return;
     const bool was_marquee = marquee_active_;
+    // Finalize with the release point (mouse-move coalescing can skip the
+    // last row entered before the button goes up) — same fix as folders.
+    if (was_marquee)
+        update_marquee(pt);
     const bool ctrl = press_ctrl_;
     const bool shift = press_shift_;
     const int row = list_press_row_;
@@ -1558,6 +1598,7 @@ void MainWindow::finish_list_press()
         }
     }
     capture_selection_paths();
+    refresh_header_actions();
     invalidate_list();
 }
 
@@ -1603,6 +1644,9 @@ void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
         track_list_.clamp(count, true);
     } else {
         track_list_.clamp(count, false);
+        // Selection survives this refresh in place; re-snapshot its paths so
+        // a later by-path restore cannot resurrect the previous view's rows.
+        capture_selection_paths();
     }
     sync_sidebar();
     if (reset_scroll)
@@ -1758,6 +1802,7 @@ std::wstring MainWindow::sidebar_folder_path(const SidebarHit& hit) const
 
 void MainWindow::clear_sidebar_folder_selection()
 {
+    sidebar_folder_anchor_path_.clear();
     if (sidebar_.folder_multi_selection().empty())
         return;
     sidebar_.set_folder_multi_selection({});
@@ -1769,6 +1814,21 @@ std::vector<std::wstring> MainWindow::sidebar_folder_seed() const
 {
     if (!sidebar_.folder_multi_selection().empty())
         return sidebar_.folder_multi_selection();
+    // Seed from the REAL open folder path, not the sidebar derivation: when
+    // the root is collapsed/unloaded the derivation falls back to Root,
+    // which would seed the whole root instead of the folder actually open.
+    if (app_) {
+        std::wstring view_path;
+        if (app_->explorer_mode())
+            view_path = app_->explorer_folder();
+        else if (app_->view_mode() == ViewMode::Folder)
+            view_path = app_->folder_prefix();
+        while (!view_path.empty() &&
+               (view_path.back() == L'\\' || view_path.back() == L'/'))
+            view_path.pop_back();
+        if (!view_path.empty())
+            return { view_path };
+    }
     const SidebarSelection sel = current_sidebar_selection();
     if (sel.kind == SidebarSelection::Root && sel.root < sidebar_.root_count())
         return { sidebar_.root_path(sel.root) };
@@ -2603,7 +2663,10 @@ void MainWindow::layout_header_actions()
     const ViewMode mode = app_->view_mode();
     if (mode == ViewMode::Radio && app_->radio_user_view()) {
         const int focus = track_list_.focus_row();
-        if (focus >= 0 && app_->visible_track(focus)) {
+        // Derive from the SELECTION, not the focus alone: Ctrl+click can
+        // leave focus on a deselected row, which showed Rename/Delete
+        // buttons acting on a row that is not selected.
+        if (focus >= 0 && track_list_.is_selected(focus) && app_->visible_track(focus)) {
             action1 = L"Rename...";
             action2 = L"Delete";
         }
@@ -3013,7 +3076,9 @@ void MainWindow::activate_control(int id)
         const ViewMode mode = app_->view_mode();
         if (mode == ViewMode::Radio && app_->radio_user_view()) {
             const int focus = track_list_.focus_row();
-            const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+            const Track* track = (focus >= 0 && track_list_.is_selected(focus))
+                                     ? app_->visible_track(focus)
+                                     : nullptr;
             if (track) {
                 std::wstring name;
                 if (prompt_text(hwnd_, app_->theme(), L"Rename Radio", L"Station name",
@@ -3028,7 +3093,9 @@ void MainWindow::activate_control(int id)
         const ViewMode mode = app_->view_mode();
         if (mode == ViewMode::Radio && app_->radio_user_view()) {
             const int focus = track_list_.focus_row();
-            const Track* track = focus >= 0 ? app_->visible_track(focus) : nullptr;
+            const Track* track = (focus >= 0 && track_list_.is_selected(focus))
+                                     ? app_->visible_track(focus)
+                                     : nullptr;
             if (track &&
                 confirm_dialog(hwnd_, app_->theme(), L"Remove from Liked Radios",
                                L"Remove \"" + track->title + L"\" from Liked Radios?")) {
@@ -3442,8 +3509,10 @@ void MainWindow::on_mouse_down(POINT pt)
     if (!app_)
         return;
 
-    if (!point_in(rc_sidebar_, pt))
+    if (!point_in(rc_sidebar_, pt)) {
         clear_sidebar_playlist_selection();
+        clear_sidebar_folder_selection();
+    }
 
     const int caption = caption_button_at(pt);
     if (caption != 0) {
@@ -3580,6 +3649,20 @@ void MainWindow::on_mouse_down(POINT pt)
                         }
                     }
                 } else if (!protected_row) {
+                    // Seed from the single open playlist when no batch exists
+                    // yet (same rule as folders): Ctrl+click ADDS to the open
+                    // row instead of replacing it with a one-item batch.
+                    if (selection.empty()) {
+                        const SidebarSelection cur = current_sidebar_selection();
+                        const bool has_single =
+                            youtube ? cur.kind == SidebarSelection::YouTubePlaylist
+                                    : cur.kind == SidebarSelection::Playlist;
+                        const size_t single = youtube ? cur.youtube : cur.playlist;
+                        if (has_single && single < count && single != index &&
+                            !sidebar_playlist_protected(youtube, single)) {
+                            selection.push_back(single);
+                        }
+                    }
                     const auto found = std::find(selection.begin(), selection.end(), index);
                     if (found == selection.end())
                         selection.push_back(index);
@@ -3757,6 +3840,12 @@ void MainWindow::on_mouse_down(POINT pt)
                                        ? SidebarTab::Radio
                                        : (hit.kind == SidebarHit::TabYouTube ? SidebarTab::YouTube
                                                                              : SidebarTab::Local);
+            // Tab switch clears every multi-selection inside the sidebar;
+            // invalidate the owners' anchors here too (sync_sidebar only
+            // sees it when the derived tab differs, which a direct tab
+            // click has already made equal).
+            sidebar_playlist_anchor_valid_ = false;
+            sidebar_folder_anchor_path_.clear();
             sidebar_.set_tab(tab);
             const ViewMode mode = app_->view_mode();
             if (tab == SidebarTab::Local) {
@@ -4337,7 +4426,7 @@ void MainWindow::on_mouse_up(POINT pt)
     }
 
     if (list_pressed_) {
-        finish_list_press();
+        finish_list_press(pt);
         mouse_tracking_ = false;
         update_hover(pt);
         return;
@@ -4620,6 +4709,7 @@ void MainWindow::select_to(int row, bool extend)
         track_list_.select_single(target, count, true);
     }
     capture_selection_paths();
+    refresh_header_actions();
     invalidate_list();
 }
 
@@ -4737,6 +4827,7 @@ void MainWindow::on_key_down(WPARAM vk)
             } else if (!(playlist_active_ && playlist_visible())) {
                 track_list_.select_all(app_->row_count());
                 capture_selection_paths();
+                refresh_header_actions();
                 invalidate_list();
             }
             return;
@@ -5008,8 +5099,10 @@ void MainWindow::on_rbutton_up(POINT pt)
         return;
     POINT screen = pt;
     ClientToScreen(hwnd_, &screen);
-    if (!point_in(rc_sidebar_, pt))
+    if (!point_in(rc_sidebar_, pt)) {
         clear_sidebar_playlist_selection();
+        clear_sidebar_folder_selection();
+    }
 
     if (point_in(rc_transport_, pt) && point_in(transport_.now_playing_rect(), pt)) {
         show_now_playing_menu(screen);
@@ -6032,7 +6125,11 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
+        // "Play" must play (like the saved-playlist and search-playlist
+        // menus), not just open the view.
         app_->open_youtube_playlist(index);
+        if (app_->row_count() > 0)
+            app_->play_visible_rows({ 0 }, 0);
         break;
     case CMD_REFRESH:
         app_->refresh_youtube_playlist(index);
@@ -6641,6 +6738,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     }
 
     case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE)
+            cancel_list_press();
         if (hwnd_)
             InvalidateRect(hwnd_, &rc_caption_, FALSE);
         break;
@@ -6682,6 +6781,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         if (wparam == SIZE_MINIMIZED)
             Canvas::release_thread_cache();
         if (wparam != SIZE_MINIMIZED) {
+            // A marquee rect is in old coordinates; resize invalidates it.
+            cancel_list_press();
             client_w_ = LOWORD(lparam);
             client_h_ = HIWORD(lparam);
             // Coalesce edge-drag resizes: a synchronous layout+repaint per
@@ -6853,6 +6954,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_KILLFOCUS:
+        cancel_list_press();
         set_search_focus(false);
         return 0;
 

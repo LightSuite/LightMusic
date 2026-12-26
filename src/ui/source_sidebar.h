@@ -99,6 +99,9 @@ public:
     void set_playlist_multi_selection(bool youtube, const std::vector<size_t>& indices);
     const std::vector<size_t>& playlist_multi_selection(bool youtube) const;
     bool is_playlist_multi_selected(bool youtube, size_t index) const;
+    // Bitmask (1=local, 2=YouTube) of playlist lists replaced since the
+    // last call; the owner invalidates index-based anchors on change.
+    int consume_playlist_lists_changed();
     // Top Local | Radio | YouTube switch; only the active source's sections
     // are shown below it.
     void set_tab(SidebarTab tab);
@@ -233,6 +236,7 @@ private:
     };
     RowAnchor capture_anchor() const;
     void restore_anchor(const RowAnchor& anchor);
+    void prune_folder_multi_to(const std::vector<std::wstring>& keep, bool allow_within);
     void load_children(size_t root);
     int selected_row_index() const;
     scrollbar::Layout scrollbar_layout() const;
@@ -244,6 +248,7 @@ private:
     std::vector<Root> roots_;
     std::vector<PlaylistItem> playlists_;
     std::vector<size_t> playlist_multi_;
+    int playlist_lists_changed_ = 0;
     std::vector<std::wstring> folder_multi_;
     size_t radio_default_count_ = 0;
     size_t radio_user_count_ = 0;

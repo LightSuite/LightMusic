@@ -151,6 +151,13 @@ const std::vector<size_t>& SourceSidebar::playlist_multi_selection(bool youtube)
     return youtube ? youtube_multi_ : playlist_multi_;
 }
 
+int SourceSidebar::consume_playlist_lists_changed()
+{
+    const int changed = playlist_lists_changed_;
+    playlist_lists_changed_ = 0;
+    return changed;
+}
+
 bool SourceSidebar::is_playlist_multi_selected(bool youtube, size_t index) const
 {
     const std::vector<size_t>& list = youtube ? youtube_multi_ : playlist_multi_;
@@ -191,6 +198,22 @@ bool SourceSidebar::is_folder_multi_selected(const std::wstring& path) const
             return true;
     }
     return false;
+}
+
+void SourceSidebar::prune_folder_multi_to(const std::vector<std::wstring>& keep,
+                                          bool allow_within)
+{
+    std::vector<std::wstring> next;
+    for (const std::wstring& path : folder_multi_) {
+        for (const std::wstring& kept : keep) {
+            if (path_equals(path, kept) ||
+                (allow_within && path_is_within_folder(path, kept))) {
+                next.push_back(path);
+                break;
+            }
+        }
+    }
+    folder_multi_ = std::move(next);
 }
 
 std::vector<std::wstring> SourceSidebar::folder_paths_in_order() const
@@ -239,6 +262,15 @@ void SourceSidebar::set_roots(const std::vector<std::wstring>& roots)
         next.push_back(std::move(fresh));
     }
     roots_ = std::move(next);
+    // Drop batch-selected paths whose root no longer exists (they would
+    // otherwise be counted by the folder menu but match no tracks).
+    {
+        std::vector<std::wstring> root_paths;
+        root_paths.reserve(roots_.size());
+        for (const Root& node : roots_)
+            root_paths.push_back(node.path);
+        prune_folder_multi_to(root_paths, true);
+    }
     rebuild();
 }
 
@@ -259,6 +291,7 @@ void SourceSidebar::set_playlists(const std::vector<std::wstring>& names,
             return;
     }
     playlist_multi_.clear();
+    playlist_lists_changed_ |= 1;
     playlists_.clear();
     playlists_.reserve(names.size());
     for (size_t i = 0; i < names.size(); ++i) {
@@ -339,6 +372,7 @@ void SourceSidebar::set_youtube_playlists(const std::vector<std::wstring>& names
     if (same)
         return;
     youtube_multi_.clear();
+    playlist_lists_changed_ |= 2;
     youtube_playlists_ = std::move(next);
     rebuild();
 }
@@ -469,6 +503,12 @@ void SourceSidebar::restore_anchor(const RowAnchor& anchor)
             match = static_cast<int>(row.smart_kind) == anchor.smart_kind &&
                     row.smart_index == anchor.smart_index;
             break;
+        case Row::SectionSmart:
+        case Row::SmartEmpty:
+            // Three of each (one per slot) — the singleton default below
+            // restored the viewport to the FIRST smart section instead.
+            match = static_cast<int>(row.smart_kind) == anchor.smart_kind;
+            break;
         default:
             match = true; // singleton rows (sections, All Tracks, radio groups)
             break;
@@ -543,6 +583,8 @@ void SourceSidebar::set_expanded(size_t root, bool expanded)
     roots_[root].expanded = expanded;
     rebuild();
     restore_anchor(anchor);
+    if (!expanded)
+        prune_folder_multi_to(folder_paths_in_order(), false);
 }
 
 void SourceSidebar::toggle_expanded(size_t root)
@@ -550,7 +592,8 @@ void SourceSidebar::toggle_expanded(size_t root)
     if (root >= roots_.size())
         return;
     const RowAnchor anchor = capture_anchor();
-    if (roots_[root].expanded) {
+    const bool collapsing = roots_[root].expanded;
+    if (collapsing) {
         roots_[root].expanded = false;
     } else {
         if (!roots_[root].loaded)
@@ -559,6 +602,8 @@ void SourceSidebar::toggle_expanded(size_t root)
     }
     rebuild();
     restore_anchor(anchor);
+    if (collapsing)
+        prune_folder_multi_to(folder_paths_in_order(), false);
 }
 
 void SourceSidebar::resort_children()
@@ -929,6 +974,7 @@ int SourceSidebar::selected_row_index() const
         selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_artist)
                                                          : std::wstring();
     int child_root_fallback = -1;
+    int smart_section_fallback = -1;
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         const Row& row = rows_[i];
         switch (selection_.kind) {
@@ -979,6 +1025,10 @@ int SourceSidebar::selected_row_index() const
                 return i;
             break;
         case SidebarSelection::SmartGroup:
+            // Section header stands in when collapsed/renamed so programmatic
+            // navigation at least scrolls the right section into view.
+            if (row.type == Row::SectionSmart && row.smart_kind == selection_.smart_kind)
+                smart_section_fallback = i;
             if (row.type != Row::SmartGroupRow || row.smart_kind != selection_.smart_kind)
                 break;
             {
@@ -995,7 +1045,7 @@ int SourceSidebar::selected_row_index() const
             }
         }
     }
-    return child_root_fallback;
+    return child_root_fallback >= 0 ? child_root_fallback : smart_section_fallback;
 }
 
 void SourceSidebar::ensure_visible()
@@ -1406,10 +1456,14 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (row.youtube >= youtube_playlists_.size())
                 break;
             const PlaylistItem& item = youtube_playlists_[row.youtube];
+            // Same rule as MUSIC FOLDERS: while a batch selection exists,
+            // tint ONLY its rows — painting single ∪ multi made the tinted
+            // count disagree with the Delete/menu count (multi only).
             const bool selected =
-                (selection_.kind == SidebarSelection::YouTubePlaylist &&
-                 selection_.youtube == row.youtube) ||
-                is_playlist_multi_selected(true, row.youtube);
+                youtube_multi_.empty()
+                    ? (selection_.kind == SidebarSelection::YouTubePlaylist &&
+                       selection_.youtube == row.youtube)
+                    : is_playlist_multi_selected(true, row.youtube);
             const bool hot = hover.kind == SidebarHit::YouTubePlaylist &&
                              hover.youtube == row.youtube;
             const bool playing = playing_source_.kind == SidebarSelection::YouTubePlaylist &&
@@ -1534,9 +1588,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 break;
             const PlaylistItem& item = playlists_[row.playlist];
             const bool selected =
-                (selection_.kind == SidebarSelection::Playlist &&
-                 selection_.playlist == row.playlist) ||
-                is_playlist_multi_selected(false, row.playlist);
+                playlist_multi_.empty()
+                    ? (selection_.kind == SidebarSelection::Playlist &&
+                       selection_.playlist == row.playlist)
+                    : is_playlist_multi_selected(false, row.playlist);
             const bool hot =
                 hover.kind == SidebarHit::Playlist && hover.playlist == row.playlist;
             if (selected) {

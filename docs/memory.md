@@ -42,3 +42,29 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   re-verification covered click-open, Ctrl add (2 tinted, menu
   `Play 2 Folders`), Ctrl add third, Ctrl toggle-off back to 2, and plain
   drag replacement.
+- 2026-12-26 — stabilization plan P0+P1 after a 4-way read-only audit
+  (sidebar / tracklist / view derivations / menus). Files: `src/app.cpp`,
+  `src/ui/main_window.h/.cpp`, `src/ui/source_sidebar.h/.cpp`, `AGENTS.md`.
+  Fixes: playlists paint multi-only + Ctrl seed from the open playlist;
+  marquee header-sentinel resolution and release-point finalize, live
+  by-path capture, cancel on kill-focus/deactivate/resize;
+  `on_view_changed(false,false)` re-snapshots paths; header actions derive
+  from selection and refresh on finish/select_to/Ctrl+A/marquee; playlist
+  anchor invalidated when its list is replaced (sidebar change bitmask);
+  folder batch pruned on root removal (containment) and collapse (exact),
+  batch/anchors cleared on outside clicks and tab switches; Folder-view
+  Child derivation by folded containment (nested folders resolve to their
+  immediate child) and folder seed from the real view path; YouTube
+  sidebar playlist `Play` now opens AND plays; SmartGroup section-header
+  fallback in `selected_row_index`, `restore_anchor` smart-kind cases,
+  and smart-view reconciliation in `recompute_view`. Verification:
+  full build `TEST_OK 2996 checks`/`BUILD_OK`; live on own instance:
+  folder seed (2 tinted), marquee held (border-only) and after release
+  (tint persists), YouTube playlist menu present — its Play item was not
+  clicked (audio side effect), and playlist multi tint/count could not be
+  exercised live (only one non-protected playlist exists locally/YouTube:
+  Liked Songs is protected). Open follow-ups (P2/P3 from the audit):
+  playing-source provenance recorded at play time (YouTube/radio
+  membership derivation, stale queue `root_id`), by-path duplicate
+  occurrence matching + persisted anchor path, Reveal/Liked-toggle/Delete
+  key/Play Next enabled-state sweeps, `switch_view` reset asymmetry.

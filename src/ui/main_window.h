@@ -232,7 +232,7 @@ private:
     std::vector<Track> selected_visible_tracks() const;
     void begin_list_press(POINT pt, int row);
     void update_marquee(POINT pt);
-    void finish_list_press();
+    void finish_list_press(POINT pt);
     void cancel_list_press();
     RECT marquee_rect_for(POINT pt, const RECT& rows) const;
 

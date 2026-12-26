@@ -1702,6 +1702,15 @@ void App::recompute_view()
         spec.reset_explorer_view = !settings_.explorer_view;
         switch_view(std::move(spec));
     }
+    // Same reconciliation for smart views: a group whose tracks all left
+    // the library (rescan/root removal) must not linger as an empty view
+    // with a stale title.
+    if (view_mode_is_smart(view_mode_) &&
+        smart_group_tracks(smart_kind_, smart_name_, smart_artist_).empty()) {
+        ViewStateSpec spec;
+        spec.reset_explorer_view = !settings_.explorer_view;
+        switch_view(std::move(spec));
+    }
     TrackQuery query;
     query.filter = filter_text_;
     query.sort_column = settings_.sort_column;

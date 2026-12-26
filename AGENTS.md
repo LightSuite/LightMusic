@@ -272,6 +272,18 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   tabs clears the folder multi-selection. `ensure_visible()` must resolve a
   `Child` selection to the exact child row, never the expanded root row
   above it (that jumped the viewport to the root on every child click).
+  Stabilization invariants from the selection audit: sidebar playlist and
+  folder rows tint ONLY the batch selection while one exists (single ∪
+  multi tinting made tinted count disagree with menu/Delete counts) and
+  the first Ctrl action seeds from the single open row; the track-list
+  marquee resolves section-header hits (`row_at_y == -1`) to the nearest
+  data row instead of clamping to row 0, finalizes at the RELEASE point
+  (move coalescing drops the last row), snapshots by-path selection live
+  and on cancel, and is cancelled on kill-focus/deactivate/resize;
+  header actions derive from the SELECTION (not focus alone) and refresh
+  after every selection mutation; index-based anchors die when their list
+  is replaced, and folder batch paths are pruned when roots are removed
+  or their row collapses.
 - Artwork paints edge-to-edge with rounded clip, no card/border ring and 1:1
   blit from the thumbnail decoded at the target edge; visible-first worker pool
   for row thumbs. Section headers have no vertical rail; the accent rail is
