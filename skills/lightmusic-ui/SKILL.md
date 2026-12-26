@@ -198,6 +198,12 @@ UI change as done based only on compilation or "it looked fine after a second".
   Songs`); selected rows share the single sidebar selection tint and one
   context-menu/Delete confirmation removes all selected non-protected
   playlists. Clicking elsewhere, tab switches and list changes clear it.
+  MUSIC FOLDERS rows support the same batch pattern for playback: hold-drag
+  selects a contiguous range (with edge auto-scroll), Ctrl+click toggles,
+  Shift+click ranges from the last clicked folder; selected rows share the
+  single sidebar selection tint and the context menu offers `Play N Folders`
+  / `Add to Queue` over the de-duplicated track union. A short plain click
+  still opens the single folder on mouse-up.
   `Library | Explorer` must never be painted for Radio or YouTube views.
 - Playing source marker: solid `theme.accent` icon + semibold label, no filled
   row background, no hardcoded colors. YouTube playlist rows use the solid play

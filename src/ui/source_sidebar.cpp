@@ -157,6 +157,55 @@ bool SourceSidebar::is_playlist_multi_selected(bool youtube, size_t index) const
     return std::binary_search(list.begin(), list.end(), index);
 }
 
+void SourceSidebar::set_folder_multi_selection(const std::vector<std::wstring>& paths)
+{
+    std::vector<std::wstring> next;
+    next.reserve(paths.size());
+    for (const std::wstring& path : paths) {
+        if (path.empty())
+            continue;
+        bool seen = false;
+        for (const std::wstring& kept : next) {
+            if (path_equals(kept, path)) {
+                seen = true;
+                break;
+            }
+        }
+        if (!seen)
+            next.push_back(path);
+    }
+    if (next == folder_multi_)
+        return;
+    folder_multi_ = std::move(next);
+}
+
+const std::vector<std::wstring>& SourceSidebar::folder_multi_selection() const
+{
+    return folder_multi_;
+}
+
+bool SourceSidebar::is_folder_multi_selected(const std::wstring& path) const
+{
+    for (const std::wstring& kept : folder_multi_) {
+        if (path_equals(kept, path))
+            return true;
+    }
+    return false;
+}
+
+std::vector<std::wstring> SourceSidebar::folder_paths_in_order() const
+{
+    std::vector<std::wstring> out;
+    for (const Row& row : rows_) {
+        if (row.type == Row::RootRow && row.root < roots_.size())
+            out.push_back(roots_[row.root].path);
+        else if (row.type == Row::ChildRow && row.root < roots_.size() &&
+                 row.child < roots_[row.root].children.size())
+            out.push_back(roots_[row.root].children[row.child].path);
+    }
+    return out;
+}
+
 void SourceSidebar::set_roots(const std::vector<std::wstring>& roots)
 {
     // Called often (queue/playback notifications); keep the tree and its
@@ -306,6 +355,7 @@ void SourceSidebar::set_tab(SidebarTab tab)
     tab_ = tab;
     playlist_multi_.clear();
     youtube_multi_.clear();
+    folder_multi_.clear();
     first_row_ = 0;
     rebuild();
 }
@@ -878,6 +928,7 @@ int SourceSidebar::selected_row_index() const
     const std::wstring wanted_artist =
         selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_artist)
                                                          : std::wstring();
+    int child_root_fallback = -1;
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         const Row& row = rows_[i];
         switch (selection_.kind) {
@@ -907,8 +958,13 @@ int SourceSidebar::selected_row_index() const
             if (row.type == Row::ChildRow && row.root == selection_.root &&
                 row.child == selection_.child)
                 return i;
+            // The root row precedes its children, so it must NOT win over an
+            // exact child match below it (that made ensure_visible() jump
+            // the viewport to the expanded root on every child click).
+            // Only stand in for the child when no exact row exists (parent
+            // collapsed or child not loaded).
             if (row.type == Row::RootRow && row.root == selection_.root)
-                return i; // collapsed root stands in for its children
+                child_root_fallback = i;
             break;
         case SidebarSelection::Playlist:
             if (row.type == Row::PlaylistRow && row.playlist == selection_.playlist)
@@ -939,7 +995,7 @@ int SourceSidebar::selected_row_index() const
             }
         }
     }
-    return -1;
+    return child_root_fallback;
 }
 
 void SourceSidebar::ensure_visible()
@@ -1561,12 +1617,21 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         case Row::ChildRow: {
             const bool is_root = row.type == Row::RootRow;
             const bool root_expanded = is_root && row.root < roots_.size() && roots_[row.root].expanded;
-            const bool selected =
+            const std::wstring& row_path =
+                is_root ? roots_[row.root].path
+                        : roots_[row.root].children[row.child].path;
+            // While a batch selection exists, tint ONLY its rows: painting
+            // the single open-view folder on top made the tinted count
+            // disagree with the context menu count ("Play N Folders").
+            const bool single_selected =
                 is_root ? ((selection_.kind == SidebarSelection::Root && selection_.root == row.root) ||
                            (selection_.kind == SidebarSelection::Child && selection_.root == row.root &&
                             !root_expanded))
                         : (selection_.kind == SidebarSelection::Child &&
                            selection_.root == row.root && selection_.child == row.child);
+            const bool selected = folder_multi_.empty()
+                                      ? single_selected
+                                      : is_folder_multi_selected(row_path);
             const bool hot =
                 is_root ? (hover.kind == SidebarHit::Root && hover.root == row.root)
                         : (hover.kind == SidebarHit::Child && hover.root == row.root &&

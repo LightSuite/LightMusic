@@ -85,6 +85,16 @@ public:
                                const std::vector<size_t>& counts);
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
+    // Multi-selection of MUSIC FOLDERS rows (Root/Child paths; hold-drag,
+    // Ctrl+click toggle, Shift+click range). Keyed by path so it survives
+    // child re-sorts; overlapping root+child selections are de-duplicated
+    // by the caller when collecting tracks.
+    void set_folder_multi_selection(const std::vector<std::wstring>& paths);
+    const std::vector<std::wstring>& folder_multi_selection() const;
+    bool is_folder_multi_selected(const std::wstring& path) const;
+    // Every Root/Child folder path in tree order (expanded rows only),
+    // used to turn anchor/target hits into a contiguous range.
+    std::vector<std::wstring> folder_paths_in_order() const;
     // Multi-selection of local/YouTube playlist rows (Ctrl/Shift click).
     void set_playlist_multi_selection(bool youtube, const std::vector<size_t>& indices);
     const std::vector<size_t>& playlist_multi_selection(bool youtube) const;
@@ -234,6 +244,7 @@ private:
     std::vector<Root> roots_;
     std::vector<PlaylistItem> playlists_;
     std::vector<size_t> playlist_multi_;
+    std::vector<std::wstring> folder_multi_;
     size_t radio_default_count_ = 0;
     size_t radio_user_count_ = 0;
     std::vector<PlaylistItem> youtube_playlists_;

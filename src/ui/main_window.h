@@ -136,7 +136,8 @@ private:
         DRAG_LIST_COLUMN,
         DRAG_PLAYLIST_COLUMN,
         DRAG_PLAYLIST_ROW,
-        DRAG_SIDEBAR_PLAYLIST
+        DRAG_SIDEBAR_PLAYLIST,
+        DRAG_SIDEBAR_FOLDER
     };
 
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
@@ -172,6 +173,22 @@ private:
     void sync_sidebar();
     bool sidebar_playlist_protected(bool youtube, size_t index) const;
     void clear_sidebar_playlist_selection();
+    // MUSIC FOLDERS multi-selection (hold-drag / Ctrl / Shift) for batch
+    // Play / Add to Queue from the folder context menu.
+    std::wstring sidebar_folder_path(const SidebarHit& hit) const;
+    void clear_sidebar_folder_selection();
+    // Batch-selection base: the current multi-selection, or — when none
+    // exists yet — the single open folder, so the first Ctrl+click / Ctrl
+    // drag ADDS to what the user already has selected instead of replacing
+    // it with a one-item set.
+    std::vector<std::wstring> sidebar_folder_seed() const;
+    void toggle_sidebar_folder(const std::wstring& path);
+    void select_sidebar_folder_range(const std::wstring& anchor,
+                                       const std::wstring& target, bool additive,
+                                       const std::vector<std::wstring>& base);
+    std::vector<std::wstring> selected_sidebar_folder_paths() const;
+    std::vector<Track> tracks_for_sidebar_folders(
+        const std::vector<std::wstring>& folders) const;
     bool delete_sidebar_playlist_selection();
     void confirm_delete_sidebar_playlists(bool youtube, const std::vector<size_t>& indices);
     void show_sidebar_playlist_multi_menu(POINT screen_pt, bool youtube,
@@ -358,6 +375,15 @@ private:
     bool sidebar_playlist_anchor_valid_ = false;
     bool sidebar_playlist_anchor_youtube_ = false;
     size_t sidebar_playlist_anchor_index_ = 0;
+    // MUSIC FOLDERS hold-drag selection press state (plain click still
+    // activates the folder view on mouse-up; crossing the drag threshold
+    // turns the press into a contiguous multi-selection instead).
+    bool sidebar_folder_drag_started_ = false;
+    bool sidebar_folder_press_ctrl_ = false;
+    SidebarHit sidebar_folder_press_hit_;
+    std::wstring sidebar_folder_press_path_;
+    std::wstring sidebar_folder_anchor_path_;
+    std::vector<std::wstring> sidebar_folder_pre_drag_;
     int sidebar_start_logical_ = kSidebarDefaultLogical;
     int playlist_start_logical_ = kPlaylistDefaultLogical;
     int drag_grab_offset_ = 0;

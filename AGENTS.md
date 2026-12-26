@@ -259,6 +259,19 @@ Ogg Vorbis, Opus, AIFF/AIFF-C. Stretch/optional: WavPack, APE, AC-3.
   menu (`Delete N Playlists` / `Remove N Playlists`) confirms once and removes
   all selected non-protected playlists. Clicking elsewhere, switching tabs or
   changing the playlist list clears the multi-selection.
+- MUSIC FOLDERS rows (roots and expanded child folders) support batch
+  selection for playback: hold left button and drag selects a contiguous
+  range, Ctrl+click toggles, Shift+click ranges from the last clicked folder
+  (the first Ctrl action seeds the batch from the single open folder, so it
+  adds to the current selection instead of replacing it);
+  the folder context menu then offers `Play N Folders` / `Add to Queue` over
+  the de-duplicated union of tracks under the selected paths. A short plain
+  click still opens the single folder view on mouse-up (the press is
+  snapshotted before `ReleaseCapture`, whose synchronous
+  `WM_CAPTURECHANGED` clears press state). Clicking elsewhere or switching
+  tabs clears the folder multi-selection. `ensure_visible()` must resolve a
+  `Child` selection to the exact child row, never the expanded root row
+  above it (that jumped the viewport to the root on every child click).
 - Artwork paints edge-to-edge with rounded clip, no card/border ring and 1:1
   blit from the thumbnail decoded at the target edge; visible-first worker pool
   for row thumbs. Section headers have no vertical rail; the accent rail is

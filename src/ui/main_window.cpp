@@ -1747,6 +1747,137 @@ void MainWindow::clear_sidebar_playlist_selection()
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
 }
 
+std::wstring MainWindow::sidebar_folder_path(const SidebarHit& hit) const
+{
+    if (hit.kind == SidebarHit::Child)
+        return sidebar_.child_path(hit.root, hit.child);
+    if (hit.kind == SidebarHit::Root)
+        return sidebar_.root_path(hit.root);
+    return std::wstring();
+}
+
+void MainWindow::clear_sidebar_folder_selection()
+{
+    if (sidebar_.folder_multi_selection().empty())
+        return;
+    sidebar_.set_folder_multi_selection({});
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+std::vector<std::wstring> MainWindow::sidebar_folder_seed() const
+{
+    if (!sidebar_.folder_multi_selection().empty())
+        return sidebar_.folder_multi_selection();
+    const SidebarSelection sel = current_sidebar_selection();
+    if (sel.kind == SidebarSelection::Root && sel.root < sidebar_.root_count())
+        return { sidebar_.root_path(sel.root) };
+    if (sel.kind == SidebarSelection::Child && sel.root < sidebar_.root_count() &&
+        sel.child < sidebar_.child_count(sel.root))
+        return { sidebar_.child_path(sel.root, sel.child) };
+    return {};
+}
+
+void MainWindow::toggle_sidebar_folder(const std::wstring& path)
+{
+    std::vector<std::wstring> selection = sidebar_folder_seed();
+    bool present = false;
+    for (const std::wstring& kept : selection) {
+        if (path_equals(kept, path)) {
+            present = true;
+            break;
+        }
+    }
+    if (present) {
+        selection.erase(std::remove_if(selection.begin(), selection.end(),
+                                       [&path](const std::wstring& kept) {
+                                           return path_equals(kept, path);
+                                       }),
+                        selection.end());
+    } else {
+        selection.push_back(path);
+    }
+    sidebar_.set_folder_multi_selection(selection);
+    sidebar_folder_anchor_path_ = path;
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::select_sidebar_folder_range(const std::wstring& anchor,
+                                             const std::wstring& target, bool additive,
+                                             const std::vector<std::wstring>& base)
+{
+    const std::vector<std::wstring> ordered = sidebar_.folder_paths_in_order();
+    int lo = -1;
+    int hi = -1;
+    for (int i = 0; i < static_cast<int>(ordered.size()); ++i) {
+        if (path_equals(ordered[static_cast<size_t>(i)], anchor) ||
+            path_equals(ordered[static_cast<size_t>(i)], target)) {
+            if (lo < 0)
+                lo = i;
+            hi = i;
+        }
+    }
+    if (lo < 0 || hi < lo)
+        return;
+    std::vector<std::wstring> selection = additive ? base : std::vector<std::wstring>();
+    for (int i = lo; i <= hi; ++i)
+        selection.push_back(ordered[static_cast<size_t>(i)]);
+    sidebar_.set_folder_multi_selection(selection);
+    sidebar_folder_anchor_path_ = anchor;
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+std::vector<std::wstring> MainWindow::selected_sidebar_folder_paths() const
+{
+    const std::vector<std::wstring>& stored = sidebar_.folder_multi_selection();
+    std::vector<std::wstring> out;
+    // Tree order first (what the user sees), then any stored paths whose
+    // row is currently collapsed/hidden.
+    for (const std::wstring& path : sidebar_.folder_paths_in_order()) {
+        if (sidebar_.is_folder_multi_selected(path))
+            out.push_back(path);
+    }
+    for (const std::wstring& path : stored) {
+        bool listed = false;
+        for (const std::wstring& kept : out) {
+            if (path_equals(kept, path)) {
+                listed = true;
+                break;
+            }
+        }
+        if (!listed)
+            out.push_back(path);
+    }
+    return out;
+}
+
+std::vector<Track> MainWindow::tracks_for_sidebar_folders(
+    const std::vector<std::wstring>& folders) const
+{
+    std::vector<Track> out;
+    if (!app_)
+        return out;
+    std::vector<std::wstring> seen;
+    for (const std::wstring& folder : folders) {
+        for (const Track& track : app_->tracks_under_folder(folder)) {
+            bool duplicate = false;
+            for (const std::wstring& kept : seen) {
+                if (path_equals(kept, track.path)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (!duplicate) {
+                seen.push_back(track.path);
+                out.push_back(track);
+            }
+        }
+    }
+    return out;
+}
+
 bool MainWindow::delete_sidebar_playlist_selection()
 {
     if (!app_)
@@ -3212,6 +3343,11 @@ void MainWindow::reset_interaction_state(unsigned flags)
         sidebar_playlist_drag_started_ = false;
         sidebar_playlist_drag_from_ = -1;
         sidebar_playlist_drag_drop_ = -1;
+        sidebar_folder_drag_started_ = false;
+        sidebar_folder_press_ctrl_ = false;
+        sidebar_folder_press_hit_ = SidebarHit{};
+        sidebar_folder_press_path_.clear();
+        sidebar_folder_pre_drag_.clear();
     }
     if (flags & kResetDragMode)
         drag_ = DRAG_NONE;
@@ -3480,6 +3616,44 @@ void MainWindow::on_mouse_down(POINT pt)
             sidebar_playlist_anchor_index_ = index;
         } else {
             clear_sidebar_playlist_selection();
+            if (hit.kind != SidebarHit::Root && hit.kind != SidebarHit::Child)
+                clear_sidebar_folder_selection();
+        }
+        // MUSIC FOLDERS: hold-and-drag selects a contiguous range of folder
+        // rows (the user asked to "hold click and select several folders").
+        // Plain/short presses fall through to mouse-up, which activates the
+        // single folder view exactly as before; Ctrl+click toggles one row
+        // and Shift+click ranges from the last clicked folder.
+        if (hit.kind == SidebarHit::Child ||
+            (hit.kind == SidebarHit::Root && !hit.chevron)) {
+            const std::wstring folder = sidebar_folder_path(hit);
+            if (!folder.empty()) {
+                const bool ctrl = (mouse_button_state_ & MK_CONTROL) != 0 ||
+                                  key_down(VK_CONTROL);
+                const bool shift = (mouse_button_state_ & MK_SHIFT) != 0 ||
+                                   key_down(VK_SHIFT);
+                if (shift && !sidebar_folder_anchor_path_.empty()) {
+                    select_sidebar_folder_range(sidebar_folder_anchor_path_, folder, ctrl,
+                                                ctrl ? sidebar_folder_seed()
+                                                     : std::vector<std::wstring>());
+                    hover_sidebar_ = sidebar_.hit_test(pt);
+                    InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+                    return;
+                }
+                drag_ = DRAG_SIDEBAR_FOLDER;
+                sidebar_folder_drag_started_ = false;
+                sidebar_folder_press_ctrl_ = ctrl;
+                sidebar_folder_press_hit_ = hit;
+                sidebar_folder_press_path_ = folder;
+                // Ctrl presses add to the seeded selection (current multi,
+                // or the single open folder when no multi exists yet).
+                sidebar_folder_pre_drag_ = ctrl ? sidebar_folder_seed()
+                                                : sidebar_.folder_multi_selection();
+                drag_start_x_ = pt.x;
+                drag_start_y_ = pt.y;
+                SetCapture(hwnd_);
+                return;
+            }
         }
         switch (hit.kind) {
         case SidebarHit::AllTracks:
@@ -4100,6 +4274,35 @@ void MainWindow::on_mouse_move(POINT pt)
         }
         return;
     }
+    case DRAG_SIDEBAR_FOLDER: {
+        const int threshold = std::max(1, s(4));
+        if (!sidebar_folder_drag_started_ &&
+            (std::abs(pt.x - drag_start_x_) >= threshold ||
+             std::abs(pt.y - drag_start_y_) >= threshold)) {
+            sidebar_folder_drag_started_ = true;
+        }
+        if (sidebar_folder_drag_started_) {
+            // Edge auto-scroll so a held drag can select past the viewport.
+            const int edge = s(12);
+            if (point_in(rc_sidebar_, pt)) {
+                if (pt.y < rc_sidebar_.top + s(54))
+                    sidebar_.scroll_rows(-1);
+                else if (pt.y > rc_sidebar_.bottom - edge)
+                    sidebar_.scroll_rows(1);
+            }
+            const SidebarHit hit = sidebar_.hit_test(pt);
+            if ((hit.kind == SidebarHit::Root || hit.kind == SidebarHit::Child) &&
+                !sidebar_folder_press_path_.empty()) {
+                select_sidebar_folder_range(sidebar_folder_press_path_,
+                                            sidebar_folder_path(hit),
+                                            sidebar_folder_press_ctrl_,
+                                            sidebar_folder_pre_drag_);
+            }
+            hover_sidebar_ = hit;
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        }
+        return;
+    }
     default:
         break;
     }
@@ -4148,6 +4351,15 @@ void MainWindow::on_mouse_up(POINT pt)
         const bool sidebar_started_saved = sidebar_playlist_drag_started_;
         const int sidebar_from_saved = sidebar_playlist_drag_from_;
         const int sidebar_drop_saved = sidebar_playlist_drag_drop_;
+        // ReleaseCapture below fires WM_CAPTURECHANGED synchronously, which
+        // clears the folder-press members; snapshot them first (same reason
+        // the playlist drag values are saved above).
+        const bool folder_started_saved = sidebar_folder_drag_started_;
+        const bool folder_ctrl_saved = sidebar_folder_press_ctrl_;
+        const SidebarHit folder_press_hit_saved = sidebar_folder_press_hit_;
+        const std::wstring folder_press_path_saved = sidebar_folder_press_path_;
+        const std::vector<std::wstring> folder_pre_drag_saved =
+            sidebar_folder_pre_drag_;
         drag_ = DRAG_NONE;
         if (GetCapture() == hwnd_)
             ReleaseCapture();
@@ -4238,6 +4450,58 @@ void MainWindow::on_mouse_up(POINT pt)
             }
             playlist_drag_started_ = false;
             playlist_drop_index_ = -1;
+        } else if (finished == DRAG_SIDEBAR_FOLDER) {
+            if (!folder_started_saved && !folder_press_path_saved.empty()) {
+                if (folder_ctrl_saved) {
+                    toggle_sidebar_folder(folder_press_path_saved);
+                } else {
+                    // Short plain click: clear the batch selection and open
+                    // the folder, exactly as the old press-time activation.
+                    clear_sidebar_folder_selection();
+                    sidebar_folder_anchor_path_ = folder_press_path_saved;
+                    const SidebarHit press = folder_press_hit_saved;
+                    playlist_active_ = false;
+                    if (press.kind == SidebarHit::Root) {
+                        if (app_->explorer_mode()) {
+                            app_->explorer_open_root(press.root);
+                        } else {
+                            app_->set_view_folder(static_cast<int64_t>(press.root),
+                                                  prefixed_dir(sidebar_.root_path(press.root)),
+                                                  sidebar_.root_name(press.root));
+                        }
+                    } else if (press.kind == SidebarHit::Child) {
+                        if (app_->explorer_mode()) {
+                            app_->explorer_enter_folder(
+                                sidebar_.child_path(press.root, press.child));
+                        } else {
+                            app_->set_view_folder(
+                                static_cast<int64_t>(press.root),
+                                prefixed_dir(sidebar_.child_path(press.root, press.child)),
+                                sidebar_.child_name(press.root, press.child));
+                        }
+                    }
+                }
+            } else if (folder_started_saved) {
+                // Finalize the range with the RELEASE point: WM_MOUSEMOVE
+                // coalescing can skip the last row entered before the
+                // button goes up, which dropped it from the selection
+                // ("selected 4 rows, menu said Play 3 Folders").
+                const SidebarHit hit = sidebar_.hit_test(pt);
+                if ((hit.kind == SidebarHit::Root || hit.kind == SidebarHit::Child) &&
+                    !folder_press_path_saved.empty()) {
+                    select_sidebar_folder_range(folder_press_path_saved,
+                                                sidebar_folder_path(hit),
+                                                folder_ctrl_saved,
+                                                folder_pre_drag_saved);
+                }
+                sidebar_folder_anchor_path_ = folder_press_path_saved;
+            }
+            sidebar_folder_drag_started_ = false;
+            sidebar_folder_press_ctrl_ = false;
+            sidebar_folder_press_hit_ = SidebarHit{};
+            sidebar_folder_press_path_.clear();
+            sidebar_folder_pre_drag_.clear();
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
         } else if (finished == DRAG_SIDEBAR_PLAYLIST) {
             sidebar_.set_playlist_drag(false, false, -1, -1);
             if (sidebar_started_saved && sidebar_drop_saved >= 0) {
@@ -4775,6 +5039,16 @@ void MainWindow::on_rbutton_up(POINT pt)
             }
         } else {
             clear_sidebar_playlist_selection();
+            if (hit.kind == SidebarHit::Root || hit.kind == SidebarHit::Child) {
+                const std::wstring folder = sidebar_folder_path(hit);
+                if (!folder.empty() && !sidebar_.is_folder_multi_selected(folder)) {
+                    sidebar_.set_folder_multi_selection({ folder });
+                    sidebar_folder_anchor_path_ = folder;
+                    InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+                }
+            } else {
+                clear_sidebar_folder_selection();
+            }
         }
         show_sidebar_menu(screen, hit);
         return;
@@ -5959,6 +6233,28 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
     if (hit.kind == SidebarHit::SmartGroup) {
         show_smart_group_menu(screen_pt, hit);
         return;
+    }
+    if (hit.kind == SidebarHit::Root || hit.kind == SidebarHit::Child) {
+        const std::vector<std::wstring> folders = selected_sidebar_folder_paths();
+        const std::wstring clicked = sidebar_folder_path(hit);
+        if (folders.size() > 1 && sidebar_.is_folder_multi_selected(clicked)) {
+            enum { CMD_PLAY_SELECTED = 1, CMD_QUEUE_SELECTED };
+            const std::wstring count = std::to_wstring(folders.size());
+            const std::vector<ThemedMenuSpec> specs = {
+                { L"Play " + count + L" Folders", CMD_PLAY_SELECTED },
+                { L"Add to Queue", CMD_QUEUE_SELECTED },
+            };
+            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                             screen_pt, specs);
+            if (cmd == CMD_PLAY_SELECTED) {
+                std::vector<Track> tracks = tracks_for_sidebar_folders(folders);
+                if (!tracks.empty())
+                    app_->play_tracks(std::move(tracks), 0);
+            } else if (cmd == CMD_QUEUE_SELECTED) {
+                app_->add_to_queue_tracks(tracks_for_sidebar_folders(folders));
+            }
+            return;
+        }
     }
     enum {
         CMD_PLAY_FOLDER = 1,
