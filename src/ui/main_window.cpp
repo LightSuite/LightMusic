@@ -4188,22 +4188,11 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         return;
     if (point_in(rc_search_, pt)) {
         set_search_focus(true);
-        // Double-click selects the word (run of spaces or non-spaces)
-        // under the pointer.
-        const std::wstring& t = search_box_text();
-        const int size = static_cast<int>(t.size());
-        if (size > 0) {
-            int idx = search_caret_at(pt);
-            if (idx >= size)
-                idx = size - 1;
-            const bool space = t[static_cast<size_t>(idx)] == L' ';
-            int lo = idx, hi = idx + 1;
-            while (lo > 0 && (t[static_cast<size_t>(lo - 1)] == L' ') == space)
-                --lo;
-            while (hi < size && (t[static_cast<size_t>(hi)] == L' ') == space)
-                ++hi;
-            search_anchor_ = lo;
-            search_caret_ = hi;
+        // Double-click selects the whole query (this is a search bar, not
+        // a text editor): typing replaces it, Backspace/Delete clear it.
+        if (!search_box_text().empty()) {
+            search_anchor_ = 0;
+            search_caret_ = static_cast<int>(search_box_text().size());
             if (hwnd_)
                 InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         }
@@ -5200,6 +5189,7 @@ void MainWindow::on_char(WPARAM ch)
     search_caret_ = std::clamp(search_caret_, 0, static_cast<int>(text.size()));
     text.insert(static_cast<size_t>(search_caret_), 1, c);
     ++search_caret_;
+    search_anchor_ = -1; // typing always ends with a collapsed caret
     if (youtube_search) {
         app_->set_youtube_query(text);
     } else if (radio_search) {
