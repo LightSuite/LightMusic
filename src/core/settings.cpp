@@ -199,6 +199,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"fade_enabled", settings.fade_enabled ? 1 : 0);
     int_line(L"fade_seconds", settings.fade_seconds);
     int_line(L"zoom_percent", settings.zoom_percent);
+    int_line(L"cue_import_mode", settings.cue_import_mode);
     int_line(L"layout_version", settings.layout_version);
     auto db_line = [&line](const wchar_t* key, double value) {
         wchar_t buf[32];
@@ -383,6 +384,8 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
                     std::clamp(static_cast<int>(parsed), kZoomMinPercent, kZoomMaxPercent);
                 has_zoom_percent = true;
             }
+        } else if (key == L"cue_import_mode") {
+            apply_int_clamped(value, 0, 2, 1, settings.cue_import_mode);
         } else if (key == L"layout_version") {
             long long parsed = 0;
             if (parse_int(value, parsed) && fits_int(parsed))

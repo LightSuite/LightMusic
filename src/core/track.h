@@ -21,6 +21,12 @@ struct Track {
     uint32_t bits_per_sample = 0;
 
     double duration_sec = 0.0;
+    // Cue-sheet virtual track segment inside the physical file at `path`
+    // (path carries a "#cueNN" fragment suffix). Negative start = not a
+    // cue segment. Runtime-only: the library cache stores physical tracks
+    // and cue expansion is re-derived on every scan.
+    double cue_start_sec = -1.0;
+    double cue_end_sec = -1.0; // -1 = to end of file / unknown
     double replaygain_track_gain_db = 0.0;
     double replaygain_album_gain_db = 0.0;
     bool has_replaygain_track = false;
@@ -29,6 +35,26 @@ struct Track {
     int64_t mtime_unix = 0;
     int64_t root_id = -1; // watched library root id, -1 = none
 };
+
+// Cue virtual tracks append "#cueNN" to the real file path so every
+// path-keyed system (queue, likes, caches) sees a unique identity while
+// the physical file stays recoverable by stripping the fragment.
+inline bool is_cue_track_path(const std::wstring& path)
+{
+    const size_t hash = path.rfind(L"#cue");
+    if (hash == std::wstring::npos || hash + 4 >= path.size())
+        return false;
+    for (size_t i = hash + 4; i < path.size(); ++i) {
+        if (path[i] < L'0' || path[i] > L'9')
+            return false;
+    }
+    return true;
+}
+
+inline std::wstring cue_real_path(const std::wstring& path)
+{
+    return is_cue_track_path(path) ? path.substr(0, path.rfind(L"#cue")) : path;
+}
 
 // Canonical fallback labels for missing artist/album tags.
 inline constexpr const wchar_t* kUnknownArtist = L"Unknown Artist";

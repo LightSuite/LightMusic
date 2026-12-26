@@ -530,7 +530,7 @@ private:
     void start_scan_worker();
     void scan_worker(uint64_t generation, std::vector<std::wstring> roots,
                      std::vector<std::wstring> imported,
-                     std::shared_ptr<const std::vector<Track>> snapshot);
+                     std::shared_ptr<const std::vector<Track>> snapshot, int cue_mode);
     void stop_scan_thread();
     void abandon_session_restore();
     void refresh_lightapo(bool force);

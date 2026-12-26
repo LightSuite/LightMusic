@@ -16,6 +16,23 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-26 (cue sheet support, uncommitted on top of search-history) —
+  New `src/core/cue.*` (UTF-8/1252 decode, FILE/TRACK/INDEX 01 parse,
+  `expand_cue_tracks`), `list_cue_files` in scan, expansion inside the
+  scan worker (smart groups from expanded list, cache saves physical
+  tracks only). Virtual tracks carry `#cueNN` fragment paths plus
+  `cue_start_sec`/`cue_end_sec` (Track fields, runtime-only). Playback:
+  `resolved_play_path` strips the fragment, session-restore mechanism
+  seeks to segment start after open, App timer advances at segment end,
+  transport/seek are segment-relative, artwork cache normalizes cue
+  paths, M3U export writes the real file. Setting `cue_import_mode`
+  (0 ignore / 1 replace default / 2 add) in config.ini; no Options UI yet.
+  Tasking note: F:\SoulseekQt scan slowness was NOT investigated (user
+  deferred it to another agent; cue-covered files re-inspect per scan
+  because snapshot virtuals are skipped in the worker cache index).
+  Verified: `TEST_OK` + `BUILD_OK` (see session report); live playback
+  of a real Soulseek cue pending user test.
+
 - 2026-12-26 (sidebar order, search cache, refresh button, caret blink) —
   Sidebar order per user spec: Local = LIBRARY (All Tracks + Liked Songs),
   one collapsible SMART VIEWS container (`SectionSmartViews`, named after

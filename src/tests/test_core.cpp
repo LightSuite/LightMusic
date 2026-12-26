@@ -1089,6 +1089,11 @@ void test_settings()
         for (int i = 0; i < 15; ++i)
             many += L"radio_last_search=q" + std::to_wstring(i) + L"\n";
         CHECK_EQ(settings_from_ini(many).radio_last_searches.size(), kLastSearchLimit);
+        CHECK_EQ(AppSettings{}.cue_import_mode, 1);
+        CHECK_EQ(settings_from_ini(L"cue_import_mode=0\n").cue_import_mode, 0);
+        CHECK_EQ(settings_from_ini(L"cue_import_mode=2\n").cue_import_mode, 2);
+        CHECK_EQ(settings_from_ini(L"cue_import_mode=9\n").cue_import_mode, 2);
+        CHECK_EQ(settings_from_ini(L"cue_import_mode=junk\n").cue_import_mode, 1);
     }
 }
 

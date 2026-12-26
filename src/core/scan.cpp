@@ -92,7 +92,9 @@ bool is_supported_audio_ext(const std::wstring& ext_lower_no_dot)
     return is_supported_ext(to_lower_ascii(ext_lower_no_dot));
 }
 
-std::vector<std::wstring> list_audio_files(const std::wstring& root)
+namespace {
+
+std::vector<std::wstring> list_files_matching(const std::wstring& root, bool cue_only)
 {
     std::vector<std::wstring> result;
     try {
@@ -147,7 +149,8 @@ std::vector<std::wstring> list_audio_files(const std::wstring& root)
                     }
                 } else if (fs::is_regular_file(status)) {
                     const std::wstring wide = entry_path.wstring();
-                    if (is_supported_audio_ext(extension_of(wide))) {
+                    const std::wstring ext = extension_of(wide);
+                    if (cue_only ? ext == L"cue" : is_supported_audio_ext(ext)) {
                         result.push_back(wide);
                     }
                 }
@@ -159,4 +162,16 @@ std::vector<std::wstring> list_audio_files(const std::wstring& root)
         // Never throw from the folder walk.
     }
     return result;
+}
+
+} // namespace
+
+std::vector<std::wstring> list_audio_files(const std::wstring& root)
+{
+    return list_files_matching(root, false);
+}
+
+std::vector<std::wstring> list_cue_files(const std::wstring& root)
+{
+    return list_files_matching(root, true);
 }

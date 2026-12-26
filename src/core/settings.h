@@ -99,6 +99,9 @@ struct AppSettings {
     std::vector<std::wstring> youtube_last_song_searches;
     std::vector<std::wstring> youtube_last_playlist_searches;
     std::vector<std::wstring> radio_last_searches;
+    // Cue sheet import during scan: 0 = ignore, 1 = replace covered files
+    // with virtual segments (default), 2 = keep files and add segments.
+    int cue_import_mode = 1;
 };
 
 std::wstring settings_to_ini(const AppSettings& settings);

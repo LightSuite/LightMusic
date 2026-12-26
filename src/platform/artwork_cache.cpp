@@ -266,9 +266,10 @@ void ArtworkCache::evict_over_limit()
     }
 }
 
-HBITMAP ArtworkCache::lookup_cached_for_path(const std::wstring& path, int max_edge_px,
+HBITMAP ArtworkCache::lookup_cached_for_path(const std::wstring& raw_path, int max_edge_px,
                                              bool& known_negative)
 {
+    const std::wstring path = cue_real_path(raw_path);
     known_negative = false;
     if (path.empty()) {
         known_negative = true;
@@ -302,8 +303,9 @@ HBITMAP ArtworkCache::lookup_cached_for_path(const std::wstring& path, int max_e
     return nullptr; // cache miss: caller schedules a worker decode
 }
 
-HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& path, int max_edge_px)
+HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& raw_path, int max_edge_px)
 {
+    const std::wstring path = cue_real_path(raw_path);
     const int edge = std::clamp(max_edge_px, 16, 1024);
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
@@ -329,9 +331,10 @@ HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& path, int max_
     return bitmap;
 }
 
-void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& path, int max_edge_px,
+void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& raw_path, int max_edge_px,
                                             HBITMAP bitmap)
 {
+    const std::wstring path = cue_real_path(raw_path);
     const int edge = std::clamp(max_edge_px, 16, 1024);
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
@@ -366,8 +369,9 @@ void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& path, int max_ed
     insert_entry(std::move(key), std::move(owner));
 }
 
-HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_edge_px)
+HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& raw_path, int max_edge_px)
 {
+    const std::wstring path = cue_real_path(raw_path);
     HBITMAP result = nullptr;
     try {
         const int edge = std::clamp(max_edge_px, 16, 1024);

@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <cstdlib>
 #include <cstring>
 #include <cwctype>
@@ -21,6 +23,7 @@
 #include <shobjidl.h>
 
 #include "cache.h"
+#include "cue.h"
 #include "decoder.h"
 #include "decoder_internal.h"
 #include "format.h"
@@ -1320,13 +1323,14 @@ void App::start_scan_worker()
     lm_log(L"scan", L"start roots=" + std::to_wstring(roots.size()) +
                         L" imported=" + std::to_wstring(imported.size()));
     scan_thread_ = std::thread(&App::scan_worker, this, generation, std::move(roots),
-                               std::move(imported), library_.snapshot());
+                               std::move(imported), library_.snapshot(),
+                               settings_.cue_import_mode);
     main_window_.invalidate_header();
 }
 
 void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
                       std::vector<std::wstring> imported,
-                      std::shared_ptr<const std::vector<Track>> snapshot)
+                      std::shared_ptr<const std::vector<Track>> snapshot, int cue_mode)
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
@@ -1335,8 +1339,12 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
     const std::vector<Track>& cached_tracks = snapshot ? *snapshot : kEmptyTracks;
     std::unordered_map<std::wstring, size_t> cache_index;
     cache_index.reserve(cached_tracks.size() * 2 + 8);
-    for (size_t i = 0; i < cached_tracks.size(); ++i)
-        cache_index.emplace(path_fold_key(cached_tracks[i].path), i);
+    for (size_t i = 0; i < cached_tracks.size(); ++i) {
+        // Cue virtuals from the previous scan are re-derived below; their
+        // covered physical files re-inspect instead of hitting a segment.
+        if (!is_cue_track_path(cached_tracks[i].path))
+            cache_index.emplace(path_fold_key(cached_tracks[i].path), i);
+    }
 
     // Tracks included once by case-insensitive path, across roots and imported.
     std::unordered_set<std::wstring> seen;
@@ -1403,16 +1411,55 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
     }
 
     if (!scan_cancel_.load()) {
+        // Cue expansion: virtual segments replace (or accompany) the
+        // physical files they cover. The cache always stores the physical
+        // list; expansion is re-derived on every scan.
+        std::vector<Track> physical = std::move(out);
+        std::vector<Track> expanded = physical;
+        if (cue_mode != kCueModeIgnore) {
+            std::vector<std::pair<std::wstring, CueSheet>> cue_sheets;
+            std::vector<std::wstring> cue_dirs = roots;
+            for (const std::wstring& path : imported) {
+                const size_t slash = path.find_last_of(L"\\/");
+                if (slash != std::wstring::npos)
+                    cue_dirs.push_back(path.substr(0, slash));
+            }
+            std::unordered_set<std::wstring> seen_dirs;
+            for (const std::wstring& dir : cue_dirs) {
+                if (!seen_dirs.insert(path_fold_key(dir)).second)
+                    continue;
+                for (const std::wstring& cue_path : list_cue_files(dir)) {
+                    if (scan_cancel_.load())
+                        break;
+                    std::ifstream in(std::filesystem::path(cue_path), std::ios::binary);
+                    if (!in)
+                        continue;
+                    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                                std::istreambuf_iterator<char>());
+                    if (bytes.empty() || bytes.size() > 4u * 1024u * 1024u)
+                        continue;
+                    CueSheet sheet;
+                    if (parse_cue_sheet(bytes, sheet))
+                        cue_sheets.emplace_back(cue_path, std::move(sheet));
+                }
+            }
+            if (!cue_sheets.empty()) {
+                expanded = expand_cue_tracks(physical, cue_sheets, cue_mode);
+                lm_log(L"scan", L"cue expanded sheets=" + std::to_wstring(cue_sheets.size()) +
+                                    L" tracks=" + std::to_wstring(expanded.size()));
+            }
+        }
         // Build the smart groups here (3 O(n) passes with canonical keys) so
         // the UI thread does not repeat them right after a scan completes.
         const SmartViewOptions options{ &roots, true };
-        scan_smart_artists_ = build_smart_groups(out, SmartGroupKind::Artist, options);
-        scan_smart_albums_ = build_smart_groups(out, SmartGroupKind::Album, options);
-        scan_smart_genres_ = build_smart_groups(out, SmartGroupKind::Genre, options);
-        scan_output_ = std::move(out);
+        scan_smart_artists_ = build_smart_groups(expanded, SmartGroupKind::Artist, options);
+        scan_smart_albums_ = build_smart_groups(expanded, SmartGroupKind::Album, options);
+        scan_smart_genres_ = build_smart_groups(expanded, SmartGroupKind::Genre, options);
+        scan_output_ = std::move(expanded);
         // Serialize and write the updated library cache on the worker thread:
-        // avoids a large UI-thread stall when the scan finishes.
-        save_library_cache(scan_output_);
+        // avoids a large UI-thread stall when the scan finishes. The cache
+        // holds physical tracks only (cue segments re-derive next scan).
+        save_library_cache(physical);
     }
     scan_done_generation_.store(generation, std::memory_order_release);
     if (main_window_.hwnd())
@@ -4823,7 +4870,7 @@ void App::preload_next()
 std::wstring App::resolved_play_path(const Track& track) const
 {
     if (!is_youtube_track_path(track.path))
-        return track.path;
+        return cue_real_path(track.path);
     const std::wstring cached = find_cached_youtube_file(youtube_video_id_from_path(track.path));
     return cached.empty() ? track.path : cached;
 }
@@ -4911,6 +4958,13 @@ bool App::play_current(bool from_error_skip)
     session_.restore_sec = restore_position_sec_;
     apply_audio_settings();
     player_.play_file_async(play_path);
+    // Cue segment: seek to the segment start once the open lands (the
+    // session-restore path below applies it). A pending session restore
+    // for this same track wins (mid-segment resume).
+    if (track->cue_start_sec >= 0.0 && restore_position_path_ != track->path) {
+        session_.restore_path = play_path;
+        session_.restore_sec = track->cue_start_sec;
+    }
     update_current_row();
     main_window_.on_playback_changed();
     return true;
@@ -5643,7 +5697,13 @@ void App::seek_to(double seconds)
     // call only posts the request; it never waits on the worker.
     // Dragging the seek bar calls this many times per second: never rewrite the
     // session file here; MainWindow flushes it once on mouse up.
-    player_.seek(seconds > 0.0 ? seconds : 0.0);
+    // Cue segments seek inside their physical file (UI seconds are
+    // segment-relative; the player thinks in absolute file position).
+    double target = seconds > 0.0 ? seconds : 0.0;
+    const Track* current = queue_.current();
+    if (current != nullptr && current->cue_start_sec >= 0.0)
+        target += current->cue_start_sec;
+    player_.seek(target);
     main_window_.invalidate_transport();
 }
 
@@ -6748,6 +6808,14 @@ const TransportState& App::transport_state() const
                              ? 0.0
                              : (fast.duration_sec > 0.0 ? fast.duration_sec
                                                         : (current ? current->duration_sec : 0.0));
+    if (!radio_active_ && current != nullptr && current->cue_start_sec >= 0.0) {
+        // Segment-relative position/duration for cue tracks (the player
+        // reports absolute positions inside the physical file).
+        const double rel = fast.position_sec - current->cue_start_sec;
+        state.position_sec = rel > 0.0 ? rel : 0.0;
+        if (current->duration_sec > 0.0)
+            state.duration_sec = current->duration_sec;
+    }
     state.has_track = current != nullptr;
     state.now_liked = current != nullptr && is_track_liked(*current);
     state.has_queue = !queue_.empty() || radio_active_;
@@ -6987,6 +7055,19 @@ void App::on_timer()
             main_window_.on_playback_changed();
         } else {
             advance_and_play(true);
+        }
+    }
+
+    // Cue segment end: the physical file keeps playing past the segment,
+    // so advance manually when the playhead crosses the segment end.
+    if (!radio_active_) {
+        const Track* current = queue_.current();
+        if (current != nullptr && current->cue_start_sec >= 0.0 && current->cue_end_sec > 0.0) {
+            const PlayerFastInfo cue_info = player_.info_fast();
+            if (cue_info.state == PlayerState::Playing &&
+                cue_info.position_sec >= current->cue_end_sec - 0.05) {
+                advance_and_play(true);
+            }
         }
     }
 

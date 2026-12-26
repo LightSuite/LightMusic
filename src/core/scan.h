@@ -12,3 +12,6 @@ bool is_supported_audio_ext(const std::wstring& ext_lower_no_dot);
 // Recursively lists supported audio files under root (sorted, deterministic).
 // Skips symlinks/reparse loops and unreadable directories; never throws.
 std::vector<std::wstring> list_audio_files(const std::wstring& root);
+
+// Same walk restricted to .cue sheet files (cue expansion during scan).
+std::vector<std::wstring> list_cue_files(const std::wstring& root);

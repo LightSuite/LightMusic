@@ -313,7 +313,9 @@ std::string format_m3u8(const std::vector<Track>& tracks)
     out.reserve(64 + tracks.size() * 96);
     out += "#EXTM3U\r\n";
     for (const Track& track : tracks) {
-        const std::wstring path = sanitize_metadata(track.path);
+        // Cue segments export as their physical file (segment timing is not
+        // expressible in plain M3U); duration/metadata stay per-segment.
+        const std::wstring path = sanitize_metadata(cue_real_path(track.path));
         if (path.empty())
             continue;
         long long seconds = 0;
