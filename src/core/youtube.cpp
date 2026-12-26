@@ -444,6 +444,15 @@ bool parse_youtube_listing(const std::wstring& output, std::wstring& title_out,
             if (end && end != dur.c_str() && std::isfinite(parsed) && parsed > 0.0)
                 entry.duration_sec = parsed;
         }
+        // Optional trailing extractor_key (song search prints it last):
+        // flat search mixes playlist entries into song results, and short
+        // playlist IDs pass valid_video_id; they are not playable songs.
+        const size_t key_tab = fields[3].rfind(L'\t');
+        if (key_tab != std::wstring::npos) {
+            const std::wstring key = trim_ws(fields[3].substr(key_tab + 1));
+            if (!key.empty() && key != L"NA" && key != L"Youtube")
+                continue;
+        }
         entries_out.push_back(std::move(entry));
         if (entries_out.size() >= 10000)
             break;

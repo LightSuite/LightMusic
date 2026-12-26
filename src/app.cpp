@@ -1,5 +1,6 @@
 #include "app.h"
 #include "app_icon.h"
+#include "platform/action_log.h"
 #include "themed_menu.h"
 #include "tray_panel.h"
 #include "session_store.h"
@@ -891,6 +892,7 @@ void App::request_quit()
     if (quitting_)
         return;
     quitting_ = true;
+    lm_log(L"app", L"quit requested");
     save_window_state();
     save_settings_now();
     save_session_now();
@@ -1256,6 +1258,8 @@ void App::start_scan_worker()
     scan_done_generation_.store(0);
     std::vector<std::wstring> roots = settings_.library_roots;
     std::vector<std::wstring> imported = settings_.imported_files;
+    lm_log(L"scan", L"start roots=" + std::to_wstring(roots.size()) +
+                        L" imported=" + std::to_wstring(imported.size()));
     scan_thread_ = std::thread(&App::scan_worker, this, generation, std::move(roots),
                                std::move(imported), library_.snapshot());
     main_window_.invalidate_header();
@@ -1385,6 +1389,7 @@ void App::on_scan_done()
     const bool fresh = done == scan_generation_ && !scan_cancel_.load();
 
     if (scan_pending_) {
+        lm_log(L"scan", L"superseded before adopt, restarting");
         scan_pending_ = false;
         scan_output_.clear();
         scan_smart_artists_.clear();
@@ -1398,6 +1403,7 @@ void App::on_scan_done()
     if (fresh) {
         auto snapshot = std::make_shared<const std::vector<Track>>(std::move(scan_output_));
         scan_output_.clear();
+        lm_log(L"scan", L"done tracks=" + std::to_wstring(snapshot->size()));
         library_.set_snapshot(snapshot);
         smart_artists_ = std::move(scan_smart_artists_);
         smart_albums_ = std::move(scan_smart_albums_);
@@ -1900,6 +1906,7 @@ bool App::start_radio_search(const std::wstring& query)
     if (view_mode_ != ViewMode::Radio && view_mode_ != ViewMode::RadioSearch)
         open_radio_search();
     radio_query_ = trimmed;
+    lm_log(L"radio-search", L"start q=" + trimmed);
     auto state = std::make_shared<RadioPendingSearch>();
     state->query = trimmed;
     radio_search_state_ = state;
@@ -2259,6 +2266,11 @@ bool App::start_youtube_search(const std::wstring& query)
     if (view_mode_ != ViewMode::YouTubePlaylist && view_mode_ != ViewMode::YouTubeSearch)
         open_youtube_search();
     youtube_query_ = trimmed;
+    lm_log(L"search", L"start kind=" +
+                          std::wstring(youtube_search_kind_ == YouTubeSearchKind::Songs
+                                           ? L"Songs"
+                                           : L"Playlists") +
+                          L" q=" + trimmed);
     // Fetch only the visible kind; the other kind is fetched when the user
     // switches (and cached per query), so a search never queues behind the
     // other kind's run.
@@ -4627,6 +4639,11 @@ bool App::play_current(bool from_error_skip)
     last_player_error_.clear();
     if (is_youtube_track_path(track->path)) {
         const std::wstring id = youtube_video_id_from_path(track->path);
+        if (dead_youtube_ids_.count(id) && find_cached_youtube_file(id).empty()) {
+            lm_log(L"app", L"skip known-dead youtube id " + id);
+            skip_after_error(L"YouTube: this video is unavailable.");
+            return true;
+        }
         if (find_cached_youtube_file(id).empty()) {
             status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
                                                      : L"Loading YouTube audio...";
@@ -5737,6 +5754,8 @@ void App::drain_youtube_streams()
         session_.stream_url = done.info.url;
         session_.stream_ua = done.info.user_agent;
         session_.stream_duration = done.info.duration_sec;
+        session_.stream_source_address = done.info.source_address;
+        session_.stream_proxy_url = done.info.proxy_url;
         session_.video_id = done.id;
         session_.download_retries = 0;
         if (!resumed)
@@ -5744,11 +5763,22 @@ void App::drain_youtube_streams()
         status_error_.clear();
         status_note_.clear();
         apply_audio_settings();
-        player_.play_file_async(done.info.url,
-                                DecoderOpenInfo{ done.info.user_agent, done.info.duration_sec });
+        player_.play_file_async(
+            done.info.url,
+            DecoderOpenInfo{ done.info.user_agent, done.info.duration_sec,
+                             done.info.source_address, done.info.proxy_url });
         update_current_row();
         main_window_.on_playback_changed();
     }
+}
+
+// yt-dlp/YouTube wording for permanently dead ids (vs transient errors).
+static bool youtube_dead_error(const std::wstring& error)
+{
+    return error.find(L"unavailable") != std::wstring::npos ||
+           error.find(L"not available") != std::wstring::npos ||
+           error.find(L"Private video") != std::wstring::npos ||
+           error.find(L"Deleted video") != std::wstring::npos;
 }
 
 void App::drain_youtube_downloads()
@@ -5835,6 +5865,8 @@ void App::drain_youtube_downloads()
             player_.set_next_file(std::wstring());
             last_player_error_ = done.error;
             last_player_error_seq_ = player_.info_fast().error_seq;
+            if (youtube_dead_error(done.error))
+                dead_youtube_ids_.insert(done.id);
             skip_after_error(done.error.empty() ? L"Unable to play this YouTube track."
                                                 : done.error);
             continue;
@@ -5962,6 +5994,10 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
         error = std::move(state->error);
     }
     slot.reset();
+    lm_log(L"search", L"done kind=" +
+                          std::wstring(kind == YouTubeSearchKind::Songs ? L"Songs" : L"Playlists") +
+                          L" q=" + query + (ok ? L" ok n=" : L" FAIL err=") +
+                          (ok ? std::to_wstring(results.size()) : error));
 
     std::vector<Track>& cache =
         kind == YouTubeSearchKind::Songs ? youtube_song_search_cache_
@@ -6039,6 +6075,9 @@ void App::drain_radio_search()
         error = std::move(state->error);
     }
     radio_search_state_.reset();
+    lm_log(L"radio-search", L"done q=" + query +
+                                (ok ? L" ok n=" : L" FAIL err=") +
+                                (ok ? std::to_wstring(results.size()) : error));
     if (!radio_view_active()) {
         status_note_.clear();
         return;
@@ -6393,6 +6432,8 @@ void App::on_timer()
                             player_.set_next_file(std::wstring());
                             last_player_error_ = done_error;
                             last_player_error_seq_ = player_.info_fast().error_seq;
+                            if (!yt_id.empty() && youtube_dead_error(done_error))
+                                dead_youtube_ids_.insert(yt_id);
                             skip_after_error(done_error.empty() ? L"Unable to play this track."
                                                                 : done_error);
                         }
@@ -6466,6 +6507,7 @@ void App::on_timer()
                 const std::wstring cached =
                     yt_id.empty() ? std::wstring() : find_cached_youtube_file(yt_id);
                 if (!cached.empty()) {
+                    lm_log(L"app", L"decode error -> resume from cache: " + full.error);
                     status_error_.clear();
                     last_player_error_.clear();
                     session_.active = true;
@@ -6485,6 +6527,7 @@ void App::on_timer()
                 } else if (!yt_id.empty() && session_.restart_count < 2) {
                     // Mid-stream failure (e.g. 403 after a seek): resolve a
                     // fresh URL and resume at the same position.
+                    lm_log(L"app", L"decode error -> resume stream: " + full.error);
                     ++session_.restart_count;
                     status_error_.clear();
                     last_player_error_.clear();
@@ -6500,6 +6543,9 @@ void App::on_timer()
                     update_current_row();
                     main_window_.on_playback_changed();
                 } else {
+                    lm_log(L"app", L"decode error -> skip track: " + full.error);
+                    if (!yt_id.empty() && youtube_dead_error(full.error))
+                        dead_youtube_ids_.insert(yt_id);
                     status_error_ = full.error;
                     skip_after_error(full.error);
                 }

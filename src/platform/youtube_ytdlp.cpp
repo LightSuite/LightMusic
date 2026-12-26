@@ -1,10 +1,17 @@
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
 #include "youtube_ytdlp.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <atomic>
 #include <windows.h>
+#include <iphlpapi.h>
 #include <winhttp.h>
+#include <bcrypt.h>
+#include <filesystem>
 
 #include <cwchar>
 #include <limits>
@@ -15,6 +22,7 @@
 #include <vector>
 #include <tlhelp32.h>
 
+#include "platform/action_log.h"
 #include "platform/platform_internal.h"
 #include "platform/util.h"
 
@@ -32,6 +40,36 @@ std::mutex g_download_mutex;
 // its per-process job object); different kinds run independently. No
 // thread ever waits on a mutex held by a long yt-dlp run.
 enum class JobKind { Resolve, SearchSongs, SearchPlaylists, Listing, Download };
+
+const wchar_t* job_kind_name(JobKind kind)
+{
+    switch (kind) {
+    case JobKind::Resolve:
+        return L"Resolve";
+    case JobKind::SearchSongs:
+        return L"SearchSongs";
+    case JobKind::SearchPlaylists:
+        return L"SearchPlaylists";
+    case JobKind::Listing:
+        return L"Listing";
+    case JobKind::Download:
+        return L"Download";
+    }
+    return L"?";
+}
+
+std::wstring log_first_line(const std::wstring& text)
+{
+    const size_t eol = text.find(L'\n');
+    std::wstring line = eol == std::wstring::npos ? text : text.substr(0, eol);
+    while (!line.empty()) {
+        const wchar_t c = line.back();
+        if (c != L' ' && c != L'\t' && c != L'\r')
+            break;
+        line.pop_back();
+    }
+    return line;
+}
 
 struct JobEntry {
     uint64_t id = 0;
@@ -192,6 +230,8 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
                           int timeout_ms, JobKind kind)
 {
     ProcessResult result;
+    lm_log(L"ytdlp", std::wstring(L"start ") + job_kind_name(kind) + L" timeout=" +
+                         std::to_wstring(timeout_ms));
     HANDLE cancel_event = nullptr;
     const uint64_t job_id = register_job(kind, cancel_event);
     const std::wstring tmp = youtube_temp_dir();
@@ -331,6 +371,12 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
         DeleteFileW(out_path.c_str());
     if (!err_path.empty())
         DeleteFileW(err_path.c_str());
+    lm_log(L"ytdlp", std::wstring(L"done ") + job_kind_name(kind) +
+                         L" exit=" + std::to_wstring(result.exit_code) +
+                         (result.timed_out ? L" timeout" : L"") +
+                         (result.cancelled ? L" cancelled" : L"") +
+                         (result.started ? L"" : L" not-started") +
+                         (result.err.empty() ? std::wstring() : L" err=" + log_first_line(result.err)));
     return result;
 }
 
@@ -463,6 +509,165 @@ std::wstring ensure_ytdlp(std::wstring& error)
     return dest;
 }
 
+// Per-app egress rotation, no system/network changes and no extra
+// software required: endpoints are this machine's own source addresses
+// (LAN IPv4 first — behind NAT it egresses via the public IPv4, whose
+// reputation often differs from the IPv6 prefix — then global IPv6),
+// plus optional proxies from proxies.txt in the youtube folder (one
+// proxy URL per line, '#' comments allowed). Only this app's yt-dlp
+// traffic uses them (--source-address / --proxy per invocation).
+// When YouTube botgates the current egress ("Sign in to confirm you're
+// not a bot" — reputation is per IP/prefix, and DNS does not change the
+// egress IP), resolve/download retry on the next endpoint (bounded),
+// and the winning endpoint is reported back so playback egresses from
+// the same address (googlevideo binds URLs to the resolving IP).
+struct EgressEndpoint {
+    bool is_proxy = false;
+    std::wstring value; // proxy URL, or local source IP literal
+};
+
+std::vector<EgressEndpoint> load_endpoints()
+{
+    std::vector<EgressEndpoint> endpoints;
+    std::vector<std::wstring> v4;
+    std::vector<std::wstring> v6;
+    static std::once_flag wsa_once;
+    std::call_once(wsa_once, []() {
+        WSADATA data{};
+        WSAStartup(MAKEWORD(2, 2), &data);
+    });
+    ULONG buf_size = 0;
+    if (GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, nullptr, &buf_size) ==
+            ERROR_BUFFER_OVERFLOW &&
+        buf_size > 0) {
+        std::vector<char> buf(buf_size);
+        auto* adapters = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        if (GetAdaptersAddresses(AF_UNSPEC, 0, nullptr, adapters, &buf_size) ==
+            ERROR_SUCCESS) {
+            for (auto* a = adapters; a; a = a->Next) {
+                for (auto* addr = a->FirstUnicastAddress; addr; addr = addr->Next) {
+                    if (addr->Address.lpSockaddr == nullptr)
+                        continue;
+                    const sockaddr* sa = addr->Address.lpSockaddr;
+                    wchar_t text[64] = {};
+                    DWORD tlen = static_cast<DWORD>(std::size(text));
+                    const DWORD addr_len = sa->sa_family == AF_INET
+                                               ? static_cast<DWORD>(sizeof(sockaddr_in))
+                                               : static_cast<DWORD>(sizeof(sockaddr_in6));
+                    if (WSAAddressToStringW(const_cast<sockaddr*>(sa), addr_len, nullptr, text,
+                                            &tlen) != 0)
+                        continue;
+                    const std::wstring ip(text);
+                    if (sa->sa_family == AF_INET) {
+                        // Skip loopback/unspecified and the 100.64.0.0/10
+                        // CGNAT range (Tailscale overlay addresses would
+                        // egress via the overlay, not the physical NIC).
+                        bool cgnat = false;
+                        if (ip.rfind(L"100.", 0) == 0) {
+                            const int second = _wtoi(ip.substr(4).c_str());
+                            cgnat = second >= 64 && second <= 127;
+                        }
+                        if (!cgnat && ip.rfind(L"127.", 0) != 0 && ip != L"0.0.0.0")
+                            v4.push_back(ip);
+                    } else if (sa->sa_family == AF_INET6) {
+                        // Global unicast only: skip loopback/link-local/ULA.
+                        // WSAAddressToStringW brackets IPv6 literals.
+                        std::wstring bare = ip;
+                        if (bare.size() > 2 && bare.front() == L'[' && bare.back() == L']')
+                            bare = bare.substr(1, bare.size() - 2);
+                        if (bare.size() > 1 && bare[0] >= L'2' && bare[0] <= L'3')
+                            v6.push_back(bare);
+                    }
+                }
+            }
+        }
+    }
+    auto push_addr = [&endpoints](const std::wstring& ip) {
+        for (const auto& e : endpoints)
+            if (!e.is_proxy && e.value == ip)
+                return;
+        endpoints.push_back(EgressEndpoint{ false, ip });
+    };
+    for (const auto& ip : v4)
+        push_addr(ip);
+    for (const auto& ip : v6)
+        push_addr(ip);
+
+    const std::wstring local = local_app_data_dir();
+    if (!local.empty()) {
+        const std::wstring path = join_path(join_path(local, L"youtube"), L"proxies.txt");
+        std::string bytes;
+        if (lm_read_file_bytes(path, bytes)) {
+            const std::wstring text = lm_utf8_to_wide(bytes);
+            size_t pos = 0;
+            while (pos < text.size()) {
+                const size_t eol = text.find(L'\n', pos);
+                std::wstring line = trim_ws(text.substr(
+                    pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos));
+                pos = eol == std::wstring::npos ? text.size() : eol + 1;
+                if (!line.empty() && line[0] != L'#')
+                    endpoints.push_back(EgressEndpoint{ true, line });
+            }
+        }
+    }
+    return endpoints;
+}
+
+std::atomic<size_t> g_egress_index{0};
+
+EgressEndpoint current_endpoint(const std::vector<EgressEndpoint>& endpoints)
+{
+    if (endpoints.empty())
+        return EgressEndpoint{};
+    return endpoints[g_egress_index.load() % endpoints.size()];
+}
+
+// Runs yt-dlp with args rebuilt per attempt (so the egress follows the
+// rotation index), retrying on failure while untried endpoints remain.
+// On return *used_out (when given) is the endpoint of the last attempt.
+template <typename BuildArgs, typename IsOk>
+ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& build_args,
+                                   int timeout_ms, JobKind kind, const IsOk& is_ok,
+                                   EgressEndpoint* used_out = nullptr)
+{
+    const std::vector<EgressEndpoint> endpoints = load_endpoints();
+    const size_t attempts =
+        endpoints.empty() ? 1 : std::min<size_t>(endpoints.size(), 4);
+    ProcessResult res;
+    for (size_t attempt = 0; attempt < attempts; ++attempt) {
+        const size_t idx = g_egress_index.load();
+        if (!endpoints.empty()) {
+            const EgressEndpoint& ep = endpoints[idx % endpoints.size()];
+            std::wstring shown = ep.value;
+            if (ep.is_proxy) {
+                // Never log proxy credentials.
+                const size_t at = shown.rfind(L'@');
+                if (at != std::wstring::npos)
+                    shown = shown.substr(at + 1);
+            }
+            lm_log(L"egress", std::wstring(L"attempt ") + std::to_wstring(attempt) +
+                                  L" kind=" + job_kind_name(kind) +
+                                  (ep.is_proxy ? L" proxy=" : L" source=") + shown);
+        }
+        res = run_capture(exe, build_args(), timeout_ms, kind);
+        if (used_out != nullptr && !endpoints.empty())
+            *used_out = endpoints[idx % endpoints.size()];
+        if (is_ok(res) || attempt + 1 >= attempts)
+            break;
+        // A dead/unavailable id will not heal on another egress IP.
+        if (res.err.find(L"unavailable") != std::wstring::npos ||
+            res.err.find(L"not available") != std::wstring::npos)
+            break;
+        // Media-stage 403 (format gating, e.g. SABR-only videos) is also
+        // not an egress problem: rotating would only mask it behind the
+        // next endpoint's botgate error.
+        if (res.err.find(L"unable to download video data") != std::wstring::npos)
+            break;
+        g_egress_index.fetch_add(1);
+    }
+    return res;
+}
+
 std::vector<std::wstring> base_args()
 {
     std::vector<std::wstring> args = { L"--ignore-config", L"--no-warnings", L"--no-progress" };
@@ -470,6 +675,14 @@ std::vector<std::wstring> base_args()
     if (has_node) {
         args.push_back(L"--js-runtimes");
         args.push_back(L"node");
+    }
+    const EgressEndpoint endpoint = current_endpoint(load_endpoints());
+    if (endpoint.is_proxy) {
+        args.push_back(L"--proxy");
+        args.push_back(endpoint.value);
+    } else if (!endpoint.value.empty()) {
+        args.push_back(L"--source-address");
+        args.push_back(endpoint.value);
     }
     return args;
 }
@@ -549,6 +762,273 @@ std::wstring find_ytdlp_path()
     return find_in_path(L"yt-dlp.exe");
 }
 
+// ---- SABR fallback stack (fetched lazily into the tools folder) ----
+// Some videos are SABR-only (official music videos): googlevideo rejects
+// plain https media with 403 even on a clean egress, and botgated IPs
+// fail extraction. The SABR yt-dlp build (bashonly fork, PR #13515) with
+// grqz's POT plugin (bgptp, script-node provider) downloads those via
+// the SABR protocol. Everything is downloaded on first use; without
+// Node.js >= 22 the fallback is unavailable and callers keep the stable
+// path's error. Plugin/server are separate GPL-3.0 files spawned as
+// subprocesses (aggregate), with their license kept alongside.
+std::mutex g_sabr_bootstrap_mutex;
+
+std::wstring sabr_exe_path()
+{
+    return join_path(youtube_tools_dir(), L"yt-dlp-sabr.exe");
+}
+
+std::wstring sabr_server_dir()
+{
+    return join_path(youtube_tools_dir(), L"bgptp-server");
+}
+
+std::wstring sabr_plugins_dir()
+{
+    return join_path(join_path(youtube_tools_dir(), L"bgptp"), L"plugins");
+}
+
+std::wstring sabr_plugin_extractor_dir()
+{
+    return join_path(join_path(join_path(sabr_plugins_dir(), L"bgptp"), L"yt_dlp_plugins"),
+                     L"extractor");
+}
+
+bool sha256_file_hex(const std::wstring& path, std::wstring& hex_out)
+{
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) != 0)
+        return false;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0;
+    std::vector<unsigned char> buf(65536);
+    if (ok) {
+        HANDLE f = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+        ok = f != INVALID_HANDLE_VALUE;
+        DWORD got = 0;
+        while (ok && ReadFile(f, buf.data(), static_cast<DWORD>(buf.size()), &got, nullptr) &&
+               got > 0)
+            ok = BCryptHashData(hash, buf.data(), got, 0) == 0;
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+    }
+    unsigned char digest[32];
+    if (ok)
+        ok = BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0;
+    if (hash)
+        BCryptDestroyHash(hash);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    if (!ok)
+        return false;
+    static constexpr const wchar_t hexd[] = L"0123456789abcdef";
+    hex_out.clear();
+    for (DWORD i = 0; i < sizeof(digest); ++i) {
+        hex_out += hexd[digest[i] >> 4];
+        hex_out += hexd[digest[i] & 0xF];
+    }
+    return true;
+}
+
+bool verify_against_sums(const std::wstring& exe_path, const std::wstring& sums_path)
+{
+    std::string bytes;
+    if (!lm_read_file_bytes(sums_path, bytes))
+        return false;
+    const std::wstring text = lm_utf8_to_wide(bytes);
+    std::wstring want;
+    size_t pos = 0;
+    while (pos < text.size()) {
+        const size_t eol = text.find(L'\n', pos);
+        const std::wstring line = trim_ws(text.substr(
+            pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos));
+        pos = eol == std::wstring::npos ? text.size() : eol + 1;
+        if (line.size() > 11 && line.find(L"yt-dlp.exe") != std::wstring::npos) {
+            const size_t sp = line.find_first_of(L" \t");
+            if (sp != std::wstring::npos)
+                want = line.substr(0, sp);
+            break;
+        }
+    }
+    if (want.empty())
+        return false;
+    std::wstring got;
+    if (!sha256_file_hex(exe_path, got))
+        return false;
+    for (wchar_t& c : want)
+        c = static_cast<wchar_t>(towlower(c));
+    return got == want;
+}
+
+ProcessResult run_shell(const std::wstring& command, int timeout_ms)
+{
+    wchar_t comspec[MAX_PATH] = {};
+    std::wstring shell = L"C:\\Windows\\System32\\cmd.exe";
+    if (GetEnvironmentVariableW(L"COMSPEC", comspec, MAX_PATH) > 0)
+        shell = comspec;
+    return run_capture(shell, { L"/c", command }, timeout_ms, JobKind::Download);
+}
+
+bool ensure_sabr_stack(std::wstring& error_out)
+{
+    error_out.clear();
+    if (find_in_path(L"node.exe").empty()) {
+        error_out = L"YouTube SABR fallback requires Node.js 22 or newer.";
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_sabr_bootstrap_mutex);
+    const std::wstring tools = youtube_tools_dir();
+    if (tools.empty()) {
+        error_out = L"YouTube: could not create the tools folder.";
+        return false;
+    }
+    std::wstring dl_error;
+
+    const std::wstring exe = sabr_exe_path();
+    if (!file_exists(exe)) {
+        const std::wstring sums = join_path(tools, L"SHA2-256SUMS.txt");
+        if (!winhttp_download(
+                L"https://github.com/bashonly/yt-dlp/releases/download/sabr/yt-dlp.exe", exe,
+                dl_error) ||
+            !winhttp_download(
+                L"https://github.com/bashonly/yt-dlp/releases/download/sabr/SHA2-256SUMS", sums,
+                dl_error)) {
+            DeleteFileW(exe.c_str());
+            error_out = L"YouTube SABR fallback: could not download yt-dlp-sabr.";
+            return false;
+        }
+        const bool verified = verify_against_sums(exe, sums);
+        DeleteFileW(sums.c_str());
+        if (!verified) {
+            DeleteFileW(exe.c_str());
+            error_out = L"YouTube SABR fallback: yt-dlp-sabr checksum mismatch.";
+            return false;
+        }
+        lm_log(L"sabr", L"yt-dlp-sabr.exe downloaded and verified");
+    }
+
+    const std::wstring plug_extractor = sabr_plugin_extractor_dir();
+    ensure_dir(plug_extractor);
+    ensure_dir(join_path(sabr_plugins_dir(), L"bgptp"));
+    auto touch_empty = [](const std::wstring& p) {
+        HANDLE f = CreateFileW(p.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
+    };
+    touch_empty(join_path(join_path(sabr_plugins_dir(), L"bgptp"), L"yt_dlp_plugins\\__init__.py"));
+    touch_empty(join_path(plug_extractor, L"__init__.py"));
+    for (const wchar_t* file : { L"bghttp.py", L"bgscript.py", L"bgptp.py" }) {
+        const std::wstring dest = join_path(plug_extractor, file);
+        if (file_exists(dest))
+            continue;
+        const std::wstring url =
+            std::wstring(L"https://raw.githubusercontent.com/grqz/yt-dlp-bgptp/refactor/"
+                         L"plugin/yt_dlp_plugins/extractor/") +
+            file;
+        if (!winhttp_download(url, dest, dl_error)) {
+            error_out = L"YouTube SABR fallback: could not download POT plugin.";
+            return false;
+        }
+    }
+
+    const std::wstring server = sabr_server_dir();
+    const std::wstring cli_js = join_path(join_path(server, L"build\\main"), L"cli.js");
+    if (!file_exists(cli_js)) {
+        const std::wstring zip = join_path(tools, L"bgptp.zip");
+        const std::wstring extract = join_path(tools, L"bgptp-extract");
+        std::error_code ec;
+        std::filesystem::remove_all(extract, ec);
+        ensure_dir(extract);
+        if (!winhttp_download(
+                L"https://codeload.github.com/grqz/yt-dlp-bgptp/zip/refs/heads/refactor", zip,
+                dl_error)) {
+            error_out = L"YouTube SABR fallback: could not download POT provider.";
+            return false;
+        }
+        ProcessResult r = run_shell(L"tar -xf \"" + zip + L"\" -C \"" + extract + L"\"", 120000);
+        const std::wstring src_server =
+            join_path(join_path(extract, L"yt-dlp-bgptp-refactor"), L"server");
+        if (!r.started || r.exit_code != 0 || !file_exists(src_server)) {
+            error_out = L"YouTube SABR fallback: could not unpack POT provider.";
+            return false;
+        }
+        std::filesystem::remove_all(server, ec);
+        std::filesystem::rename(src_server, server, ec);
+        if (ec) {
+            error_out = L"YouTube SABR fallback: could not install POT provider.";
+            return false;
+        }
+        r = run_shell(L"cd /d \"" + server +
+                          L"\" && npm ci --no-audit --no-fund && npm run build && npm prune "
+                          L"--omit=dev",
+                      900000);
+        std::filesystem::remove_all(extract, ec);
+        DeleteFileW(zip.c_str());
+        if (!r.started || r.exit_code != 0 || !file_exists(cli_js)) {
+            error_out = L"YouTube SABR fallback: POT provider build failed.";
+            return false;
+        }
+        lm_log(L"sabr", L"POT provider built");
+    }
+    return true;
+}
+
+std::vector<std::wstring> sabr_base_args()
+{
+    std::vector<std::wstring> args = base_args();
+    args.push_back(L"--plugin-dirs");
+    args.push_back(sabr_plugins_dir());
+    std::wstring server_home = sabr_server_dir();
+    for (wchar_t& c : server_home)
+        if (c == L'\\')
+            c = L'/';
+    args.push_back(L"--extractor-args");
+    args.push_back(L"youtubepot-bgscript:server_home=" + server_home);
+    args.push_back(L"--extractor-args");
+    args.push_back(L"youtube:player-client=web,web_creator,mweb");
+    return args;
+}
+
+bool download_youtube_audio_sabr(const std::wstring& video_id, std::wstring& file_out,
+                                 std::wstring& error_out)
+{
+    file_out.clear();
+    error_out.clear();
+    if (!ensure_sabr_stack(error_out))
+        return false;
+    const std::wstring cache = youtube_cache_dir();
+    if (cache.empty()) {
+        error_out = L"YouTube: could not create the cache folder.";
+        return false;
+    }
+    lm_log(L"sabr", L"download start id=" + video_id);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = sabr_base_args();
+        args.push_back(L"--no-playlist");
+        args.push_back(L"-f");
+        args.push_back(L"ba[protocol=sabr]/ba");
+        args.push_back(L"-o");
+        args.push_back(join_path(cache, video_id + L".%(ext)s"));
+        args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
+        return args;
+    };
+    const ProcessResult res = run_capture_rotating(
+        sabr_exe_path(), build_args, (std::numeric_limits<int>::max)(), JobKind::Download,
+        [&video_id](const ProcessResult& r) {
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   !find_cached_youtube_file(video_id).empty();
+        });
+    file_out = find_cached_youtube_file(video_id);
+    if (res.timed_out || res.exit_code != 0 || file_out.empty()) {
+        error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
+        lm_log(L"sabr", L"download FAIL id=" + video_id + L" err=" + log_first_line(error_out));
+        return false;
+    }
+    lm_log(L"sabr", L"download ok id=" + video_id);
+    return true;
+}
+
 std::wstring find_cached_youtube_file(const std::wstring& video_id)
 {
     if (video_id.empty())
@@ -556,7 +1036,7 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id)
     const std::wstring cache = youtube_cache_dir();
     if (cache.empty())
         return std::wstring();
-    for (const wchar_t* ext : { L".m4a", L".mp4" }) {
+    for (const wchar_t* ext : { L".m4a", L".mp4", L".webm" }) {
         const std::wstring path = join_path(cache, video_id + ext);
         if (file_exists(path))
             return path;
@@ -573,24 +1053,60 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
-    std::vector<std::wstring> args = base_args();
-    args.push_back(L"--flat-playlist");
-    args.push_back(L"--print");
-    args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
-    args.push_back(L"--print");
-    args.push_back(L"playlist:P\t%(title)j");
-    args.push_back(url);
-    const ProcessResult res = run_capture(exe, args, 60000, JobKind::Listing);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = base_args();
+        args.push_back(L"--flat-playlist");
+        args.push_back(L"--print");
+        args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
+        args.push_back(L"--print");
+        args.push_back(L"playlist:P\t%(title)j");
+        args.push_back(url);
+        return args;
+    };
+    const ProcessResult res = run_capture_rotating(
+        exe, build_args, 60000, JobKind::Listing, [](const ProcessResult& r) {
+            std::wstring t;
+            std::vector<YouTubeEntry> e;
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   parse_youtube_listing(r.out, t, e);
+        });
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
     }
-    if (res.timed_out || res.exit_code != 0) {
-        error_out = youtube_error_from(res);
-        return false;
-    }
-    if (!parse_youtube_listing(res.out, title_out, entries_out)) {
-        error_out = L"YouTube: no playable tracks found.";
+    if (res.timed_out || res.exit_code != 0 ||
+        !parse_youtube_listing(res.out, title_out, entries_out)) {
+        // SABR fallback: same listing through the SABR build + POT
+        // provider (botgated egress / SABR-only extraction).
+        std::wstring sabr_error;
+        if (ensure_sabr_stack(sabr_error)) {
+            auto sabr_build = [&]() {
+                std::vector<std::wstring> sargs = sabr_base_args();
+                sargs.push_back(L"--flat-playlist");
+                sargs.push_back(L"--print");
+                sargs.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
+                sargs.push_back(L"--print");
+                sargs.push_back(L"playlist:P\t%(title)j");
+                sargs.push_back(url);
+                return sargs;
+            };
+            const ProcessResult sres = run_capture_rotating(
+                sabr_exe_path(), sabr_build, 60000, JobKind::Listing,
+                [](const ProcessResult& r) {
+                    std::wstring t;
+                    std::vector<YouTubeEntry> e;
+                    return r.started && !r.timed_out && r.exit_code == 0 &&
+                           parse_youtube_listing(r.out, t, e);
+                });
+            if (sres.started && !sres.timed_out && sres.exit_code == 0 &&
+                parse_youtube_listing(sres.out, title_out, entries_out)) {
+                lm_log(L"sabr", L"listing ok via SABR fallback");
+                return true;
+            }
+        }
+        error_out = (res.timed_out || res.exit_code != 0)
+                        ? youtube_error_from(res)
+                        : L"YouTube: no playable tracks found.";
         return false;
     }
     return true;
@@ -609,14 +1125,23 @@ bool search_youtube_songs(const std::wstring& query,
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
-    std::vector<std::wstring> args = base_args();
-    args.push_back(L"--flat-playlist");
-    args.push_back(L"--playlist-end");
-    args.push_back(L"50");
-    args.push_back(L"--print");
-    args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
-    args.push_back(youtube_song_search_url(query));
-    const ProcessResult res = run_capture(exe, args, 20000, JobKind::SearchSongs);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = base_args();
+        args.push_back(L"--flat-playlist");
+        args.push_back(L"--playlist-end");
+        args.push_back(L"50");
+        args.push_back(L"--print");
+        args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s\t%(extractor_key)s");
+        args.push_back(youtube_song_search_url(query));
+        return args;
+    };
+    const ProcessResult res = run_capture_rotating(
+        exe, build_args, 20000, JobKind::SearchSongs, [](const ProcessResult& r) {
+            std::wstring t;
+            std::vector<YouTubeEntry> e;
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   parse_youtube_listing(r.out, t, e);
+        });
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -646,14 +1171,22 @@ bool search_youtube_playlists(const std::wstring& query,
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
-    std::vector<std::wstring> args = base_args();
-    args.push_back(L"--flat-playlist");
-    args.push_back(L"--playlist-end");
-    args.push_back(L"50");
-    args.push_back(L"--print");
-    args.push_back(L"S\t%(id)s\t%(title)j\t%(channel)j");
-    args.push_back(youtube_playlist_search_url(query));
-    const ProcessResult res = run_capture(exe, args, 20000, JobKind::SearchPlaylists);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = base_args();
+        args.push_back(L"--flat-playlist");
+        args.push_back(L"--playlist-end");
+        args.push_back(L"50");
+        args.push_back(L"--print");
+        args.push_back(L"S\t%(id)s\t%(title)j\t%(channel)j");
+        args.push_back(youtube_playlist_search_url(query));
+        return args;
+    };
+    const ProcessResult res = run_capture_rotating(
+        exe, build_args, 20000, JobKind::SearchPlaylists, [](const ProcessResult& r) {
+            std::vector<YouTubeSearchResult> v;
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   parse_youtube_search_results(r.out, v);
+        });
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -687,17 +1220,26 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
         error_out = L"YouTube: could not create the cache folder.";
         return false;
     }
-    std::vector<std::wstring> args = base_args();
-    args.push_back(L"--no-playlist");
-    args.push_back(L"-f");
-    args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
-    args.push_back(L"-o");
-    args.push_back(join_path(cache, video_id + L".%(ext)s"));
-    args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = base_args();
+        args.push_back(L"--no-playlist");
+        args.push_back(L"-f");
+        args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
+        args.push_back(L"-o");
+        args.push_back(join_path(cache, video_id + L".%(ext)s"));
+        args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
+        return args;
+    };
     // Hours-long tracks can take far longer than 5 min to download on slow
     // links; do not kill the transfer (track change / quit cancel it).
-    const ProcessResult res =
-        run_capture(exe, args, (std::numeric_limits<int>::max)(), JobKind::Download);
+    // A failed attempt (e.g. botgated egress IP) rotates to the next
+    // configured proxy and resumes the same .part file.
+    const ProcessResult res = run_capture_rotating(
+        exe, build_args, (std::numeric_limits<int>::max)(), JobKind::Download,
+        [&video_id](const ProcessResult& r) {
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   !find_cached_youtube_file(video_id).empty();
+        });
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -707,6 +1249,15 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
         error_out = youtube_error_from(res);
         if (file_out.empty() && res.exit_code == 0)
             error_out = L"YouTube: audio stream unavailable.";
+        // SABR fallback for botgated egress / SABR-only media (403).
+        const bool sabr_worthy = res.err.find(L"Sign in") != std::wstring::npos ||
+                                 res.err.find(L"not a bot") != std::wstring::npos ||
+                                 res.err.find(L"403") != std::wstring::npos;
+        if (sabr_worthy) {
+            std::wstring sabr_error;
+            if (download_youtube_audio_sabr(video_id, file_out, sabr_error))
+                return true;
+        }
         return false;
     }
     return true;
@@ -720,18 +1271,31 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
-    std::vector<std::wstring> args = base_args();
-    args.push_back(L"--no-playlist");
-    args.push_back(L"--print");
-    args.push_back(L"urls");
-    args.push_back(L"--print");
-    args.push_back(L"UA\t%(http_headers.User-Agent)s");
-    args.push_back(L"--print");
-    args.push_back(L"DUR\t%(duration)s");
-    args.push_back(L"-f");
-    args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
-    args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
-    const ProcessResult res = run_capture(exe, args, 25000, JobKind::Resolve);
+    auto build_args = [&]() {
+        std::vector<std::wstring> args = base_args();
+        args.push_back(L"--no-playlist");
+        args.push_back(L"--print");
+        args.push_back(L"urls");
+        args.push_back(L"--print");
+        args.push_back(L"UA\t%(http_headers.User-Agent)s");
+        args.push_back(L"--print");
+        args.push_back(L"DUR\t%(duration)s");
+        args.push_back(L"-f");
+        args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
+        args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
+        return args;
+    };
+    // On failure (e.g. botgate on the current egress IP) rotate through
+    // the egress endpoints, one attempt each.
+    EgressEndpoint used;
+    const ProcessResult res = run_capture_rotating(
+        exe, build_args, 25000, JobKind::Resolve,
+        [](const ProcessResult& r) {
+            std::wstring url;
+            return r.started && !r.timed_out && r.exit_code == 0 &&
+                   parse_youtube_stream_url(r.out, url);
+        },
+        &used);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
@@ -752,6 +1316,10 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
             eol == std::wstring::npos ? std::wstring::npos : eol - pos - needle.size()));
         return value == L"NA" ? std::wstring() : value;
     };
+    if (used.is_proxy)
+        info_out.proxy_url = used.value;
+    else
+        info_out.source_address = used.value;
     info_out.user_agent = printed_field(L"UA");
     const std::wstring dur = printed_field(L"DUR");
     if (!dur.empty()) {

@@ -20,6 +20,11 @@ inline constexpr int kDecodeStarved = -2;
 struct DecoderOpenInfo {
     std::wstring user_agent;
     double duration_sec = 0.0; // <= 0: decoder probes/basics itself
+    // Egress the URL was resolved for: googlevideo binds URLs to the
+    // resolving IP, so playback must leave from the same address (local
+    // source binding via the decoder's proxy) or, when set, via proxy.
+    std::wstring source_address; // local IP literal, empty = default route
+    std::wstring proxy_url;      // explicit proxy URL, empty = none
 };
 
 class AudioDecoder {

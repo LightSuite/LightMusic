@@ -1,5 +1,6 @@
 #include "main_window.h"
 #include "app_icon.h"
+#include "platform/action_log.h"
 #include "themed_menu.h"
 
 #include <algorithm>
@@ -3046,6 +3047,7 @@ void MainWindow::activate_control(int id)
 {
     if (!app_)
         return;
+    lm_log(L"ui", L"command id=" + std::to_wstring(id));
     switch (id) {
     case ID_ADD_FOLDER:
     case ID_EMPTY_ACTION:

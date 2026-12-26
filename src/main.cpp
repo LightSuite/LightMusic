@@ -10,6 +10,7 @@
 #include <shellapi.h>
 #include <commctrl.h>
 
+#include "platform/action_log.h"
 #include "app.h"
 #include "main_window.h"
 #include "text.h"
@@ -136,6 +137,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     int exit_code = 0;
     {
         App app;
+        lm_log(L"app", L"started");
         if (app.init(instance, start_minimized, start_silent)) {
             if (!open_paths.empty())
                 app.open_external_paths(open_paths);

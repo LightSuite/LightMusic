@@ -20,11 +20,20 @@
 #include <utility>
 #include <vector>
 
+#include "platform/action_log.h"
 #include "platform/decoder.h"
 #include "platform/decoder_internal.h"
 #include "platform/util.h"
 
 namespace {
+
+// Log-safe path: stream URLs are cut at the query (signed params are
+// per-request noise and carry the egress IP).
+std::wstring log_path_of(const std::wstring& path)
+{
+    const size_t q = path.find(L'?');
+    return q == std::wstring::npos ? path : path.substr(0, q);
+}
 
 // Local GUID copies so the platform layer does not depend on which GUIDs the
 // toolchain's import libraries happen to export.
@@ -215,6 +224,9 @@ struct Player::Impl {
 
                 std::wstring err;
                 bool ok = start_playback(path, err, info);
+                lm_log(L"player", std::wstring(ok ? L"open ok " : L"open FAIL ") +
+                                     log_path_of(path) +
+                                     (ok ? std::wstring() : L" err=" + err));
 
                 lk.lock();
                 // Only the still-current request may publish its result.
@@ -678,6 +690,7 @@ struct Player::Impl {
 
     void finish_natural()
     {
+        lm_log(L"player", L"track finished naturally");
         release_playback();
         clear_source();
         std::lock_guard<std::mutex> lk(m_);
@@ -692,6 +705,7 @@ struct Player::Impl {
 
     void abort_playback(const std::wstring& msg)
     {
+        lm_log(L"player", L"abort: " + msg);
         release_playback();
         clear_source();
         std::lock_guard<std::mutex> lk(m_);
@@ -1245,6 +1259,7 @@ void Player::pause()
         impl_->state_ = PlayerState::Paused;
     // Sticky: if an async open is in flight, the fresh file starts paused.
     impl_->pending_pause_ = true;
+    lm_log(L"player", L"pause");
 }
 
 void Player::resume()
@@ -1253,6 +1268,7 @@ void Player::resume()
     impl_->pending_pause_ = false;
     if (impl_->state_ == PlayerState::Paused)
         impl_->state_ = PlayerState::Playing;
+    lm_log(L"player", L"resume");
 }
 
 void Player::stop()
@@ -1288,6 +1304,7 @@ bool Player::seek(double seconds)
     // seek bar would otherwise paint the stale pre-seek position meanwhile.
     impl_->position_ = seconds;
     impl_->cv_.notify_all();
+    lm_log(L"player", L"seek to " + std::to_wstring(static_cast<long long>(seconds)) + L"s");
     return true;
 }
 

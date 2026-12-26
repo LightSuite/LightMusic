@@ -140,6 +140,14 @@ void test_youtube_listing()
     CHECK_EQ(entries.size(), size_t{1});
     CHECK(!parse_youtube_listing(L"", title, entries));
     CHECK(!parse_youtube_listing(L"P\tOnly title\n", title, entries));
+
+    // Playlist entries mixed into song results are dropped (extractor_key tail).
+    CHECK(parse_youtube_listing(
+        L"E\tabcdefghijk\tReal Song\tChannel\t12\tYoutube\n"
+        L"E\tPL1D9B38BFA\tSome Playlist\tOwner\tNA\tYoutubePlaylist\n",
+        title, entries));
+    CHECK_EQ(entries.size(), size_t{1});
+    CHECK_EQ(entries[0].id, std::wstring(L"abcdefghijk"));
 }
 
 void test_youtube_search()

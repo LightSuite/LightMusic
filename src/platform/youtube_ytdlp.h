@@ -38,6 +38,10 @@ struct YoutubeStreamInfo {
     std::wstring url;
     std::wstring user_agent;   // may be empty
     double duration_sec = 0.0; // <= 0 when yt-dlp did not report one
+    // Egress this URL was resolved for (googlevideo binds URLs to the
+    // resolving IP): playback must leave from the same address/proxy.
+    std::wstring source_address; // local IP literal, empty = default route
+    std::wstring proxy_url;      // explicit proxy URL, empty = none
 };
 
 // Resolves the direct media stream URL for progressive playback while the

@@ -736,8 +736,13 @@ private:
         std::wstring stream_url;
         std::wstring stream_ua;
         double stream_duration = 0.0;
+        std::wstring stream_source_address; // egress the URL is bound to
+        std::wstring stream_proxy_url;
     };
     PlaySession session_;
+    // Video IDs this run already learned are dead (unavailable/private/
+    // deleted): replaying them would only burn resolve attempts.
+    std::unordered_set<std::wstring> dead_youtube_ids_;
     size_t error_skip_streak_ = 0;
     int volume_before_mute_ = kVolumeDefault;
     std::wstring status_error_;
