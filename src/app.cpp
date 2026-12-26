@@ -1,6 +1,7 @@
 #include "app.h"
 #include "app_icon.h"
 #include "platform/action_log.h"
+#include "platform/util.h"
 #include "themed_menu.h"
 #include "tray_panel.h"
 #include "session_store.h"
@@ -836,6 +837,38 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     if (settings_.shortcut_desktop)
         shell_integration::apply_shortcut(false, true);
     shell_integration::ensure_openwith_registration();
+    {
+        // Installer opt-in: seed default associations on first launch
+        // after install (flag dropped by setup, consumed once here). The
+        // flag file cannot be deleted unelevated under Program Files, so
+        // consumption is also recorded in HKCU (writable unelevated);
+        // without it the seed would re-assert defaults on every launch.
+        const std::wstring seed_flag = join_path(exe_dir(), L"seed-associations.flag");
+        bool already_seeded = false;
+        if (HKEY key = nullptr; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\LightMusic", 0,
+                                              KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+            DWORD value = 0;
+            DWORD size = sizeof(value);
+            already_seeded =
+                RegQueryValueExW(key, L"AssocSeeded", nullptr, nullptr,
+                                 reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
+                value != 0;
+            RegCloseKey(key);
+        }
+        if (!already_seeded && file_exists(seed_flag)) {
+            DeleteFileW(seed_flag.c_str()); // best effort (may need elevation)
+            shell_integration::seed_file_associations();
+            if (HKEY key = nullptr; RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\LightMusic", 0,
+                                                    nullptr, 0, KEY_SET_VALUE, nullptr, &key,
+                                                    nullptr) == ERROR_SUCCESS) {
+                DWORD value = 1;
+                RegSetValueExW(key, L"AssocSeeded", 0, REG_DWORD,
+                               reinterpret_cast<const BYTE*>(&value), sizeof(value));
+                RegCloseKey(key);
+            }
+            lm_log(L"app", L"first-launch file associations seeded");
+        }
+    }
     if (HWND hwnd = main_window_.hwnd()) {
         RegisterHotKey(hwnd, kHotkeyPlayPause, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE);
         RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);

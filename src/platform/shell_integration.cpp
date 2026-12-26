@@ -320,6 +320,13 @@ void ensure_openwith_registration()
                      L"Software\\LightMusic\\Capabilities");
 }
 
+void seed_file_associations()
+{
+    for (const wchar_t* ext : kExts)
+        set_ext_association(ext, true);
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+}
+
 bool set_ext_association(const wchar_t* ext, bool on)
 {
     if (!ext || !*ext)

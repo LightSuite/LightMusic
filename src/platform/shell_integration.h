@@ -29,6 +29,10 @@ bool set_ext_association(const wchar_t* ext, bool on);
 // supported formats so LightMusic stays listed in Windows Default apps.
 void ensure_openwith_registration();
 
+// First-launch-after-install seeding: associates every supported format
+// with LightMusic for the current user (see set_ext_association).
+void seed_file_associations();
+
 // Fallback when the direct registry write is refused by a future Windows
 // hash scheme: opens the system "Select a default app" picker for ext on a
 // worker thread and posts notify_msg to notify_hwnd when it closes.

@@ -3,7 +3,7 @@
 // Modes:
 //   (no args)                     Installer UI (asInvoker; elevates on Install)
 //   --uninstall                   Uninstaller UI
-//   --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch]
+//   --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch] [--no-assoc]
 //                                 Silent install for QA/automation. Never
 //                                 launches the app (--no-launch is accepted for
 //                                 symmetry and has no additional effect).
@@ -70,6 +70,7 @@ struct Options {
     bool no_desktop = false;
     bool no_startmenu = false;
     bool no_launch = false;
+    bool no_assoc = false;
     std::wstring dir_override;
     std::wstring uninstall_dir;
     bool uninstall_remove_data = false;
@@ -88,6 +89,7 @@ struct SetupState {
     bool opt_desktop = true;
     bool opt_start_menu = true;
     bool opt_launch = true;
+    bool opt_assoc = true;
     bool opt_remove_data = false;
     bool installed_before = false;
     bool install_ok = false;
@@ -100,7 +102,7 @@ struct SetupState {
     UiFonts fonts;
     int dpi = 96;
     HICON icon = nullptr;
-    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_primary{}, rc_secondary{};
+    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_opt4{}, rc_primary{}, rc_secondary{};
     bool hover_primary = false, hover_secondary = false;
     int s(int v) const { return MulDiv(v, dpi, 96); }
 };
@@ -443,7 +445,8 @@ void close_running_app()
 }
 
 bool install_product(const std::wstring& dir, bool create_desktop, bool create_startmenu,
-                     bool elevated_allowed_system, std::wstring& status, bool& error)
+                     bool seed_associations, bool elevated_allowed_system, std::wstring& status,
+                     bool& error)
 {
     error = false;
     auto fail = [&](const std::wstring& msg) {
@@ -465,6 +468,15 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
     if (lower_ws(self) != lower_ws(uninst)) {
         if (!CopyFileW(self.c_str(), uninst.c_str(), FALSE))
             return fail(L"Could not install the uninstaller to " + uninst);
+    }
+    if (seed_associations) {
+        // First-launch marker: the app seeds default file associations
+        // for the interactive user (HKCU) on its next start, then deletes it.
+        const std::wstring flag = join_ws(dir, L"seed-associations.flag");
+        HANDLE f = CreateFileW(flag.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (f != INVALID_HANDLE_VALUE)
+            CloseHandle(f);
     }
     bool shortcuts_changed = false;
     if (create_desktop) {
@@ -925,13 +937,16 @@ void paint_setup(SetupState& st)
 
     st.rc_opt1 = RECT{ left, y, right, y + st.s(26) };
     checkbox(st.rc_opt1, L"Create a Desktop shortcut", st.opt_desktop);
-    y += st.s(30);
+    y += st.s(26);
     st.rc_opt2 = RECT{ left, y, right, y + st.s(26) };
     checkbox(st.rc_opt2, L"Create a Start Menu shortcut", st.opt_start_menu);
-    y += st.s(30);
+    y += st.s(26);
     st.rc_opt3 = RECT{ left, y, right, y + st.s(26) };
     checkbox(st.rc_opt3, L"Launch LightMusic after installing", st.opt_launch);
-    y += st.s(34);
+    y += st.s(26);
+    st.rc_opt4 = RECT{ left, y, right, y + st.s(26) };
+    checkbox(st.rc_opt4, L"Associate audio files with LightMusic", st.opt_assoc);
+    y += st.s(10);
     if (!st.status.empty()) {
         draw_wrapped(c, st.fonts.small_strong, st.status,
                      RECT{ left, y, right, y + st.s(44) },
@@ -958,8 +973,8 @@ void do_install(SetupState& st)
     InvalidateRect(st.hwnd, nullptr, FALSE);
     UpdateWindow(st.hwnd);
     const bool system = !g_opt.no_system && g_opt.elevated;
-    const bool ok = install_product(st.install_dir, st.opt_desktop, st.opt_start_menu, system,
-                                    st.status, st.status_error);
+    const bool ok = install_product(st.install_dir, st.opt_desktop, st.opt_start_menu,
+                                    st.opt_assoc, system, st.status, st.status_error);
     st.install_ok = ok;
     st.stage = SetupState::Stage::Done;
     InvalidateRect(st.hwnd, nullptr, FALSE);
@@ -1073,6 +1088,11 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (in_row(st->rc_opt4)) {
+                st->opt_assoc = !st->opt_assoc;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (in(st->rc_primary)) {
                 if (!g_opt.elevated && !g_opt.no_system) {
                     std::wstring extra;
@@ -1082,6 +1102,8 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                         extra += L" --no-startmenu";
                     if (!st->opt_launch)
                         extra += L" --no-launch";
+                    if (!st->opt_assoc)
+                        extra += L" --no-assoc";
                     if (!g_opt.dir_override.empty())
                         extra += L" --dir \"" + g_opt.dir_override + L"\"";
                     extra += L" --auto-install";
@@ -1153,6 +1175,8 @@ Options parse_options()
             o.no_startmenu = true;
         else if (a == L"--no-launch")
             o.no_launch = true;
+        else if (a == L"--no-assoc")
+            o.no_assoc = true;
         else if (a == L"--remove-data")
             o.uninstall_remove_data = true;
         else if (a == L"--uninstall-continue")
@@ -1224,7 +1248,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         std::wstring status;
         bool error = false;
         const bool ok = install_product(dir, !g_opt.no_shortcuts, !g_opt.no_shortcuts,
-                                        !g_opt.no_system && g_opt.elevated, status, error);
+                                        !g_opt.no_assoc, !g_opt.no_system && g_opt.elevated,
+                                        status, error);
         return ok ? 0 : 1;
     }
 
@@ -1247,6 +1272,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         st->opt_desktop = !g_opt.no_desktop && !g_opt.no_shortcuts;
         st->opt_start_menu = !g_opt.no_startmenu && !g_opt.no_shortcuts;
         st->opt_launch = !g_opt.no_launch;
+        st->opt_assoc = !g_opt.no_assoc;
     }
     st->opt_remove_data = g_opt.uninstall_remove_data;
 
