@@ -63,9 +63,9 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .ccache
-          key: ${{ runner.os }}-ccache-v1-${{ hashFiles('scripts/build-incremental.ps1') }}
+          key: ${{ runner.os }}-ccache-winlibs16-v1-${{ hashFiles('scripts/build-incremental.ps1') }}
           restore-keys: |
-            ${{ runner.os }}-ccache-v1-
+            ${{ runner.os }}-ccache-winlibs16-v1-
       - name: Build and test
         shell: pwsh
         env:
