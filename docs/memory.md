@@ -16,6 +16,83 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-26 (sidebar order, search cache, refresh button, caret blink) —
+  Sidebar order per user spec: Local = LIBRARY (All Tracks + Liked Songs),
+  one collapsible SMART VIEWS container (`SectionSmartViews`, named after
+  the existing smart_views domain) holding Artists/Albums/Genres,
+  PLAYLISTS (Liked excluded), MUSIC FOLDERS. Radio = Liked Radios,
+  LightMusic Radios, LAST SEARCHES. YouTube = Liked Songs, LAST SEARCHES
+  (songs + PLAYLISTS subheader), SAVED PLAYLISTS subheader + rest. Liked
+  row indices are passed into the sidebar setters (local by name, YouTube
+  by `local_liked` id) so drag-reorder cannot strand them. Per-query
+  result caches in App (`youtube_*_result_cache_`, `radio_result_cache_`,
+  cap 10): history clicks reopen instantly, typed searches and the new
+  in-field refresh button (`ID_SEARCH_REFRESH`, online views only) always
+  run fresh. Caret blink now derives from `GetCaretBlinkTime()/2`
+  (floored 200 ms) instead of a hardcoded 530 ms half-phase. Verified:
+  `TEST_OK 3062 checks` + `BUILD_OK` warning-free; live via logs
+  (history recorded, tab restore without re-search); sidebar visuals and
+  refresh glyph not screenshot-verified (user tests live).
+
+- 2026-12-26 (search history + tab restore, uncommitted) —
+  Sidebar `Search YouTube...`/`Search stations...` rows removed. YouTube
+  and Radio tabs now show a persisted `LAST SEARCHES` section (YouTube:
+  songs list + `PLAYLISTS` subheader/list, 10+10; Radio: 10; most recent
+  first, case-insensitive dedupe in `push_last_search`,
+  `src/core/settings.*`). Completed searches record on drain
+  (`drain_one_youtube_search` per kind, `drain_radio_search`);
+  switching source tabs restores the last search view+results
+  (`restore_youtube_search`/`restore_radio_search` in the tab handlers)
+  instead of clearing via `open_*_search`. Clicking a history entry
+  restores instantly when its results are in memory, else re-runs
+  (`App::open_last_search`). Local search unchanged (no history).
+  Files: `src/core/settings.*`, `src/app.*`, `src/ui/source_sidebar.*`,
+  `src/ui/main_window.cpp`, tests in `test_core.cpp`, `AGENTS.md` + UI
+  skill. Verified: `TEST_OK 3062 checks` + `BUILD_OK`; live check via
+  logs (recording in config.ini, no re-search on tab restore) — sidebar
+  visuals not screenshot-verified (user asked to stop screen captures;
+  user tests live).
+
+- 2026-12-26 (first-play HTTP 403 self-heals, uncommitted) —
+  Root cause from logs + CLI repro: IPv4 egress is deterministically
+  botgated on this machine ("Sign in to confirm"), IPv6 works but returns
+  intermittent media-stage 403 (yt-dlp #18323 pattern); the rotating
+  runner broke on "unable to download video data" and capped attempts at
+  the endpoint count (2), then the SABR fallback failed silently because
+  `winhttp_download` rejected every payload under 1 MB (the SHA256SUMS
+  and plugin .py files) and never retried connect failures on a
+  default-proxy session. Fix in `src/platform/youtube_ytdlp.cpp`:
+  attempts = up to 4 (each endpoint twice, fresh resolves), no break on
+  media 403, break on `cancelled` (superseded plays were burning the
+  shared egress index), `winhttp_download` gained `min_bytes`, per-stage
+  `lm_log` lines and AUTOMATIC→DEFAULT proxy session retry; small-payload
+  SABR calls pass lower bounds; SABR stack-unavailable now logged.
+  Verified: `TEST_OK 3048 checks` + `BUILD_OK`; live in-session proof at
+  18:08:38 — one play press: attempt 0 media 403 → attempt 1 fresh
+  resolve exit 0 → `open ok`, no second press. SABR bootstrap live check
+  pending the next deterministic 403 (stage logs will show it).
+
+- 2026-12-26 (YouTube thumbnails in rows/covers/sidebar, uncommitted) —
+  Files: `src/core/youtube.*` (`youtube_thumbnail_url/candidates`,
+  `jpeg_dimensions`, `youtube_thumbnail_acceptable`, synthetic
+  `youtubepl:` keys, OLAK cover URL), new `src/platform/youtube_thumbnails.*`
+  (WinHTTP GET + validated disk cache under
+  `%LOCALAPPDATA%\LightMusic\youtube\thumbs\`, `_sm`/`_lg` tiers, atomic
+  temp+replace), `src/platform/artwork_cache.*` (file-less synthetic keys;
+  worker-only download branch), `src/app.cpp` (YouTube rows keep their
+  `youtube:<id>` art path; tray panel uses it too),
+  `src/ui/source_sidebar.*` (playlist rows paint first-track/album thumb in
+  the icon slot via own `RowArtwork`; accent glyph remains the playing
+  marker), `src/ui/main_window.cpp` (art path plumbing + ready callback),
+  tests in `test_youtube.cpp`/`test_artwork.cpp`, docs in `AGENTS.md` + UI
+  skill. Right queue sidebar stays art-free per existing invariant;
+  playlist-search result rows have no cover (first video unknown without an
+  extra yt-dlp call). Verified: `TEST_OK 3048 checks` + `BUILD_OK`; live
+  phase-2 check: song-search rows and the transport cover paint downloaded
+  thumbnails (disk cache populated under `youtube\thumbs\`). First-play
+  HTTP 403 during the check is the known intermittent upstream yt-dlp
+  failure (see entry below), not thumbnail-related; second play worked.
+
 - 2026-12-26 (YouTube long-track progressive playback, UNRESOLVED hang) —
   uncommitted. Files: `src/core/youtube.*` (+`parse_youtube_stream_url` +1
   test), `src/platform/youtube_ytdlp.*` (resolve_youtube_stream_url `-g`,

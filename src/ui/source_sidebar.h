@@ -1,17 +1,19 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "gfx.h"
+#include "row_artwork.h"
 #include "scrollbar.h"
 #include "smart_views.h"
 #include "theme.h"
 #include "ui_style.h"
 
 struct SidebarSelection {
-    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch };
+    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch, LastSearch };
     Kind kind = AllTracks;
     size_t root = 0;
     size_t child = 0;
@@ -20,9 +22,12 @@ struct SidebarSelection {
     SmartGroupKind smart_kind = SmartGroupKind::Artist;
     std::wstring smart_name;
     std::wstring smart_artist;
+    // LastSearch only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
+    int last_source = 0;
+    size_t last_index = 0;
 };
 
-enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders };
+enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews };
 enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
@@ -39,14 +44,14 @@ struct SidebarHit {
         FoldersHeader,
         Playlist,
         SmartHeader,
+        SmartViewsHeader,
         SmartGroup,
         RadioDefault,
         RadioUser,
         RadioAdd,
-        RadioSearchRow,
+        LastSearch,
         YouTubeHeader,
         YouTubeAdd,
-        YouTubeSearchRow,
         YouTubePlaylist,
         TabLocal,
         TabRadio,
@@ -61,6 +66,9 @@ struct SidebarHit {
     size_t smart_index = 0;
     bool chevron = false;
     RECT rect{};
+    // LastSearch only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
+    int last_source = 0;
+    size_t last_index = 0;
 };
 
 // Left source list: LIBRARY section (All Tracks with count), RADIO section
@@ -76,13 +84,24 @@ public:
     void set_bounds(const RECT& bounds);
     void set_roots(const std::vector<std::wstring>& roots);
     void set_playlists(const std::vector<std::wstring>& names,
-                       const std::vector<size_t>& counts);
+                       const std::vector<size_t>& counts,
+                       const std::vector<std::wstring>& art_paths = {},
+                       int liked_index = -1);
     void set_smart_groups(const std::vector<SmartGroup>& artists,
                           const std::vector<SmartGroup>& albums,
                           const std::vector<SmartGroup>& genres);
     void set_radio_counts(size_t default_count, size_t user_count);
     void set_youtube_playlists(const std::vector<std::wstring>& names,
-                               const std::vector<size_t>& counts);
+                               const std::vector<size_t>& counts,
+                               const std::vector<std::wstring>& art_paths = {},
+                               int liked_index = -1);
+    // Search history shown as LAST SEARCHES in the Radio/YouTube tabs
+    // (most recent first; YouTube songs and playlists are separate lists).
+    void set_last_searches(const std::vector<std::wstring>& youtube_songs,
+                           const std::vector<std::wstring>& youtube_playlists,
+                           const std::vector<std::wstring>& radio);
+    // Row-artwork ready callback (thumbnail decoded in background).
+    void set_artwork_ready_callback(std::function<void()> callback);
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
     // Multi-selection of MUSIC FOLDERS rows (Root/Child paths; hold-drag,
@@ -179,6 +198,7 @@ private:
     struct PlaylistItem {
         std::wstring name;
         size_t count = 0;
+        std::wstring art_path; // first-track/album artwork key, empty = glyph
     };
 
     struct SmartItem {
@@ -192,12 +212,15 @@ private:
             SectionLibrary,
             AllTracks,
             SectionRadio,
-            RadioSearchRow,
+            SectionLastSearches,
+            LastSearchPlaylistsHeader,
+            LastSearchRow,
             RadioDefault,
             RadioUser,
             SectionYouTube,
-            YouTubeSearchRow,
             YouTubePlaylistRow,
+            SectionSmartViews,
+            SectionSavedPlaylists,
             SectionSmart,
             SmartEmpty,
             SmartGroupRow,
@@ -216,6 +239,9 @@ private:
         SmartGroupKind smart_kind = SmartGroupKind::Artist;
         size_t smart_index = 0;
         RECT rect{};
+        // LastSearchRow only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
+        int last_source = 0;
+        size_t last_index = 0;
     };
 
     static int smart_slot(SmartGroupKind kind);
@@ -254,6 +280,12 @@ private:
     size_t radio_user_count_ = 0;
     std::vector<PlaylistItem> youtube_playlists_;
     std::vector<size_t> youtube_multi_;
+    std::vector<std::wstring> last_yt_song_searches_;
+    std::vector<std::wstring> last_yt_playlist_searches_;
+    std::vector<std::wstring> last_radio_searches_;
+    int liked_playlist_index_ = -1; // local Liked Songs row (Library section)
+    int liked_youtube_index_ = -1;  // YouTube Liked Songs row (tab top)
+    bool smart_views_expanded_ = false; // contains Artists/Albums/Genres
     std::vector<SmartItem> smart_items_[3];
     bool library_expanded_ = true;
     bool radio_expanded_ = true;
@@ -278,6 +310,7 @@ private:
     bool scrollbar_hot_ = false;
     bool scrollbar_drag_ = false;
     RECT rc_thumb_{};
+    mutable RowArtwork artwork_;
     bool playlist_drag_active_ = false;
     bool playlist_drag_youtube_ = false;
     int playlist_drag_from_ = -1;

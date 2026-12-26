@@ -1051,6 +1051,43 @@ void test_cache(const fs::path& dir, bool com_owned)
     // Corrupt embedded image fails gracefully.
     CHECK(cache.get_thumbnail_for_path(mp3_corrupt.wstring(), 64) == nullptr);
 
+    // Synthetic YouTube artwork keys need no file to stat: a lookup miss is
+    // schedulable (not a known negative), and adopt/lookup/take round-trip
+    // by path alone. No network is touched by these cache-only operations.
+    {
+        ArtworkCache yt_cache(4);
+        bool negative = true;
+        CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) == nullptr);
+        CHECK(!negative);
+        CHECK(yt_cache.lookup_cached_for_path(L"youtubepl:OLAK5uy_abc", 64, negative) == nullptr);
+        CHECK(!negative);
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth = 4;
+        bmi.bmiHeader.biHeight = -4;
+        bmi.bmiHeader.biPlanes = 1;
+        bmi.bmiHeader.biBitCount = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+        HDC dc = GetDC(nullptr);
+        void* bits = nullptr;
+        HBITMAP owned = dc ? CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0)
+                           : nullptr;
+        if (dc)
+            ReleaseDC(nullptr, dc);
+        CHECK(owned != nullptr);
+        if (owned != nullptr) {
+            yt_cache.adopt_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64, owned);
+            CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) == owned);
+            CHECK(!negative);
+            HBITMAP taken = yt_cache.take_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64);
+            CHECK_EQ(taken, owned);
+            if (taken)
+                DeleteObject(taken);
+            CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) == nullptr);
+            CHECK(!negative);
+        }
+    }
+
     // LRU stays bounded at 256 entries.
     for (int edge = 16; edge <= 300; ++edge) {
         CHECK(cache.get_thumbnail_for_path(mp3_front.wstring(), edge) != nullptr);

@@ -409,82 +409,119 @@ std::wstring youtube_error_from(const ProcessResult& res)
     return L"YouTube: " + detail;
 }
 
-bool winhttp_download(const std::wstring& url, const std::wstring& dest, std::wstring& error)
+// min_bytes guards against saving an error page as the payload; small
+// text payloads (checksums, plugin sources) pass a lower bound explicitly.
+bool winhttp_download(const std::wstring& url, const std::wstring& dest, std::wstring& error,
+                      unsigned long long min_bytes = 1024ull * 1024ull)
 {
-    auto fail = [&error](const wchar_t* message) {
-        error = message;
-        return false;
-    };
     const size_t scheme = url.find(L"://");
-    if (scheme == std::wstring::npos)
-        return fail(L"Invalid download URL.");
+    if (scheme == std::wstring::npos) {
+        error = L"Invalid download URL.";
+        return false;
+    }
     const std::wstring host_part = url.substr(scheme + 3);
     const size_t slash = host_part.find(L'/');
-    if (slash == std::wstring::npos)
-        return fail(L"Invalid download URL.");
+    if (slash == std::wstring::npos) {
+        error = L"Invalid download URL.";
+        return false;
+    }
     const std::wstring host = host_part.substr(0, slash);
     const std::wstring path = host_part.substr(slash);
 
-    HINTERNET session = WinHttpOpen(L"LightMusic/1.0", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        session = WinHttpOpen(L"LightMusic/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        return fail(L"Could not start the download (WinHTTP).");
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
+    // One full attempt on one session access type. AUTOMATIC_PROXY relies
+    // on WPAD, which fails or stalls on machines without a discovery
+    // server, so a failed attempt is retried on a default-proxy session
+    // before giving up (previously the fallback only ran when WinHttpOpen
+    // itself failed, never when connect/send failed).
+    auto attempt_with = [&](DWORD access_type) -> bool {
+        HINTERNET session = WinHttpOpen(L"LightMusic/1.0", access_type, WINHTTP_NO_PROXY_NAME,
+                                        WINHTTP_NO_PROXY_BYPASS, 0);
+        if (!session) {
+            lm_log(L"ytdlp", L"winhttp open failed err=" +
+                                 std::to_wstring(static_cast<long long>(GetLastError())) +
+                                 L" host=" + host);
+            return false;
+        }
+        DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+        WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
+        WinHttpSetTimeouts(session, 15000, 15000, 30000, 60000);
 
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                : nullptr;
-    bool ok = false;
-    if (request && WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                      WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-        WinHttpReceiveResponse(request, nullptr)) {
-        DWORD status = 0;
-        DWORD status_size = sizeof(status);
-        if (WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                                WINHTTP_NO_HEADER_INDEX) &&
-            status == 200) {
-            const std::wstring part = dest + L".part";
-            HANDLE file = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (file != INVALID_HANDLE_VALUE) {
-                unsigned long long total = 0;
-                std::vector<char> buffer(64 * 1024);
-                DWORD got = 0;
-                bool write_ok = true;
-                while (WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()),
-                                       &got) && got > 0) {
-                    DWORD wrote = 0;
-                    if (!WriteFile(file, buffer.data(), got, &wrote, nullptr) || wrote != got) {
-                        write_ok = false;
-                        break;
+        HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+        HINTERNET request =
+            connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr,
+                                         WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                         WINHTTP_FLAG_SECURE)
+                    : nullptr;
+        bool ok = false;
+        if (!request) {
+            lm_log(L"ytdlp", L"winhttp connect/open-request failed err=" +
+                                 std::to_wstring(static_cast<long long>(GetLastError())) +
+                                 L" host=" + host);
+        } else if (!WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
+                   !WinHttpReceiveResponse(request, nullptr)) {
+            lm_log(L"ytdlp", L"winhttp send/receive failed err=" +
+                                 std::to_wstring(static_cast<long long>(GetLastError())) +
+                                 L" host=" + host + L" path=" + path);
+        } else {
+            DWORD status = 0;
+            DWORD status_size = sizeof(status);
+            if (!WinHttpQueryHeaders(request,
+                                     WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
+                                     WINHTTP_NO_HEADER_INDEX)) {
+                status = 0;
+            }
+            if (status != 200) {
+                lm_log(L"ytdlp", L"winhttp HTTP " + std::to_wstring(status) + L" " + path);
+            } else {
+                const std::wstring part = dest + L".part";
+                HANDLE file = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                          FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (file != INVALID_HANDLE_VALUE) {
+                    unsigned long long total = 0;
+                    std::vector<char> buffer(64 * 1024);
+                    DWORD got = 0;
+                    bool write_ok = true;
+                    while (WinHttpReadData(request, buffer.data(),
+                                           static_cast<DWORD>(buffer.size()), &got) &&
+                           got > 0) {
+                        DWORD wrote = 0;
+                        if (!WriteFile(file, buffer.data(), got, &wrote, nullptr) ||
+                            wrote != got) {
+                            write_ok = false;
+                            break;
+                        }
+                        total += got;
                     }
-                    total += got;
-                }
-                CloseHandle(file);
-                if (write_ok && total > 1024 * 1024 &&
-                    MoveFileExW(part.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
-                    ok = true;
-                } else {
-                    DeleteFileW(part.c_str());
+                    CloseHandle(file);
+                    if (write_ok && total >= min_bytes &&
+                        MoveFileExW(part.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                        ok = true;
+                    } else {
+                        lm_log(L"ytdlp", L"winhttp body rejected bytes=" +
+                                             std::to_wstring(total) + L" min=" +
+                                             std::to_wstring(min_bytes) + L" " + path);
+                        DeleteFileW(part.c_str());
+                    }
                 }
             }
         }
-    }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-    if (!ok && error.empty())
+        if (request)
+            WinHttpCloseHandle(request);
+        if (connect)
+            WinHttpCloseHandle(connect);
+        WinHttpCloseHandle(session);
+        return ok;
+    };
+
+    if (attempt_with(WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY))
+        return true;
+    if (attempt_with(WINHTTP_ACCESS_TYPE_DEFAULT_PROXY))
+        return true;
+    if (error.empty())
         error = L"Could not download yt-dlp from GitHub.";
-    return ok;
+    return false;
 }
 
 struct EgressEndpoint;
@@ -638,8 +675,12 @@ ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& bui
                                    EgressEndpoint* used_out = nullptr)
 {
     const std::vector<EgressEndpoint> endpoints = load_endpoints();
+    // Every endpoint gets a second chance with a fresh resolve (cap 4):
+    // media-stage 403s on the current clients are intermittent (yt-dlp
+    // #18323) and routinely succeed on the next attempt from the same
+    // egress, so stopping at the first 403 made users press play twice.
     const size_t attempts =
-        endpoints.empty() ? 1 : std::min<size_t>(endpoints.size(), 4);
+        endpoints.empty() ? 1 : std::min<size_t>(std::max<size_t>(endpoints.size() * 2, 2), 4);
     ProcessResult res;
     for (size_t attempt = 0; attempt < attempts; ++attempt) {
         const size_t idx = g_egress_index.load();
@@ -661,15 +702,19 @@ ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& bui
             *used_out = endpoints[idx % endpoints.size()];
         if (is_ok(res) || attempt + 1 >= attempts)
             break;
+        // A superseded play (user clicked another track) must stop here:
+        // rotating on cancelled results only burns the shared egress index
+        // and spams instant-fail attempts for a download nobody wants.
+        if (res.cancelled)
+            break;
         // A dead/unavailable id will not heal on another egress IP.
         if (res.err.find(L"unavailable") != std::wstring::npos ||
             res.err.find(L"not available") != std::wstring::npos)
             break;
-        // Media-stage 403 (format gating, e.g. SABR-only videos) is also
-        // not an egress problem: rotating would only mask it behind the
-        // next endpoint's botgate error.
-        if (res.err.find(L"unable to download video data") != std::wstring::npos)
-            break;
+        // Media-stage 403s are NOT treated as permanent: SABR-only gating
+        // 403s deterministically, but transient googlevideo 403s heal on a
+        // fresh resolve (often from the same egress), and the download
+        // path's SABR fallback still runs after these bounded attempts.
         g_egress_index.fetch_add(1);
     }
     return res;
@@ -1325,7 +1370,7 @@ bool ensure_sabr_stack(std::wstring& error_out)
                 dl_error) ||
             !winhttp_download(
                 L"https://github.com/bashonly/yt-dlp/releases/download/sabr/SHA2-256SUMS", sums,
-                dl_error)) {
+                dl_error, 1)) {
             DeleteFileW(exe.c_str());
             error_out = L"YouTube SABR fallback: could not download yt-dlp-sabr.";
             return false;
@@ -1359,7 +1404,7 @@ bool ensure_sabr_stack(std::wstring& error_out)
             std::wstring(L"https://raw.githubusercontent.com/grqz/yt-dlp-bgptp/refactor/"
                          L"plugin/yt_dlp_plugins/extractor/") +
             file;
-        if (!winhttp_download(url, dest, dl_error)) {
+        if (!winhttp_download(url, dest, dl_error, 1)) {
             error_out = L"YouTube SABR fallback: could not download POT plugin.";
             return false;
         }
@@ -1375,7 +1420,7 @@ bool ensure_sabr_stack(std::wstring& error_out)
         ensure_dir(extract);
         if (!winhttp_download(
                 L"https://codeload.github.com/grqz/yt-dlp-bgptp/zip/refs/heads/refactor", zip,
-                dl_error)) {
+                dl_error, 1024)) {
             error_out = L"YouTube SABR fallback: could not download POT provider.";
             return false;
         }
@@ -1428,8 +1473,11 @@ bool download_youtube_audio_sabr(const std::wstring& video_id, std::wstring& fil
 {
     file_out.clear();
     error_out.clear();
-    if (!ensure_sabr_stack(error_out))
+    if (!ensure_sabr_stack(error_out)) {
+        lm_log(L"sabr", L"stack unavailable id=" + video_id + L" err=" +
+                           log_first_line(error_out));
         return false;
+    }
     const std::wstring cache = youtube_cache_dir();
     if (cache.empty()) {
         error_out = L"YouTube: could not create the cache folder.";

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -40,6 +41,34 @@ bool is_youtube_track_path(const std::wstring& path);
 std::wstring youtube_track_path(const std::wstring& video_id);
 std::wstring youtube_video_id_from_path(const std::wstring& path);
 std::wstring youtube_watch_url(const std::wstring& video_id);
+
+// Synthetic artwork-cache key for a YouTube Music album/playlist cover
+// (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single
+// cover file, so their rows reuse the first entry's video thumbnail instead.
+inline constexpr const wchar_t* kYouTubePlaylistThumbPrefix = L"youtubepl:";
+bool is_youtube_playlist_thumb_path(const std::wstring& path);
+std::wstring youtube_playlist_thumb_path(const std::wstring& playlist_id);
+std::wstring youtube_playlist_id_from_thumb_path(const std::wstring& path);
+bool is_youtube_artwork_path(const std::wstring& path);
+
+// Thumbnail URLs live on the public image CDN at predictable addresses:
+// https://i.ytimg.com/vi/<videoId>/<name>.jpg. Names: maxresdefault (1280),
+// sddefault (640), hqdefault (480), mqdefault (320), default (120). Only
+// mqdefault/hqdefault are guaranteed; larger names 404 (with a valid grey
+// 120x90 JPEG body) when the upload never had that size.
+std::wstring youtube_thumbnail_url(const std::wstring& video_id, const std::wstring& name);
+// Ordered fallback names for a surface of the given pixel edge: small row
+// thumbs go straight to the always-present mqdefault; large covers probe
+// maxres down to mqdefault.
+std::vector<std::wstring> youtube_thumbnail_candidates(int edge_px);
+// Parses JPEG dimensions from the SOF marker; false when not a JPEG or the
+// headers are truncated.
+bool jpeg_dimensions(const std::vector<uint8_t>& bytes, int& width_out, int& height_out);
+// Rejects the 120x90 grey placeholder YouTube serves for missing sizes.
+bool youtube_thumbnail_acceptable(const std::wstring& name, int width, int height);
+// YouTube Music album covers: https://i9.ytimg.com/s_p/<id>/maxresdefault.jpg
+// (square, unsigned). Empty for non-album playlist ids.
+std::wstring youtube_playlist_cover_url(const std::wstring& playlist_id);
 
 // Default built-in playlist name shared by Local, Radio and YouTube sources.
 inline constexpr const wchar_t* kLikedSongsName = L"Liked Songs";

@@ -243,6 +243,12 @@ std::wstring settings_to_ini(const AppSettings& settings)
         const std::wstring& format = radio.format.empty() ? L"mp3" : radio.format;
         line(L"radio", format + L"\t" + radio.name + L"\t" + radio.url);
     }
+    for (const std::wstring& query : settings.youtube_last_song_searches)
+        line(L"youtube_last_song_search", query);
+    for (const std::wstring& query : settings.youtube_last_playlist_searches)
+        line(L"youtube_last_playlist_search", query);
+    for (const std::wstring& query : settings.radio_last_searches)
+        line(L"radio_last_search", query);
     return out;
 }
 
@@ -456,8 +462,59 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
                 if (!radio.name.empty() && !radio.url.empty())
                     settings.user_radios.push_back(std::move(radio));
             }
+        } else if (key == L"youtube_last_song_search") {
+            if (!value.empty() &&
+                settings.youtube_last_song_searches.size() < kLastSearchLimit)
+                settings.youtube_last_song_searches.push_back(value);
+        } else if (key == L"youtube_last_playlist_search") {
+            if (!value.empty() &&
+                settings.youtube_last_playlist_searches.size() < kLastSearchLimit)
+                settings.youtube_last_playlist_searches.push_back(value);
+        } else if (key == L"radio_last_search") {
+            if (!value.empty() && settings.radio_last_searches.size() < kLastSearchLimit)
+                settings.radio_last_searches.push_back(value);
         }
     }
 
     return settings;
+}
+
+namespace {
+
+std::wstring clean_last_search_query(const std::wstring& query)
+{
+    std::wstring cleaned;
+    cleaned.reserve(query.size());
+    for (wchar_t ch : query) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            cleaned.push_back(ch);
+    }
+    return trim_ws(cleaned);
+}
+
+} // namespace
+
+int find_last_search(const std::vector<std::wstring>& list, const std::wstring& query)
+{
+    const std::wstring wanted = to_lower_ascii(clean_last_search_query(query));
+    if (wanted.empty())
+        return -1;
+    for (size_t i = 0; i < list.size(); ++i) {
+        if (to_lower_ascii(clean_last_search_query(list[i])) == wanted)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+void push_last_search(std::vector<std::wstring>& list, const std::wstring& query)
+{
+    const std::wstring cleaned = clean_last_search_query(query);
+    if (cleaned.empty())
+        return;
+    const int existing = find_last_search(list, cleaned);
+    if (existing >= 0)
+        list.erase(list.begin() + existing);
+    list.insert(list.begin(), cleaned);
+    if (list.size() > kLastSearchLimit)
+        list.resize(kLastSearchLimit);
 }

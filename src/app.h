@@ -233,6 +233,17 @@ public:
     void set_radio_query(std::wstring text) { radio_query_ = std::move(text); }
     bool start_radio_search(const std::wstring& query);
     void open_radio_search();
+    // Back from another source tab: re-show the preserved radio search
+    // (query/results) instead of a fresh empty one.
+    void restore_radio_search();
+    // Opens a sidebar last-search entry (source: 0 YouTube songs,
+    // 1 YouTube playlists, 2 radio). Instant when its results are still
+    // in memory; otherwise re-runs the search.
+    void open_last_search(int source, size_t index);
+    const std::vector<std::wstring>& last_radio_searches() const
+    {
+        return settings_.radio_last_searches;
+    }
     bool radio_search_has_query() const { return !radio_search_title_.empty(); }
     bool radio_search_running() const { return static_cast<bool>(radio_search_state_); }
     const std::vector<Track>& radio_search_tracks() const { return radio_search_tracks_; }
@@ -288,6 +299,17 @@ public:
     bool youtube_search_songs() const { return youtube_search_kind_ == YouTubeSearchKind::Songs; }
     void set_youtube_search_kind(YouTubeSearchKind kind);
     bool start_youtube_search(const std::wstring& query);
+    const std::vector<std::wstring>& last_youtube_song_searches() const
+    {
+        return settings_.youtube_last_song_searches;
+    }
+    const std::vector<std::wstring>& last_youtube_playlist_searches() const
+    {
+        return settings_.youtube_last_playlist_searches;
+    }
+    // Index of the active search in its history list, or -1 (sidebar
+    // selection highlight for last-search entries).
+    int active_last_search_index() const;
     void open_youtube_search();
     // Breadcrumb back from a playlist preview: return to the preserved
     // search (query/kind/results) instead of a fresh empty search.
@@ -630,6 +652,14 @@ private:
     std::vector<Track> youtube_playlist_search_cache_;
     std::wstring youtube_song_search_cache_query_;
     std::wstring youtube_playlist_search_cache_query_;
+    // Per-query result caches backing sidebar last-search entries: clicking
+    // one reopens its results instantly (no network); typing the same query
+    // in the search box always runs a fresh search instead. Front = newest,
+    // capped at kLastSearchLimit entries per list.
+    using SearchResultCache = std::vector<std::pair<std::wstring, std::vector<Track>>>;
+    SearchResultCache youtube_song_result_cache_;
+    SearchResultCache youtube_playlist_result_cache_;
+    SearchResultCache radio_result_cache_;
     bool launch_youtube_search_kind(YouTubeSearchKind kind, const std::wstring& query);
     void drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot);
     void launch_youtube_page(YouTubeSearchKind kind);

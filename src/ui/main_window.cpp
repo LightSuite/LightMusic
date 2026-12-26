@@ -41,6 +41,17 @@ uint64_t qpc_ms_ticks(int ms)
     return freq * static_cast<uint64_t>(ms) / 1000;
 }
 
+// Half-phase of the system caret blink (GetCaretBlinkTime is the full
+// on+off period, ~530 ms by default); floored so the 100 ms UI timer can
+// still toggle crisply.
+ULONGLONG search_caret_interval_ms()
+{
+    const UINT blink = GetCaretBlinkTime();
+    if (blink == 0)
+        return 265;
+    return std::max<ULONGLONG>(200, blink / 2);
+}
+
 constexpr uint64_t kVolumeIndicatorMs = 1200;
 constexpr int kMenuNewPlaylist = 100;
 constexpr int kMenuNewYouTubePlaylist = 101;
@@ -638,6 +649,7 @@ void MainWindow::layout()
     rc_search_ = RECT{};
     rc_search_clear_ = RECT{};
     rc_search_go_ = RECT{};
+    rc_search_refresh_ = RECT{};
     int left_group_right = s(16);
     if (!player) {
         const SIZE add_sz = text_measure(fonts_.button, L"Add Folder");
@@ -721,9 +733,16 @@ void MainWindow::layout()
         rc_search_ = { search_left, btn_top, std::max(search_left + s(80), search_right),
                        btn_top + btn_h };
         if (rc_search_go_.right > rc_search_go_.left) {
-            // Clear button sits left of the in-field magnifier.
-            rc_search_clear_ = { rc_search_go_.left - s(34), cy - s(11),
-                                 rc_search_go_.left - s(6), cy + s(11) };
+            // Right-to-left inside the field: magnifier, refresh (online
+            // search views only), clear. Refresh re-runs the current query.
+            const bool refreshable =
+                app_ && (app_->youtube_view_active() || app_->radio_view_active());
+            if (refreshable)
+                rc_search_refresh_ = { rc_search_go_.left - s(34), cy - s(11),
+                                       rc_search_go_.left - s(6), cy + s(11) };
+            const int clear_right =
+                refreshable ? rc_search_refresh_.left - s(6) : rc_search_go_.left - s(6);
+            rc_search_clear_ = { clear_right - s(28), cy - s(11), clear_right, cy + s(11) };
         } else {
             rc_search_clear_ = { rc_search_.right - s(28), cy - s(11), rc_search_.right - s(6),
                                  cy + s(11) };
@@ -871,6 +890,7 @@ void MainWindow::init_artwork_ready_callback()
     transport_.set_artwork_ready_callback(ready);
     track_list_.set_artwork_ready_callback(ready);
     player_art_.set_on_ready(ready);
+    sidebar_.set_artwork_ready_callback(ready);
 }
 
 void MainWindow::ensure_mode_min_size()
@@ -1183,6 +1203,13 @@ SidebarSelection MainWindow::current_sidebar_selection() const
     if (!app_)
         return sel;
     if (app_->view_mode() == ViewMode::YouTubeSearch) {
+        const int idx = app_->active_last_search_index();
+        if (idx >= 0) {
+            sel.kind = SidebarSelection::LastSearch;
+            sel.last_source = app_->youtube_search_songs() ? 0 : 1;
+            sel.last_index = static_cast<size_t>(idx);
+            return sel;
+        }
         sel.kind = SidebarSelection::YouTubeSearch;
         return sel;
     }
@@ -1226,6 +1253,13 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         return sel;
     }
     if (app_->view_mode() == ViewMode::RadioSearch) {
+        const int idx = app_->active_last_search_index();
+        if (idx >= 0) {
+            sel.kind = SidebarSelection::LastSearch;
+            sel.last_source = 2;
+            sel.last_index = static_cast<size_t>(idx);
+            return sel;
+        }
         sel.kind = SidebarSelection::RadioSearch;
         return sel;
     }
@@ -1379,14 +1413,21 @@ void MainWindow::sync_sidebar()
     sidebar_.set_counts(app_->library_count());
     std::vector<std::wstring> names;
     std::vector<size_t> counts;
+    std::vector<std::wstring> art_paths;
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
     names.reserve(playlists.size());
     counts.reserve(playlists.size());
+    art_paths.reserve(playlists.size());
+    int liked_local_index = -1;
     for (const SavedPlaylist& playlist : playlists) {
+        if (liked_local_index < 0 && text_fold_equals(playlist.name, kLikedSongsName))
+            liked_local_index = static_cast<int>(names.size());
         names.push_back(playlist.name);
         counts.push_back(playlist.tracks.size());
+        art_paths.push_back(playlist.tracks.empty() ? std::wstring()
+                                                    : playlist.tracks.front().path);
     }
-    sidebar_.set_playlists(names, counts);
+    sidebar_.set_playlists(names, counts, art_paths, liked_local_index);
     sidebar_.set_smart_groups(app_->smart_groups(SmartGroupKind::Artist),
                               app_->smart_groups(SmartGroupKind::Album),
                               app_->smart_groups(SmartGroupKind::Genre));
@@ -1395,14 +1436,29 @@ void MainWindow::sync_sidebar()
         const std::vector<YouTubePlaylist>& youtube = app_->youtube_playlists();
         std::vector<std::wstring> yt_names;
         std::vector<size_t> yt_counts;
+        std::vector<std::wstring> yt_art_paths;
         yt_names.reserve(youtube.size());
         yt_counts.reserve(youtube.size());
+        yt_art_paths.reserve(youtube.size());
+        int liked_yt_index = -1;
         for (const YouTubePlaylist& playlist : youtube) {
+            if (liked_yt_index < 0 && playlist.id == kYouTubeLikedPlaylistId)
+                liked_yt_index = static_cast<int>(yt_names.size());
             yt_names.push_back(playlist.title);
             yt_counts.push_back(playlist.entries.size());
+            if (playlist.id.rfind(L"OLAK", 0) == 0) {
+                yt_art_paths.push_back(youtube_playlist_thumb_path(playlist.id));
+            } else if (!playlist.entries.empty()) {
+                yt_art_paths.push_back(youtube_track_path(playlist.entries.front().id));
+            } else {
+                yt_art_paths.push_back(std::wstring());
+            }
         }
-        sidebar_.set_youtube_playlists(yt_names, yt_counts);
+        sidebar_.set_youtube_playlists(yt_names, yt_counts, yt_art_paths, liked_yt_index);
     }
+    sidebar_.set_last_searches(app_->last_youtube_song_searches(),
+                               app_->last_youtube_playlist_searches(),
+                               app_->last_radio_searches());
     // The playlist Shift-range anchor is index-based (in this class); a
     // replaced list makes it point at a different playlist — invalidate it
     // here, where the sidebar already clears the multi-selection itself.
@@ -2106,6 +2162,7 @@ void MainWindow::invalidate_for_control(int id)
     case ID_ADD_FOLDER:
     case ID_RESCAN:
     case ID_SEARCH_CLEAR:
+    case ID_SEARCH_REFRESH:
     case ID_CHIP:
     case ID_OPTIONS:
     case ID_YOUTUBE_SONGS:
@@ -2309,6 +2366,14 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
             const bool hot = hover_id_ == ID_SEARCH_CLEAR;
             paint_ghost_icon_button(canvas, theme, fonts_.icons_small, rc_search_clear_,
                                     glyph::kCancel, hot, false, true,
+                                    S(ui_metrics::kRadiusSmall), true);
+        }
+
+        if (!filter.empty() && rc_search_refresh_.right > rc_search_refresh_.left &&
+            (youtube_search || radio_search)) {
+            const bool hot = hover_id_ == ID_SEARCH_REFRESH;
+            paint_ghost_icon_button(canvas, theme, fonts_.icons_small, rc_search_refresh_,
+                                    glyph::kRefresh, hot, false, true,
                                     S(ui_metrics::kRadiusSmall), true);
         }
 
@@ -3002,6 +3067,8 @@ int MainWindow::control_at(POINT pt) const
     if (point_in(rc_search_go_, pt))
         return ID_SEARCH_GO;
     if (point_in(rc_search_, pt)) {
+        if (!search_box_text().empty() && point_in(rc_search_refresh_, pt))
+            return ID_SEARCH_REFRESH;
         if (!search_box_text().empty() && point_in(rc_search_clear_, pt))
             return ID_SEARCH_CLEAR;
         return ID_NONE;
@@ -3151,6 +3218,14 @@ void MainWindow::activate_control(int id)
             play_selected();
         }
         break;
+    case ID_SEARCH_REFRESH:
+        // Search again with a fresh network query (bypasses the
+        // last-search result cache); focus stays in the search box.
+        if (app_->youtube_view_active())
+            app_->start_youtube_search(app_->youtube_query());
+        else if (app_->radio_view_active())
+            app_->start_radio_search(app_->radio_query());
+        break;
     case ID_YOUTUBE_KIND: {
         const bool songs_now = app_->youtube_search_songs();
         std::vector<ThemedMenuSpec> specs = {
@@ -3257,7 +3332,8 @@ void MainWindow::update_hover(POINT pt)
     SidebarHit sh = sidebar_.hit_test(pt);
     if (sh.kind != hover_sidebar_.kind || sh.root != hover_sidebar_.root ||
         sh.child != hover_sidebar_.child || sh.playlist != hover_sidebar_.playlist ||
-        sh.youtube != hover_sidebar_.youtube ||
+        sh.youtube != hover_sidebar_.youtube || sh.last_source != hover_sidebar_.last_source ||
+        sh.last_index != hover_sidebar_.last_index ||
         sh.smart_kind != hover_sidebar_.smart_kind || sh.smart_index != hover_sidebar_.smart_index) {
         hover_sidebar_ = sh;
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
@@ -3511,7 +3587,7 @@ void MainWindow::set_search_focus(bool focused)
         search_caret_ = static_cast<int>(search_box_text().size());
         search_anchor_ = -1;
         search_caret_visible_ = true;
-        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
     }
     if (hwnd_)
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
@@ -3631,7 +3707,7 @@ void MainWindow::on_mouse_down(POINT pt)
         set_search_focus(true);
         search_caret_ = search_anchor_ = search_caret_at(pt);
         search_caret_visible_ = true;
-        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
         search_select_dragging_ = true;
         SetCapture(hwnd_);
         if (hwnd_)
@@ -3886,6 +3962,11 @@ void MainWindow::on_mouse_down(POINT pt)
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
+        case SidebarHit::SmartViewsHeader:
+            sidebar_.toggle_section(SidebarSection::SmartViews);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
         case SidebarHit::SmartHeader:
             sidebar_.toggle_smart_expanded(hit.smart_kind);
             hover_sidebar_ = sidebar_.hit_test(pt);
@@ -3908,9 +3989,9 @@ void MainWindow::on_mouse_down(POINT pt)
         case SidebarHit::RadioAdd:
             prompt_add_user_radio();
             return;
-        case SidebarHit::RadioSearchRow:
+        case SidebarHit::LastSearch:
             playlist_active_ = false;
-            app_->open_radio_search();
+            app_->open_last_search(hit.last_source, hit.last_index);
             set_search_focus(true);
             return;
         case SidebarHit::TabLocal:
@@ -3932,11 +4013,21 @@ void MainWindow::on_mouse_down(POINT pt)
                 if (!view_mode_allows_explorer(mode))
                     app_->set_view_all();
             } else if (tab == SidebarTab::Radio) {
-                if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch)
-                    app_->open_radio_all();
+                if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch) {
+                    // Back to Radio: re-show the last search when there is
+                    // one instead of losing it behind the default lists.
+                    if (app_->radio_search_has_query())
+                        app_->restore_radio_search();
+                    else
+                        app_->open_radio_all();
+                }
             } else if (tab == SidebarTab::YouTube) {
-                if (mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch)
-                    app_->open_youtube_search();
+                if (mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch) {
+                    if (app_->youtube_search_has_query())
+                        app_->restore_youtube_search();
+                    else
+                        app_->open_youtube_search();
+                }
             }
             if (tab != SidebarTab::Local)
                 set_search_focus(true); // land ready to type
@@ -3955,11 +4046,6 @@ void MainWindow::on_mouse_down(POINT pt)
             show_youtube_add_menu(screen);
             return;
         }
-        case SidebarHit::YouTubeSearchRow:
-            playlist_active_ = false;
-            app_->open_youtube_search();
-            set_search_focus(true);
-            return;
         case SidebarHit::YouTubePlaylist:
             playlist_active_ = false;
             app_->open_youtube_playlist(static_cast<int>(hit.youtube));
@@ -4959,7 +5045,7 @@ void MainWindow::on_key_down(WPARAM vk)
         search_caret_ = std::clamp(search_caret_, 0,
                                    static_cast<int>(search_box_text().size()));
         search_caret_visible_ = true;
-        search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+        search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
         if (vk == VK_ESCAPE) {
             if (!search_box_text().empty()) {
                 set_search_text(std::wstring());
@@ -5201,7 +5287,7 @@ void MainWindow::on_char(WPARAM ch)
     ++search_caret_;
     search_anchor_ = -1; // typing always ends with a collapsed caret
     search_caret_visible_ = true;
-    search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+    search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
     if (youtube_search) {
         app_->set_youtube_query(text);
     } else if (radio_search) {
@@ -6454,8 +6540,8 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
     }
     if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
         hit.kind == SidebarHit::RadioDefault || hit.kind == SidebarHit::RadioUser ||
-        hit.kind == SidebarHit::YouTubeHeader || hit.kind == SidebarHit::YouTubeSearchRow ||
-        hit.kind == SidebarHit::RadioSearchRow || hit.kind == SidebarHit::TabLocal ||
+        hit.kind == SidebarHit::YouTubeHeader || hit.kind == SidebarHit::LastSearch ||
+        hit.kind == SidebarHit::TabLocal ||
         hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube) {
         return;
     }
@@ -7007,7 +7093,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             if (search_focused_ && search_caret_blink_deadline_ms_ != 0 &&
                 GetTickCount64() >= search_caret_blink_deadline_ms_) {
                 search_caret_visible_ = !search_caret_visible_;
-                search_caret_blink_deadline_ms_ = GetTickCount64() + 530;
+                search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
                 InvalidateRect(hwnd_, &rc_search_, FALSE);
             }
             if (app_->scanning() && is_foreground_active()) {

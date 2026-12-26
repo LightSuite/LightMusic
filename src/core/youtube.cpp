@@ -335,6 +335,113 @@ std::wstring youtube_watch_url(const std::wstring& video_id)
     return L"https://www.youtube.com/watch?v=" + video_id;
 }
 
+bool is_youtube_playlist_thumb_path(const std::wstring& path)
+{
+    return starts_with(path, kYouTubePlaylistThumbPrefix);
+}
+
+std::wstring youtube_playlist_thumb_path(const std::wstring& playlist_id)
+{
+    return std::wstring(kYouTubePlaylistThumbPrefix) + playlist_id;
+}
+
+std::wstring youtube_playlist_id_from_thumb_path(const std::wstring& path)
+{
+    if (!is_youtube_playlist_thumb_path(path))
+        return std::wstring();
+    return path.substr(wcslen(kYouTubePlaylistThumbPrefix));
+}
+
+bool is_youtube_artwork_path(const std::wstring& path)
+{
+    return is_youtube_track_path(path) || is_youtube_playlist_thumb_path(path);
+}
+
+std::wstring youtube_thumbnail_url(const std::wstring& video_id, const std::wstring& name)
+{
+    if (!valid_video_id(video_id))
+        return std::wstring();
+    static const wchar_t* const kNames[] = { L"maxresdefault", L"sddefault", L"hqdefault",
+                                             L"mqdefault", L"default" };
+    for (const wchar_t* known : kNames) {
+        if (name == known)
+            return L"https://i.ytimg.com/vi/" + video_id + L"/" + name + L".jpg";
+    }
+    return std::wstring();
+}
+
+std::vector<std::wstring> youtube_thumbnail_candidates(int edge_px)
+{
+    if (edge_px > 160)
+        return { L"maxresdefault", L"sddefault", L"hqdefault", L"mqdefault" };
+    return { L"mqdefault", L"hqdefault" };
+}
+
+bool jpeg_dimensions(const std::vector<uint8_t>& bytes, int& width_out, int& height_out)
+{
+    width_out = 0;
+    height_out = 0;
+    if (bytes.size() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8)
+        return false;
+    size_t pos = 2;
+    while (pos + 4 <= bytes.size()) {
+        if (bytes[pos] != 0xFF)
+            return false;
+        uint8_t marker = bytes[pos + 1];
+        // Skip padding 0xFF bytes before the marker id.
+        while (marker == 0xFF && pos + 2 < bytes.size()) {
+            ++pos;
+            marker = bytes[pos + 1];
+        }
+        if (marker == 0xD9 || marker == 0xDA) // EOI / SOS: no SOF found
+            return false;
+        const size_t seg_len =
+            (static_cast<size_t>(bytes[pos + 2]) << 8) | bytes[pos + 3];
+        if (seg_len < 2)
+            return false;
+        const bool is_sof = marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 &&
+                            marker != 0xC8 && marker != 0xCC;
+        if (is_sof) {
+            if (seg_len < 7 || pos + 2 + seg_len > bytes.size())
+                return false;
+            height_out = static_cast<int>((bytes[pos + 5] << 8) | bytes[pos + 6]);
+            width_out = static_cast<int>((bytes[pos + 7] << 8) | bytes[pos + 8]);
+            return width_out > 0 && height_out > 0;
+        }
+        if (pos + 2 + seg_len > bytes.size())
+            return false;
+        pos += 2 + seg_len;
+    }
+    return false;
+}
+
+bool youtube_thumbnail_acceptable(const std::wstring& name, int width, int height)
+{
+    if (width <= 0 || height <= 0)
+        return false;
+    // Missing sizes come back as a valid 120x90 grey JPEG (sometimes with a
+    // real HTTP 200, sometimes 404); never accept it except for "default",
+    // whose real size is exactly that.
+    if (width <= 120 && height <= 90)
+        return name == L"default";
+    int min_width = 240;
+    if (name == L"maxresdefault")
+        min_width = 640;
+    else if (name == L"sddefault")
+        min_width = 480;
+    else if (name == L"hqdefault")
+        min_width = 320;
+    return width >= min_width;
+}
+
+std::wstring youtube_playlist_cover_url(const std::wstring& playlist_id)
+{
+    if (playlist_id.size() < 4 || playlist_id.compare(0, 4, L"OLAK") != 0 ||
+        !valid_list_id(playlist_id))
+        return std::wstring();
+    return L"https://i9.ytimg.com/s_p/" + playlist_id + L"/maxresdefault.jpg";
+}
+
 bool is_youtube_local_playlist_id(const std::wstring& id)
 {
     return starts_with(id, kYouTubeLocalPlaylistPrefix);

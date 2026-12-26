@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -92,7 +93,22 @@ struct AppSettings {
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
     std::vector<std::wstring> saved_playlist_order; // user drag order of local saved playlists
     std::vector<UserRadio> user_radios;       // stations added from the Radio section
+    // Search history, most recent first, capped at kLastSearchLimit each.
+    // YouTube keeps one list per search kind (songs/playlists are separate
+    // histories); radio has its own. Local library search has no history.
+    std::vector<std::wstring> youtube_last_song_searches;
+    std::vector<std::wstring> youtube_last_playlist_searches;
+    std::vector<std::wstring> radio_last_searches;
 };
 
 std::wstring settings_to_ini(const AppSettings& settings);
 AppSettings settings_from_ini(const std::wstring& ini_text);
+
+inline constexpr size_t kLastSearchLimit = 10;
+
+// Records a completed search at the front of a history list: tabs/newlines
+// stripped, empty queries ignored, case-insensitive duplicates moved to
+// the front (latest casing wins), list capped at kLastSearchLimit.
+void push_last_search(std::vector<std::wstring>& list, const std::wstring& query);
+// Index of query in a history list (case-insensitive trimmed match), or -1.
+int find_last_search(const std::vector<std::wstring>& list, const std::wstring& query);

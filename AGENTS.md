@@ -110,8 +110,10 @@ This repo is self-contained: these rules apply in any clone, on any machine, wit
   - `main_window.*` - Songbird/iTunes-style window shell, commands, dialogs.
   - `track_list.*` - virtual owner-data list view with custom draw,
     multi-select + marquee, column visibility, optional Explorer mode.
-  - `source_sidebar.*` - All Tracks, smart views (Artists/Albums/Genres),
-    saved playlists, MUSIC FOLDERS tree.
+  - `source_sidebar.*` - All Tracks + Liked Songs, one collapsible
+    SMART VIEWS container (Artists/Albums/Genres inside), saved playlists,
+    MUSIC FOLDERS tree; Radio/YouTube tabs lead with their Liked row, then
+    LAST SEARCHES, then the source lists.
   - `playlist_sidebar.*` - right-hand PLAYLIST queue sidebar and full-width
     primary queue table in the Player workspace (`player_mode`).
   - `transport.*` - centered transport bar, hover glow, seek/volume
@@ -384,8 +386,19 @@ the external skills — treat them as accelerators, never as dependencies.
   Liked Songs and right-clicking it opens the same style of menu for the
   current track (`show_now_playing_menu`: Add to Playlist submenu, Add to
   Liked Songs, Add to Queue, Go to Artist/Album/Open Folder, Copy, Reveal).
-  The `YOUTUBE` sidebar keeps `Search YouTube...` above saved playlists; `+`
-  opens `New Playlist...` / `Add Playlist by URL...` (no `Add playlist...` row).
+  The `YOUTUBE` sidebar order is Liked Songs, `LAST SEARCHES (SONGS)` list,
+  `LAST SEARCHES (PLAYLISTS)` list (each capped at 10, most recent first,
+  persisted in config.ini), then a `LIKED PLAYLISTS`
+  subheader + the remaining saved playlists. Clicking a history entry
+  reopens its cached results instantly (per-query result cache in App);
+  typing the same query in the search box always runs a fresh search, and
+  the in-field refresh button (`ID_SEARCH_REFRESH`, online views only)
+  re-runs the current query on demand;
+  `+` opens `New Playlist...` / `Add Playlist by URL...` (no `Add
+  playlist...` row). Switching source tabs (Local/Radio/YouTube) restores
+  the last YouTube/Radio search view with its results instead of clearing
+  it (`restore_youtube_search` / `restore_radio_search`); local search has
+  no history.
   All sidebar playlist rows (local saved playlists and YouTube playlists) use
   the neutral playlist/list glyph (`glyph::kQueue`), never a play triangle;
   only the playing-source accent/bold marker changes color. Local and YouTube
@@ -403,8 +416,13 @@ the external skills — treat them as accelerators, never as dependencies.
   Row styling lives in `src/ui/row_paint.h` + `TrackList`/`PlaylistSidebar`;
   playlist membership UI is in `src/ui/playlist_picker.*`; list-row album art
   uses the async `src/ui/row_artwork.*` cache (background decode, no blocking
-  paint; local files use embedded/sidecar art, YouTube/radio show a themed
-  note placeholder). Main-list rows are two-line Spotify style (~46 logical px):
+  paint; local files use embedded/sidecar art, YouTube tracks paint their
+  downloaded CDN thumbnails (`src/platform/youtube_thumbnails.*` fetches
+  `i.ytimg.com/vi/<id>/...` on the artwork workers into
+  `%LOCALAPPDATA%\LightMusic\youtube\thumbs\`, validated against the 120x90
+  grey placeholder; keys are the synthetic file-less `youtube:<videoId>` /
+  `youtubepl:<playlistId>` paths) and radio shows the themed note
+  placeholder). Main-list rows are two-line Spotify style (~46 logical px):
   the `Title` cell renders a rounded 34px thumbnail + bold title on top and
   artist/channel (radio fallback format) underneath. Duplicate standalone
   `Artist`/`Channel` columns are hidden in default masks and migrated out of
@@ -425,8 +443,9 @@ the external skills — treat them as accelerators, never as dependencies.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
-  plays via `play_radio_station` without saving, and the Radio tab keeps
-  `Search stations...` above `LightMusic Radios` / `Liked Radios`. Radio columns
+  plays via `play_radio_station` without saving, and the Radio tab shows
+  a `LAST SEARCHES` section (cap 10, persisted) above `LightMusic Radios` /
+  `Liked Radios`. Radio columns
   (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
   Tags / Country / Format` (default `# / Station / Format`) and are resizable
   via `show_radio_column_menu`. Radio search result rows offer

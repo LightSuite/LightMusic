@@ -1053,6 +1053,43 @@ void test_settings()
     CHECK_EQ(settings_from_ini(L"font_scale=2\n").zoom_percent, 105);
     CHECK_EQ(settings_from_ini(L"font_scale=2\nzoom_percent=105\n").zoom_percent, 105);
     CHECK_EQ(AppSettings{}.zoom_percent, 100);
+
+    // Search history: push order, dedupe, cap and INI round-trip.
+    {
+        std::vector<std::wstring> history;
+        push_last_search(history, L"papa roach");
+        push_last_search(history, L"linkin park");
+        CHECK_EQ(history.size(), size_t{2});
+        CHECK_EQ(history[0], std::wstring(L"linkin park"));
+        // Re-searching moves to front and keeps the latest casing.
+        push_last_search(history, L"Papa Roach");
+        CHECK_EQ(history.size(), size_t{2});
+        CHECK_EQ(history[0], std::wstring(L"Papa Roach"));
+        CHECK_EQ(find_last_search(history, L"LINKIN PARK"), 1);
+        CHECK_EQ(find_last_search(history, L"absent"), -1);
+        push_last_search(history, L"  \t ");
+        CHECK_EQ(history.size(), size_t{2});
+        for (int i = 0; i < 12; ++i)
+            push_last_search(history, L"q" + std::to_wstring(i));
+        CHECK_EQ(history.size(), kLastSearchLimit);
+        CHECK_EQ(history[0], std::wstring(L"q11"));
+        CHECK_EQ(find_last_search(history, L"papa roach"), -1); // evicted
+
+        AppSettings with_history;
+        with_history.youtube_last_song_searches = { L"papa roach", L"linkin park" };
+        with_history.youtube_last_playlist_searches = { L"papa roach" };
+        with_history.radio_last_searches = { L"jazz" };
+        const AppSettings round = settings_from_ini(settings_to_ini(with_history));
+        CHECK(round.youtube_last_song_searches == with_history.youtube_last_song_searches);
+        CHECK(round.youtube_last_playlist_searches ==
+              with_history.youtube_last_playlist_searches);
+        CHECK(round.radio_last_searches == with_history.radio_last_searches);
+        // Parse caps each list at the limit.
+        std::wstring many;
+        for (int i = 0; i < 15; ++i)
+            many += L"radio_last_search=q" + std::to_wstring(i) + L"\n";
+        CHECK_EQ(settings_from_ini(many).radio_last_searches.size(), kLastSearchLimit);
+    }
 }
 
 void test_scan()

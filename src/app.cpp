@@ -57,6 +57,32 @@ std::wstring normalize_root(std::wstring path)
     return path;
 }
 
+using SearchResultCache = std::vector<std::pair<std::wstring, std::vector<Track>>>;
+
+const std::vector<Track>* find_search_cache(const SearchResultCache& cache,
+                                            const std::wstring& query)
+{
+    for (const auto& entry : cache) {
+        if (entry.first == query)
+            return &entry.second;
+    }
+    return nullptr;
+}
+
+void store_search_cache(SearchResultCache& cache, const std::wstring& query,
+                        const std::vector<Track>& results)
+{
+    for (size_t i = 0; i < cache.size(); ++i) {
+        if (cache[i].first == query) {
+            cache[i].second = results;
+            return;
+        }
+    }
+    cache.insert(cache.begin(), { query, results });
+    if (cache.size() > kLastSearchLimit)
+        cache.resize(kLastSearchLimit);
+}
+
 // Same column flips sort direction; a new column starts ascending.
 void toggle_sort_state(int& column, bool& descending, int next_column)
 {
@@ -391,8 +417,8 @@ std::wstring App::row_artwork_path(size_t row) const
     const Track& track = row_track(row);
     if (track.path.empty())
         return std::wstring();
-    if (is_youtube_track_path(track.path))
-        return std::wstring();
+    // YouTube tracks keep their synthetic "youtube:<videoId>" path: the
+    // artwork cache resolves it to the downloaded thumbnail on a worker.
     if (starts_with_http_ci(track.path))
         return std::wstring();
     return track.path;
@@ -1926,6 +1952,24 @@ void App::open_radio_search()
     main_window_.on_saved_playlists_changed();
 }
 
+void App::restore_radio_search()
+{
+    // Tab back from another source: the last radio search (query/results)
+    // is preserved in memory, so re-show it instead of a fresh empty view.
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    ViewStateSpec spec;
+    spec.mode = ViewMode::RadioSearch;
+    spec.title = radio_search_title_.empty() ? L"Radio Stations" : radio_search_title_;
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+    main_window_.on_saved_playlists_changed();
+}
+
 bool App::start_radio_search(const std::wstring& query)
 {
     std::wstring trimmed;
@@ -2256,6 +2300,26 @@ void App::set_youtube_search_kind(YouTubeSearchKind kind)
     if (view_mode_ != ViewMode::YouTubeSearch)
         return;
     const std::wstring query = youtube_query_;
+    // Seed the per-kind single cache from the per-query result cache when
+    // this query was fetched for the target kind earlier (history clicks
+    // and previous switches), so the switch below stays instant.
+    {
+        std::vector<Track>& mutable_cache =
+            kind == YouTubeSearchKind::Songs ? youtube_song_search_cache_
+                                             : youtube_playlist_search_cache_;
+        std::wstring& mutable_query = kind == YouTubeSearchKind::Songs
+                                          ? youtube_song_search_cache_query_
+                                          : youtube_playlist_search_cache_query_;
+        const SearchResultCache& result_cache =
+            kind == YouTubeSearchKind::Songs ? youtube_song_result_cache_
+                                             : youtube_playlist_result_cache_;
+        if (mutable_query != query) {
+            if (const std::vector<Track>* hit = find_search_cache(result_cache, query)) {
+                mutable_cache = *hit;
+                mutable_query = query;
+            }
+        }
+    }
     // Instant switch when this query was already fetched for the target
     // kind (searches run for both kinds in parallel, see start_youtube_search).
     const std::vector<Track>& cache =
@@ -2439,6 +2503,91 @@ void App::restore_youtube_search()
     recompute_view();
     main_window_.on_view_changed(false, true);
     main_window_.on_saved_playlists_changed();
+}
+
+void App::open_last_search(int source, size_t index)
+{
+    if (source == 2) {
+        if (index >= settings_.radio_last_searches.size())
+            return;
+        const std::wstring query = settings_.radio_last_searches[index];
+        if (query == radio_query_ && !radio_search_title_.empty() &&
+            !radio_search_tracks_.empty()) {
+            if (view_mode_ == ViewMode::RadioSearch)
+                return; // already showing this exact search
+            restore_radio_search();
+            return;
+        }
+        // Cached results reopen instantly; only a freshly typed search
+        // (start_radio_search from the search box) bypasses this cache.
+        if (const std::vector<Track>* hit = find_search_cache(radio_result_cache_, query)) {
+            radio_query_ = query;
+            radio_search_tracks_ = *hit;
+            radio_search_title_ = query;
+            radio_search_shown_ = std::min<size_t>(25, hit->size());
+            radio_has_more_ = hit->size() >= 25;
+            restore_radio_search();
+            return;
+        }
+        start_radio_search(query);
+        return;
+    }
+    const YouTubeSearchKind kind =
+        source == 1 ? YouTubeSearchKind::Playlists : YouTubeSearchKind::Songs;
+    const std::vector<std::wstring>& history =
+        kind == YouTubeSearchKind::Songs ? settings_.youtube_last_song_searches
+                                         : settings_.youtube_last_playlist_searches;
+    if (index >= history.size())
+        return;
+    const std::wstring query = history[index];
+    if (query == youtube_query_ && youtube_search_kind_ == kind &&
+        !youtube_search_title_.empty() && !youtube_search_tracks_.empty()) {
+        if (view_mode_ == ViewMode::YouTubeSearch)
+            return; // already showing this exact search
+        restore_youtube_search();
+        return;
+    }
+    // Cached results reopen instantly (sidebar history click); a freshly
+    // typed search in the search box always runs a new network search.
+    const SearchResultCache& result_cache =
+        kind == YouTubeSearchKind::Songs ? youtube_song_result_cache_
+                                         : youtube_playlist_result_cache_;
+    if (const std::vector<Track>* hit = find_search_cache(result_cache, query)) {
+        youtube_search_kind_ = kind;
+        youtube_query_ = query;
+        youtube_search_tracks_ = *hit;
+        youtube_search_title_ = query;
+        youtube_search_shown_ = std::min<size_t>(25, hit->size());
+        youtube_has_more_[static_cast<int>(kind)] = hit->size() >= 25;
+        std::vector<Track>& single_cache =
+            kind == YouTubeSearchKind::Songs ? youtube_song_search_cache_
+                                             : youtube_playlist_search_cache_;
+        std::wstring& single_query = kind == YouTubeSearchKind::Songs
+                                         ? youtube_song_search_cache_query_
+                                         : youtube_playlist_search_cache_query_;
+        single_cache = *hit;
+        single_query = query;
+        restore_youtube_search();
+        return;
+    }
+    // Assign the kind directly: set_youtube_search_kind() would switch or
+    // re-run for the old query first. start_youtube_search then performs
+    // the view switch for the new query/kind.
+    youtube_search_kind_ = kind;
+    start_youtube_search(query);
+}
+
+int App::active_last_search_index() const
+{
+    if (view_mode_ == ViewMode::YouTubeSearch && !youtube_search_title_.empty()) {
+        return find_last_search(youtube_search_kind_ == YouTubeSearchKind::Songs
+                                    ? settings_.youtube_last_song_searches
+                                    : settings_.youtube_last_playlist_searches,
+                                youtube_search_title_);
+    }
+    if (view_mode_ == ViewMode::RadioSearch && !radio_search_title_.empty())
+        return find_last_search(settings_.radio_last_searches, radio_search_title_);
+    return -1;
 }
 
 void App::play_youtube_search_playlist(int row)
@@ -6080,6 +6229,19 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
                           std::wstring(kind == YouTubeSearchKind::Songs ? L"Songs" : L"Playlists") +
                           L" q=" + query + (ok ? L" ok n=" : L" FAIL err=") +
                           (ok ? std::to_wstring(results.size()) : error));
+    if (ok && !results.empty()) {
+        // Completed searches enter their kind's history (songs/playlists
+        // are independent lists); the sidebar last-searches section and
+        // tab-switch restore read from here.
+        push_last_search(kind == YouTubeSearchKind::Songs
+                             ? settings_.youtube_last_song_searches
+                             : settings_.youtube_last_playlist_searches,
+                         query);
+        save_settings_now();
+        store_search_cache(kind == YouTubeSearchKind::Songs ? youtube_song_result_cache_
+                                                            : youtube_playlist_result_cache_,
+                           query, results);
+    }
 
     std::vector<Track>& cache =
         kind == YouTubeSearchKind::Songs ? youtube_song_search_cache_
@@ -6417,6 +6579,11 @@ void App::drain_radio_search()
     lm_log(L"radio-search", L"done q=" + query +
                                 (ok ? L" ok n=" : L" FAIL err=") +
                                 (ok ? std::to_wstring(results.size()) : error));
+    if (ok && !results.empty()) {
+        push_last_search(settings_.radio_last_searches, query);
+        save_settings_now();
+        store_search_cache(radio_result_cache_, query, results);
+    }
     if (!radio_view_active()) {
         status_note_.clear();
         return;
@@ -7152,7 +7319,9 @@ TrayPanelState App::tray_panel_state() const
     if (ts.has_track) {
         out.title = ts.now_title.empty() ? L"Unknown title" : ts.now_title;
         if (const Track* current = queue_.current())
-            out.art_path = resolved_play_path(*current);
+            out.art_path = is_youtube_track_path(current->path)
+                               ? current->path
+                               : resolved_play_path(*current);
         out.artist = !ts.now_artist.empty()
                          ? ts.now_artist
                          : (!ts.info_line.empty() ? ts.info_line : L"Unknown artist");

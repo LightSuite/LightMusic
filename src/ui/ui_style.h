@@ -77,6 +77,7 @@ namespace glyph {
 inline constexpr wchar_t kAdd[] = L"\uE710";
 inline constexpr wchar_t kCancel[] = L"\uE711";
 inline constexpr wchar_t kSearch[] = L"\uE721";
+inline constexpr wchar_t kRefresh[] = L"\uE72C";
 inline constexpr wchar_t kChevronDown[] = L"\uE70D";
 inline constexpr wchar_t kChevronUp[] = L"\uE70E";
 inline constexpr wchar_t kChevronRight[] = L"\uE76C";

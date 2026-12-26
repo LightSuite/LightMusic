@@ -109,8 +109,9 @@ UI change as done based only on compilation or "it looked fine after a second".
 - Main-list row layout (Spotify reference): taller two-line rows (~46 logical
   px) with a rounded album-art thumbnail in `Title`, bold title above and
   small secondary artist/channel underneath; local artwork decodes on a
-  background worker (`row_artwork.*`) and never blocks paint; YouTube/radio
-  use the themed note placeholder. Row thumbnails paint edge-to-edge with a
+  background worker (`row_artwork.*`) and never blocks paint; YouTube rows
+  paint their downloaded CDN thumbnails (worker-side WinHTTP, disk-cached),
+  radio uses the themed note placeholder. Row thumbnails paint edge-to-edge with a
   rounded clip (no card/border halo) and blit 1:1 from the decoded edge, so
   hover/selected/alternating rows stay sharp and halo-free. The right `Playlist`
   sidebar (compact and Player full-width queue table) uses the same two-line
@@ -184,9 +185,18 @@ UI change as done based only on compilation or "it looked fine after a second".
 - Sidebar has a fixed top `Local | Radio | YouTube` segmented switch
   (`SourceSidebar::set_tab`), auto-selected from the view mode; clicking a tab
   also switches the main view to that source. Only the active source's rows
-  scroll below it. Each online source keeps its `Search ...` row above its
-  saved items (`Liked Songs` is the default item in Local/YouTube; Radio shows
-  `Liked Radios`); `+` is the only add button. Playlist rows use a neutral playlist glyph (never a play
+  scroll below it. Sidebar order per tab: Local = LIBRARY (All Tracks, Liked
+  Songs), one collapsible `SMART VIEWS` container holding Artists/Albums/Genres,
+  PLAYLISTS (saved, Liked excluded), MUSIC FOLDERS. Radio = Liked Radios,
+  LightMusic Radios, then `LAST SEARCHES`. YouTube = Liked Songs, `LAST SEARCHES`
+  explicit `LAST SEARCHES (SONGS)` / `LAST SEARCHES (PLAYLISTS)` headers,
+  10 each), then `LIKED PLAYLISTS`
+  subheader + remaining saved playlists. History is persisted, most recent
+  first; clicking an entry reopens cached results instantly, while typing the
+  query in the search box (or the in-field refresh button, online views only)
+  always runs a fresh search. Switching source tabs restores
+  the last YouTube/Radio search with its results — never clear it on tab
+  switch. Playlist rows use a neutral playlist glyph (never a play
   triangle) and local/YouTube playlists can be drag-reordered, persisted in
   settings/store. Every reorderable playlist row shows a 2x3 dot grip at the
   far right (stronger on hover/selection, accent while dragging); the accent

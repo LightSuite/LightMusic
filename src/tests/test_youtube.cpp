@@ -244,6 +244,61 @@ void test_youtube_stream_url()
 
 } // namespace
 
+void test_youtube_thumbnails()
+{
+    CHECK_EQ(youtube_thumbnail_url(L"dQw4w9WgXcQ", L"mqdefault"),
+             std::wstring(L"https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"));
+    CHECK_EQ(youtube_thumbnail_url(L"dQw4w9WgXcQ", L"maxresdefault"),
+             std::wstring(L"https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg"));
+    CHECK(youtube_thumbnail_url(L"dQw4w9WgXcQ", L"huge").empty());
+    CHECK(youtube_thumbnail_url(L"bad id!", L"mqdefault").empty());
+    CHECK(youtube_thumbnail_url(L"", L"mqdefault").empty());
+
+    const std::vector<std::wstring> small = youtube_thumbnail_candidates(48);
+    CHECK_EQ(small.size(), size_t{2});
+    CHECK_EQ(small[0], std::wstring(L"mqdefault"));
+    CHECK_EQ(small[1], std::wstring(L"hqdefault"));
+    const std::vector<std::wstring> large = youtube_thumbnail_candidates(512);
+    CHECK_EQ(large.size(), size_t{4});
+    CHECK_EQ(large[0], std::wstring(L"maxresdefault"));
+    CHECK_EQ(large.back(), std::wstring(L"mqdefault"));
+
+    CHECK(is_youtube_playlist_thumb_path(youtube_playlist_thumb_path(L"OLAK5uy_abc")));
+    CHECK(is_youtube_artwork_path(L"youtube:dQw4w9WgXcQ"));
+    CHECK(is_youtube_artwork_path(youtube_playlist_thumb_path(L"OLAK5uy_abc")));
+    CHECK(!is_youtube_artwork_path(L"C:\\music\\song.mp3"));
+    CHECK_EQ(youtube_playlist_id_from_thumb_path(L"youtubepl:OLAK5uy_abc"),
+             std::wstring(L"OLAK5uy_abc"));
+    CHECK_EQ(youtube_playlist_cover_url(L"OLAK5uy_abc123"),
+             std::wstring(L"https://i9.ytimg.com/s_p/OLAK5uy_abc123/maxresdefault.jpg"));
+    CHECK(youtube_playlist_cover_url(L"PL123abcDEF").empty());
+    CHECK(youtube_playlist_cover_url(L"bad id!").empty());
+
+    // Minimal JPEG: SOI, APP0 segment, SOF0 segment (height 180, width 320).
+    std::vector<uint8_t> jpeg = { 0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00,
+                                  0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0xB4, 0x01,
+                                  0x40, 0x01, 0x01, 0x11, 0x00, 0xFF, 0xD9 };
+    int width = 0;
+    int height = 0;
+    CHECK(jpeg_dimensions(jpeg, width, height));
+    CHECK_EQ(width, 320);
+    CHECK_EQ(height, 180);
+    jpeg[1] = 0x00; // not a JPEG anymore
+    CHECK(!jpeg_dimensions(jpeg, width, height));
+    CHECK(!jpeg_dimensions({}, width, height));
+    CHECK(!jpeg_dimensions({ 0xFF, 0xD8, 0xFF, 0xC0, 0x00 }, width, height));
+
+    // The 120x90 grey placeholder is rejected for every size but "default".
+    CHECK(!youtube_thumbnail_acceptable(L"maxresdefault", 120, 90));
+    CHECK(!youtube_thumbnail_acceptable(L"mqdefault", 120, 90));
+    CHECK(youtube_thumbnail_acceptable(L"default", 120, 90));
+    CHECK(youtube_thumbnail_acceptable(L"mqdefault", 320, 180));
+    CHECK(youtube_thumbnail_acceptable(L"hqdefault", 480, 360));
+    CHECK(youtube_thumbnail_acceptable(L"maxresdefault", 1280, 720));
+    CHECK(!youtube_thumbnail_acceptable(L"maxresdefault", 320, 180));
+    CHECK(!youtube_thumbnail_acceptable(L"mqdefault", 0, 0));
+}
+
 void run_youtube_tests()
 {
     test_youtube_urls();
@@ -252,4 +307,5 @@ void run_youtube_tests()
     test_youtube_search();
     test_youtube_store();
     test_youtube_stream_url();
+    test_youtube_thumbnails();
 }

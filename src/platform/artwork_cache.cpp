@@ -11,7 +11,9 @@
 
 #include "core/artwork.h"
 #include "core/track.h"
+#include "core/youtube.h"
 #include "platform/platform_internal.h"
+#include "platform/youtube_thumbnails.h"
 
 namespace {
 
@@ -78,6 +80,19 @@ bool stat_file(const std::wstring& path, uint64_t& size, int64_t& mtime_unix)
         mtime_unix = -static_cast<int64_t>((epoch - ticks.QuadPart) / 10000000ull);
     }
     return true;
+}
+
+// Cache-key identity for a path: real files key by size/mtime; synthetic
+// YouTube artwork keys ("youtube:<videoId>", "youtubepl:<playlistId>") have
+// no file to stat and key by path alone (size/mtime 0).
+bool artwork_key_identity(const std::wstring& path, uint64_t& size, int64_t& mtime_unix)
+{
+    if (is_youtube_artwork_path(path)) {
+        size = 0;
+        mtime_unix = 0;
+        return true;
+    }
+    return stat_file(path, size, mtime_unix);
 }
 
 // Reads a sidecar cover image whole, bounded to kMaxSidecarBytes. Directories,
@@ -275,7 +290,7 @@ HBITMAP ArtworkCache::lookup_cached_for_path(const std::wstring& path, int max_e
     };
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
-    if (!stat_file(path, file_size, mtime_unix)) {
+    if (!artwork_key_identity(path, file_size, mtime_unix)) {
         return remember(nullptr, BitmapPtr(), true);
     }
     const Key track_key{path, file_size, mtime_unix, edge};
@@ -292,7 +307,7 @@ HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& path, int max_
     const int edge = std::clamp(max_edge_px, 16, 1024);
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
-    if (!stat_file(path, file_size, mtime_unix))
+    if (!artwork_key_identity(path, file_size, mtime_unix))
         return nullptr;
     const Key key{path, file_size, mtime_unix, edge};
     auto it = map_.find(key);
@@ -320,7 +335,7 @@ void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& path, int max_ed
     const int edge = std::clamp(max_edge_px, 16, 1024);
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
-    if (!stat_file(path, file_size, mtime_unix)) {
+    if (!artwork_key_identity(path, file_size, mtime_unix)) {
         if (bitmap)
             DeleteObject(bitmap);
         return;
@@ -372,7 +387,7 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
             return cached;
         uint64_t file_size = 0;
         int64_t mtime_unix = 0;
-        if (!stat_file(path, file_size, mtime_unix)) {
+        if (!artwork_key_identity(path, file_size, mtime_unix)) {
             return remember(nullptr, BitmapPtr());
         }
         if (known_negative)
@@ -380,6 +395,35 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& path, int max_e
         const Key track_key{path, file_size, mtime_unix, edge};
         if (!ensure_factory()) {
             return nullptr; // COM not initialized; do not cache the failure
+        }
+
+        // 0. Synthetic YouTube artwork: download (blocking, worker threads
+        // only) to the thumbnail disk cache and decode that file. Failures
+        // become a negative entry like any other missing art, so paints
+        // never re-download in a loop.
+        if (is_youtube_artwork_path(path)) {
+            const std::wstring thumb_file =
+                is_youtube_playlist_thumb_path(path)
+                    ? ensure_youtube_playlist_thumbnail(youtube_playlist_id_from_thumb_path(path))
+                    : ensure_youtube_video_thumbnail(youtube_video_id_from_path(path), edge);
+            ArtworkBlob thumb_blob;
+            HBITMAP thumb_bitmap = nullptr;
+            if (!thumb_file.empty() && read_sidecar_image(thumb_file, thumb_blob))
+                thumb_bitmap = decode_thumbnail(thumb_blob, edge);
+            if (thumb_bitmap != nullptr) {
+                BitmapPtr owned;
+                try {
+                    owned = std::make_shared<BitmapHandle>();
+                } catch (...) {
+                    DeleteObject(thumb_bitmap);
+                    return nullptr;
+                }
+                owned->bitmap = thumb_bitmap;
+                BitmapPtr keep = owned;
+                return remember(insert_entry(track_key, std::move(owned)), std::move(keep));
+            }
+            insert_entry(track_key, BitmapPtr());
+            return remember(nullptr, BitmapPtr());
         }
 
         // 1. Embedded artwork always takes precedence.

@@ -114,6 +114,7 @@ private:
         ID_YOUTUBE_PLAYLISTS,
         ID_YOUTUBE_KIND,
         ID_SEARCH_GO,
+        ID_SEARCH_REFRESH,
         ID_UP
     };
 
@@ -304,6 +305,7 @@ private:
     RECT rc_search_{};
     RECT rc_search_clear_{};
     RECT rc_search_go_{}; // in-field magnifier button (YouTube views)
+    RECT rc_search_refresh_{}; // in-field re-search button (YouTube/Radio views)
     RECT rc_chip_{};
     RECT rc_options_{};
     RECT rc_sidebar_{};
