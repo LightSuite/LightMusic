@@ -12,7 +12,7 @@ class VorbisDecoder final : public AudioDecoder {
 public:
     ~VorbisDecoder() override { close(); }
 
-    bool open(const std::wstring& path, std::wstring& error) override
+    bool open(const std::wstring& path, std::wstring& error, const DecoderOpenInfo&) override
     {
         close();
         error.clear();

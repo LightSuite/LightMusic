@@ -34,6 +34,7 @@
 #include "transport.h"
 #include "youtube.h"
 #include "youtube_store.h"
+#include "youtube_ytdlp.h"
 
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
 constexpr UINT WM_APP_ARTWORK_READY = WM_APP + 3;
@@ -590,7 +591,7 @@ private:
         bool done = false;
         bool ok = false;
         std::wstring id;
-        std::wstring url;
+        YoutubeStreamInfo info;
         std::wstring error;
     };
     std::unordered_map<std::wstring, std::shared_ptr<YouTubeStreamState>> youtube_streams_;
@@ -715,24 +716,29 @@ private:
     std::vector<SmartGroup> scan_smart_genres_;
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
-    bool pending_play_ = false;
-    bool pending_play_radio_ = false;
-    bool pending_play_youtube_ = false;
-    bool pending_play_youtube_stream_ = false; // pending open is a stream URL
-    int stream_resolve_retries_ = 0;
-    double pending_stream_resume_sec_ = 0.0; // >0: resume re-resolved stream here
-    // Currently-playing YouTube stream (URL + id); empty when not streaming.
-    std::wstring youtube_stream_url_;
-    std::wstring youtube_stream_id_;
-    int youtube_download_retries_ = 0;
-    double stream_last_pos_ = -1.0;
-    uint64_t stream_last_pos_ms_ = 0;
-    int stream_restart_count_ = 0;
+    // The one in-flight play request and, once opened, the stream it plays.
+    // A new request replaces the whole struct, so no stale flags, counters
+    // or cancelled-work markers can leak from a previous track (A->B->A).
+    struct PlaySession {
+        bool active = false;      // an async open is pending
+        bool is_radio = false;
+        bool is_youtube = false;  // pending on resolve/download
+        bool is_stream = false;   // pending open is a stream URL
+        std::wstring video_id;    // YouTube id (pending or playing stream)
+        std::wstring expect_path; // path handed to the player async open
+        std::wstring restore_path;
+        double restore_sec = 0.0;
+        double resume_sec = 0.0; // start position for a (re)opened stream
+        int resolve_retries = 0;
+        int restart_count = 0;
+        int download_retries = 0;
+        // Opened stream transport; empty when not streaming.
+        std::wstring stream_url;
+        std::wstring stream_ua;
+        double stream_duration = 0.0;
+    };
+    PlaySession session_;
     size_t error_skip_streak_ = 0;
-    std::wstring pending_youtube_id_;
-    std::wstring pending_play_path_;
-    std::wstring pending_restore_path_;
-    double pending_restore_sec_ = 0.0;
     int volume_before_mute_ = kVolumeDefault;
     std::wstring status_error_;
     std::wstring status_note_;

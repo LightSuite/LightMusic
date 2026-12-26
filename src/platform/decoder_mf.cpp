@@ -92,7 +92,7 @@ class MfDecoder final : public AudioDecoder {
 public:
     ~MfDecoder() override { close(); }
 
-    bool open(const std::wstring& path, std::wstring& error) override
+    bool open(const std::wstring& path, std::wstring& error, const DecoderOpenInfo&) override
     {
         error.clear();
         if (FAILED(ensure_mf_started())) {

@@ -330,7 +330,7 @@ void run_audio_tests()
     {
         std::wstring err;
         std::unique_ptr<AudioDecoder> dec = make_wav_decoder();
-        CHECK(dec->open(wav_path, err));
+        CHECK(dec->open(wav_path, err, {}));
         DecodedFormat fmt = dec->format();
         CHECK_EQ(fmt.sample_rate, 44100u);
         CHECK_EQ(fmt.channels, 2u);
@@ -515,7 +515,7 @@ void run_audio_tests()
         {
             std::unique_ptr<AudioDecoder> w = make_wav_decoder();
             std::wstring werr;
-            CHECK(!w->open(bad_wav, werr));
+            CHECK(!w->open(bad_wav, werr, {}));
             CHECK(!werr.empty());
         }
 

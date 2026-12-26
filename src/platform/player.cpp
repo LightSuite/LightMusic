@@ -123,6 +123,7 @@ struct Player::Impl {
     bool async_has_req_ = false;
     uint64_t async_req_gen_ = 0;
     std::wstring async_req_path_;
+    DecoderOpenInfo async_req_info_;
     bool async_result_ready_ = false;
     std::wstring async_result_path_;
     bool async_result_ok_ = false;
@@ -132,6 +133,7 @@ struct Player::Impl {
     // superseding request can never receive the previous request's result.
     std::mutex play_call_m_;
     std::wstring req_play_path_;
+    DecoderOpenInfo req_play_info_;
     bool req_play_pending_ = false;
     uint64_t play_req_id_ = 0;
     uint64_t play_done_id_ = 0;
@@ -204,6 +206,7 @@ struct Player::Impl {
                 break;
             if (req_play_pending_) {
                 std::wstring path = req_play_path_;
+                DecoderOpenInfo info = req_play_info_;
                 const uint64_t my_id = play_req_id_;
                 req_play_pending_ = false;
                 req_stop_ = false;
@@ -211,7 +214,7 @@ struct Player::Impl {
                 lk.unlock();
 
                 std::wstring err;
-                bool ok = start_playback(path, err);
+                bool ok = start_playback(path, err, info);
 
                 lk.lock();
                 // Only the still-current request may publish its result.
@@ -439,7 +442,8 @@ struct Player::Impl {
         return true;
     }
 
-    bool start_playback(const std::wstring& path, std::wstring& err)
+    bool start_playback(const std::wstring& path, std::wstring& err,
+                         const DecoderOpenInfo& info)
     {
         err.clear();
         release_playback();
@@ -465,7 +469,7 @@ struct Player::Impl {
         }
 
         std::wstring dec_err;
-        std::unique_ptr<AudioDecoder> dec = open_audio_decoder(path, dec_err);
+        std::unique_ptr<AudioDecoder> dec = open_audio_decoder(path, dec_err, info);
         if (!dec) {
             std::lock_guard<std::mutex> lk(m_);
             state_ = PlayerState::Stopped;
@@ -1112,11 +1116,11 @@ Player::~Player()
 
 bool Player::play_file(const std::wstring& path, std::wstring& error)
 {
-    return play_file_sync(path, error, 0, false);
+    return play_file_sync(path, error, 0, false, {});
 }
 
 bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint64_t async_gen,
-                            bool from_async)
+                            bool from_async, const DecoderOpenInfo& info)
 {
     error.clear();
     std::lock_guard<std::mutex> call_lock(impl_->play_call_m_);
@@ -1131,6 +1135,7 @@ bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint6
     }
     const uint64_t my_id = ++impl_->play_req_id_;
     impl_->req_play_path_ = path;
+    impl_->req_play_info_ = info;
     impl_->req_play_pending_ = true;
     impl_->play_done_ = false;
     impl_->play_ok_ = false;
@@ -1170,6 +1175,11 @@ bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint6
 
 void Player::play_file_async(const std::wstring& path)
 {
+    play_file_async(path, {});
+}
+
+void Player::play_file_async(const std::wstring& path, const DecoderOpenInfo& info)
+{
     std::lock_guard<std::mutex> lk(impl_->m_);
     if (impl_->quit_)
         return;
@@ -1179,6 +1189,7 @@ void Player::play_file_async(const std::wstring& path)
     // latest request right after.
     abort_pending_audio_opens();
     impl_->async_req_path_ = path;
+    impl_->async_req_info_ = info;
     ++impl_->async_req_gen_;
     impl_->async_has_req_ = true;
     impl_->async_result_ready_ = false;
@@ -1201,6 +1212,7 @@ void Player::async_open_loop()
 {
     for (;;) {
         std::wstring path;
+        DecoderOpenInfo info;
         uint64_t gen = 0;
         {
             std::unique_lock<std::mutex> lk(impl_->m_);
@@ -1208,11 +1220,12 @@ void Player::async_open_loop()
             if (impl_->quit_)
                 return;
             path = impl_->async_req_path_;
+            info = impl_->async_req_info_;
             gen = impl_->async_req_gen_;
             impl_->async_has_req_ = false;
         }
         std::wstring error;
-        const bool ok = play_file_sync(path, error, gen, true);
+        const bool ok = play_file_sync(path, error, gen, true, info);
         std::lock_guard<std::mutex> lk(impl_->m_);
         if (impl_->quit_)
             return;

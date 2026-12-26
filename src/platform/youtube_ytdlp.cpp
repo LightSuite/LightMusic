@@ -41,9 +41,6 @@ std::mutex g_jobs_mutex;
 std::map<JobKind, JobEntry> g_jobs;
 uint64_t g_job_seq = 0;
 
-std::mutex g_ua_mutex;
-std::wstring g_stream_ua;
-
 uint64_t register_job(JobKind kind, HANDLE& cancel_out)
 {
     std::lock_guard<std::mutex> lock(g_jobs_mutex);
@@ -715,16 +712,10 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
     return true;
 }
 
-std::wstring youtube_stream_user_agent()
+bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo& info_out,
+                                 std::wstring& error_out)
 {
-    std::lock_guard<std::mutex> lock(g_ua_mutex);
-    return g_stream_ua;
-}
-
-bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_out,
-                                std::wstring& error_out)
-{
-    url_out.clear();
+    info_out = YoutubeStreamInfo{};
     error_out.clear();
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
@@ -735,6 +726,8 @@ bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_
     args.push_back(L"urls");
     args.push_back(L"--print");
     args.push_back(L"UA\t%(http_headers.User-Agent)s");
+    args.push_back(L"--print");
+    args.push_back(L"DUR\t%(duration)s");
     args.push_back(L"-f");
     args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
     args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
@@ -743,19 +736,28 @@ bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
     }
-    if (res.timed_out || res.exit_code != 0 || !parse_youtube_stream_url(res.out, url_out)) {
+    if (res.timed_out || res.exit_code != 0 ||
+        !parse_youtube_stream_url(res.out, info_out.url)) {
         error_out = youtube_error_from(res);
         return false;
     }
-    const size_t ua_pos = res.out.find(L"UA\t");
-    if (ua_pos != std::wstring::npos) {
-        const size_t eol = res.out.find_first_of(L"\r\n", ua_pos);
-        std::wstring ua = trim_ws(res.out.substr(
-            ua_pos + 3, eol == std::wstring::npos ? std::wstring::npos : eol - ua_pos - 3));
-        if (ua == L"NA")
-            ua.clear();
-        std::lock_guard<std::mutex> lock(g_ua_mutex);
-        g_stream_ua = ua;
+    auto printed_field = [&res](const wchar_t* tag) {
+        const std::wstring needle = std::wstring(tag) + L"\t";
+        const size_t pos = res.out.find(needle);
+        if (pos == std::wstring::npos)
+            return std::wstring();
+        const size_t eol = res.out.find_first_of(L"\r\n", pos);
+        std::wstring value = trim_ws(res.out.substr(
+            pos + needle.size(),
+            eol == std::wstring::npos ? std::wstring::npos : eol - pos - needle.size()));
+        return value == L"NA" ? std::wstring() : value;
+    };
+    info_out.user_agent = printed_field(L"UA");
+    const std::wstring dur = printed_field(L"DUR");
+    if (!dur.empty()) {
+        const double seconds = std::wcstod(dur.c_str(), nullptr);
+        if (seconds > 0.0)
+            info_out.duration_sec = seconds;
     }
     return true;
 }

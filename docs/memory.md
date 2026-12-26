@@ -104,7 +104,17 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   Next step if pursued: single playback session (B5) — one request
   object carrying URL + User-Agent + duration + start position;
   kills the extra ffmpeg duration probe, the global UA variable, and
-  the A→B→A stale-cancelled-work case.
+  the A→B→A stale-cancelled-work case. B5 DONE (same night, fallback
+  point was `7bf7a3a`): one `App::PlaySession` owns the in-flight play
+  request plus the opened stream's transport (URL/UA/duration/retries/
+  resume position); resolver returns `YoutubeStreamInfo` (URL + UA +
+  duration in one resolve) threaded through `Player::play_file_async`
+  into `DecoderOpenInfo` — global UA deleted, ffmpeg duration probe is
+  fallback-only. `start_youtube_stream` drops finished entries so
+  A→B→A re-resolves instead of falling to download. Verified live:
+  9:15:38 stream (duration from resolver), seek 1:05:53, seek 3:51:17,
+  search in parallel (47 songs, playback continued), 2 h podcast play
+  + seek. `TEST_OK 3002 checks` + `BUILD_OK`.
 - 2026-12-26 — uncommitted. Files: `src/ui/source_sidebar.h/.cpp`,
   `src/ui/main_window.h/.cpp`, `AGENTS.md`, `skills/lightmusic-ui/SKILL.md`.
   MUSIC FOLDERS multi-select for playback (hold-drag range, Ctrl toggle,

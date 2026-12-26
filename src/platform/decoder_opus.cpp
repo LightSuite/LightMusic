@@ -58,7 +58,7 @@ class OpusFileDecoder final : public AudioDecoder {
 public:
     ~OpusFileDecoder() override { close(); }
 
-    bool open(const std::wstring& path, std::wstring& error) override
+    bool open(const std::wstring& path, std::wstring& error, const DecoderOpenInfo&) override
     {
         close();
         error.clear();

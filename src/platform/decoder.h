@@ -13,12 +13,22 @@ struct DecodedFormat {
 // read() result: producer still buffering (not EOF, not an error).
 inline constexpr int kDecodeStarved = -2;
 
+// Per-open transport metadata (streaming sources only; local decoders may
+// ignore it). Lets the resolver hand the exact User-Agent and duration to
+// the decoder that will consume the URL, instead of global state plus a
+// separate probe run.
+struct DecoderOpenInfo {
+    std::wstring user_agent;
+    double duration_sec = 0.0; // <= 0: decoder probes/basics itself
+};
+
 class AudioDecoder {
 public:
     virtual ~AudioDecoder() = default;
 
     // Opens and initializes the decoder. Fills error on failure.
-    virtual bool open(const std::wstring& path, std::wstring& error) = 0;
+    virtual bool open(const std::wstring& path, std::wstring& error,
+                      const DecoderOpenInfo& info) = 0;
 
     virtual DecodedFormat format() const = 0;
 
@@ -34,4 +44,5 @@ public:
 
 // Picks the right backend for the file (Media Foundation first, then OGG/AIFF
 // fallbacks). Returns nullptr and fills error when nothing can open it.
-std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::wstring& error);
+std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::wstring& error,
+                                                 const DecoderOpenInfo& info = {});

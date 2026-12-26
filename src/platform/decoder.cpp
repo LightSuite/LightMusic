@@ -27,10 +27,11 @@ std::wstring extension_lower(const std::wstring& path)
 
 using Factory = std::unique_ptr<AudioDecoder> (*)();
 
-std::unique_ptr<AudioDecoder> try_open(Factory factory, const std::wstring& path, std::wstring& error)
+std::unique_ptr<AudioDecoder> try_open(Factory factory, const std::wstring& path,
+                                       std::wstring& error, const DecoderOpenInfo& info)
 {
     std::unique_ptr<AudioDecoder> decoder = factory();
-    if (decoder && decoder->open(path, error))
+    if (decoder && decoder->open(path, error, info))
         return decoder;
     decoder.reset();
     return nullptr;
@@ -68,7 +69,8 @@ bool is_stream_url(const std::wstring& path)
 
 } // namespace
 
-std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::wstring& error)
+std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::wstring& error,
+                                                 const DecoderOpenInfo& info)
 {
     error.clear();
     if (path.empty()) {
@@ -93,16 +95,16 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
         std::wstring e_mf;
         if (googlevideo) {
             std::wstring e_ff;
-            if (auto d = try_open(make_ffmpeg_decoder, path, e_ff))
+            if (auto d = try_open(make_ffmpeg_decoder, path, e_ff, info))
                 return d;
-            if (auto d = try_open(make_mf_decoder, path, e_mf))
+            if (auto d = try_open(make_mf_decoder, path, e_mf, info))
                 return d;
             error = pick_error(e_ff, e_mf);
             return nullptr;
         }
         // Media Foundation's HTTP source handles Icecast/Shoutcast direct
         // streams (MP3/AAC/AAC+) and sniffs the codec from the response.
-        if (auto d = try_open(make_mf_decoder, path, e_mf))
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
         error = pick_error(e_mf, std::wstring());
         return nullptr;
@@ -115,36 +117,36 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
 
     if (ext == L"ogg" || ext == L"oga") {
         std::wstring e_vorbis, e_mf;
-        if (auto d = try_open(make_vorbis_decoder, path, e_vorbis))
+        if (auto d = try_open(make_vorbis_decoder, path, e_vorbis, info))
             return d;
-        if (auto d = try_open(make_mf_decoder, path, e_mf))
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
         error = pick_error(e_vorbis, e_mf);
         return nullptr;
     }
     if (ext == L"opus") {
         std::wstring e_opus, e_mf;
-        if (auto d = try_open(make_opus_decoder, path, e_opus))
+        if (auto d = try_open(make_opus_decoder, path, e_opus, info))
             return d;
-        if (auto d = try_open(make_mf_decoder, path, e_mf))
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
         error = pick_error(e_opus, e_mf);
         return nullptr;
     }
     if (ext == L"aif" || ext == L"aiff") {
         std::wstring e_aiff, e_mf;
-        if (auto d = try_open(make_aiff_decoder, path, e_aiff))
+        if (auto d = try_open(make_aiff_decoder, path, e_aiff, info))
             return d;
-        if (auto d = try_open(make_mf_decoder, path, e_mf))
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
         error = pick_error(e_aiff, e_mf);
         return nullptr;
     }
     if (ext == L"wav") {
         std::wstring e_mf, e_wav;
-        if (auto d = try_open(make_mf_decoder, path, e_mf))
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
-        if (auto d = try_open(make_wav_decoder, path, e_wav))
+        if (auto d = try_open(make_wav_decoder, path, e_wav, info))
             return d;
         error = pick_error(e_wav, e_mf);
         return nullptr;
@@ -152,7 +154,7 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
 
     // Everything else goes through Media Foundation first.
     std::wstring e_mf;
-    if (auto d = try_open(make_mf_decoder, path, e_mf))
+    if (auto d = try_open(make_mf_decoder, path, e_mf, info))
         return d;
     if (is_known_mf_ext(ext)) {
         error = pick_error(e_mf, std::wstring());

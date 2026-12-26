@@ -32,10 +32,16 @@ bool search_youtube_playlists(const std::wstring& query,
                               std::wstring& error_out);
 bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out,
                             std::wstring& error_out);
-// Resolves the direct media stream URL (yt-dlp -g) for progressive playback
-// while the full file still downloads to the cache in the background. The URL
-// is short-lived (minutes to hours); callers must not persist it. Blocking.
-// User-Agent yt-dlp used for the last resolved stream URL (may be empty).
-std::wstring youtube_stream_user_agent();
-bool resolve_youtube_stream_url(const std::wstring& video_id, std::wstring& url_out,
-                                std::wstring& error_out);
+// Everything one progressive-playback open needs, resolved together so the
+// URL, its User-Agent and its duration travel as one unit to the decoder.
+struct YoutubeStreamInfo {
+    std::wstring url;
+    std::wstring user_agent;   // may be empty
+    double duration_sec = 0.0; // <= 0 when yt-dlp did not report one
+};
+
+// Resolves the direct media stream URL for progressive playback while the
+// full file still downloads to the cache in the background. The URL is
+// short-lived (minutes to hours); callers must not persist it. Blocking.
+bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo& info_out,
+                                 std::wstring& error_out);

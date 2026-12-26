@@ -6,6 +6,8 @@
 
 enum class PlayerState { Stopped, Playing, Paused };
 
+struct DecoderOpenInfo;
+
 struct PlayerInfo {
     PlayerState state = PlayerState::Stopped;
     double position_sec = 0.0;
@@ -47,6 +49,8 @@ public:
     // Queues a file open on a dedicated thread and returns immediately. Only
     // the latest posted request wins; poll take_async_play_result().
     void play_file_async(const std::wstring& path);
+    // Same, with per-open transport metadata (stream User-Agent/duration).
+    void play_file_async(const std::wstring& path, const DecoderOpenInfo& info);
     // Returns true exactly once for the newest completed async open.
     bool take_async_play_result(std::wstring& path, bool& ok, std::wstring& error);
     void pause();
@@ -74,7 +78,7 @@ public:
 
 private:
     bool play_file_sync(const std::wstring& path, std::wstring& error, uint64_t async_gen,
-                        bool from_async);
+                        bool from_async, const DecoderOpenInfo& info);
     void async_open_loop();
 
     struct Impl;

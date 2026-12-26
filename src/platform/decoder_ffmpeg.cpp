@@ -196,7 +196,8 @@ class FfmpegDecoder final : public AudioDecoder {
 public:
     ~FfmpegDecoder() override { close(); }
 
-    bool open(const std::wstring& path, std::wstring& error) override
+    bool open(const std::wstring& path, std::wstring& error,
+              const DecoderOpenInfo& info) override
     {
         close();
         error.clear();
@@ -206,8 +207,11 @@ public:
             return false;
         }
         url_ = path;
+        ua_ = info.user_agent;
         gen_ = g_abort_gen.load();
-        duration_ = probe_duration(url_);
+        // Duration comes from the resolver when available; probing with a
+        // separate ffmpeg run is only the fallback.
+        duration_ = info.duration_sec > 0.0 ? info.duration_sec : probe_duration(url_);
         if (g_abort_gen.load() != gen_) {
             error = L"Open superseded";
             return false;
@@ -312,9 +316,8 @@ private:
     double probe_duration(const std::wstring& url)
     {
         std::vector<std::wstring> args = { L"-i", url };
-        const std::wstring ua = youtube_stream_user_agent();
-        if (!ua.empty())
-            args.insert(args.begin(), { L"-user_agent", ua });
+        if (!ua_.empty())
+            args.insert(args.begin(), { L"-user_agent", ua_ });
         const std::wstring text = run_probe_stderr(exe_, args, 10000);
         return parse_ffmpeg_duration(text);
     }
@@ -402,9 +405,8 @@ private:
             L"-nostdin", L"-v", L"error", L"-ss", start_buf, L"-i", url_, L"-vn",
             L"-f", L"f32le", L"-ar", L"48000", L"-ac", L"2", L"pipe:1"
         };
-        const std::wstring ua = youtube_stream_user_agent();
-        if (!ua.empty()) // input option: must precede -i
-            args.insert(args.begin(), { L"-user_agent", ua });
+        if (!ua_.empty()) // input option: must precede -i
+            args.insert(args.begin(), { L"-user_agent", ua_ });
         for (const std::wstring& a : args)
             cmd += L" " + quote_arg_ff(a);
 
@@ -546,6 +548,7 @@ private:
 
     std::wstring exe_;
     std::wstring url_;
+    std::wstring ua_; // User-Agent for this open's URL (from the resolver)
     double duration_ = 0.0;
     DecodedFormat fmt_{};
     uint64_t gen_ = 0;
