@@ -122,8 +122,16 @@ private:
             // upstream can legitimately idle while ffmpeg is paused on a
             // full pipe; a 15 s timeout killed the tunnel mid-song and
             // ffmpeg saw a clean EOF ("track finished" early).
-            if (connect(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0)
+            if (connect(sock, ai->ai_addr, static_cast<int>(ai->ai_addrlen)) == 0) {
+                // Absorb bursts so decoder backpressure pauses upstream
+                // reads as rarely and as briefly as possible.
+                DWORD buf_size = 1u << 20;
+                setsockopt(sock, SOL_SOCKET, SO_RCVBUF,
+                           reinterpret_cast<const char*>(&buf_size), sizeof(buf_size));
+                setsockopt(sock, SOL_SOCKET, SO_SNDBUF,
+                           reinterpret_cast<const char*>(&buf_size), sizeof(buf_size));
                 break;
+            }
             closesocket(sock);
             sock = INVALID_SOCKET;
         }
@@ -155,6 +163,11 @@ private:
 
     void handle(SOCKET client)
     {
+        DWORD buf_size = 1u << 20;
+        setsockopt(client, SOL_SOCKET, SO_RCVBUF,
+                   reinterpret_cast<const char*>(&buf_size), sizeof(buf_size));
+        setsockopt(client, SOL_SOCKET, SO_SNDBUF,
+                   reinterpret_cast<const char*>(&buf_size), sizeof(buf_size));
         std::string req;
         char buf[4096];
         while (req.find("\r\n\r\n") == std::string::npos && req.size() < 65536) {
