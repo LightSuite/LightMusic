@@ -1194,6 +1194,8 @@ void App::show_options_dialog()
         }
         if (old.tray_enabled != next.tray_enabled)
             apply_tray_visibility();
+        if (old.cue_import_mode != next.cue_import_mode)
+            rescan(); // segment expansion changes with the mode
         const bool audio_changed =
             old.log_volume != next.log_volume || old.fade_enabled != next.fade_enabled ||
             old.fade_seconds != next.fade_seconds ||

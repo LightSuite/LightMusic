@@ -42,6 +42,9 @@ enum RowId {
     R_TRAY,
     R_SHORTCUT_START,
     R_SHORTCUT_DESKTOP,
+    R_CUE_REPLACE,
+    R_CUE_ADD,
+    R_CUE_IGNORE,
     R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
     R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
     R_NONE = -1,
@@ -178,6 +181,9 @@ const wchar_t* seg_label(int id)
     case R_THEME_SYS: return L"System";
     case R_THEME_LIGHT: return L"Light";
     case R_THEME_DARK: return L"Dark";
+    case R_CUE_REPLACE: return L"Replace";
+    case R_CUE_ADD: return L"Add both";
+    case R_CUE_IGNORE: return L"Ignore";
     default: return L"";
     }
 }
@@ -201,6 +207,9 @@ bool row_checked(const OptionsState* state, int id)
     case R_THEME_SYS: return s.theme_mode == 0;
     case R_THEME_LIGHT: return s.theme_mode == 1;
     case R_THEME_DARK: return s.theme_mode == 2;
+    case R_CUE_REPLACE: return s.cue_import_mode == 1;
+    case R_CUE_ADD: return s.cue_import_mode == 2;
+    case R_CUE_IGNORE: return s.cue_import_mode == 0;
     case R_NUMBERED_FIRST: return s.sort_numbered_first;
     case R_RG_EN: return s.replaygain_enabled;
     case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
@@ -225,6 +234,9 @@ void toggle_row(OptionsState* state, int id)
     case R_THEME_SYS: s.theme_mode = 0; break;
     case R_THEME_LIGHT: s.theme_mode = 1; break;
     case R_THEME_DARK: s.theme_mode = 2; break;
+    case R_CUE_REPLACE: s.cue_import_mode = 1; break;
+    case R_CUE_ADD: s.cue_import_mode = 2; break;
+    case R_CUE_IGNORE: s.cue_import_mode = 0; break;
     case R_NUMBERED_FIRST: s.sort_numbered_first = !s.sort_numbered_first; break;
     case R_RG_EN: s.replaygain_enabled = !s.replaygain_enabled; break;
     case R_RG_ANALYSE: s.replaygain_analyse_on_fly = !s.replaygain_analyse_on_fly; break;
@@ -445,6 +457,8 @@ void layout_dialog(OptionsState* state)
     }
     {
         const int card = begin_card(left_x, y_left, L"SYSTEM");
+        add_segmented(card, left_x, y_left, L"Cue sheets", R_CUE_REPLACE, R_CUE_ADD,
+                      R_CUE_IGNORE);
         add_toggle(card, left_x, y_left, R_TRAY, L"Show tray icon",
                    L"Keep the LightMusic icon in the system tray.");
         add_toggle(card, left_x, y_left, R_SHORTCUT_START, L"Start menu shortcut",

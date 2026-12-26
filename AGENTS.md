@@ -63,7 +63,8 @@ This repo is self-contained: these rules apply in any clone, on any machine, wit
   - `m3u.*` - M3U8 parse/format.
   - `cue.*` - cue sheet parse (FILE/TRACK/INDEX 01) and scan-time expansion
     into virtual segment tracks (`#cueNN` fragment paths + `cue_start_sec`/
-    `cue_end_sec` on Track). Mode is `cue_import_mode` in config.ini:
+    `cue_end_sec` on Track). Mode is `cue_import_mode` in config.ini
+    (Options > System > Cue sheets segmented control; changing it rescans):
     1 = replace covered files (default), 2 = add alongside, 0 = ignore.
     The library cache always stores physical tracks; segments re-derive
     per scan. Playback resolves the real file, seeks to the segment start

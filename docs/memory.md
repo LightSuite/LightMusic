@@ -26,12 +26,17 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   seeks to segment start after open, App timer advances at segment end,
   transport/seek are segment-relative, artwork cache normalizes cue
   paths, M3U export writes the real file. Setting `cue_import_mode`
-  (0 ignore / 1 replace default / 2 add) in config.ini; no Options UI yet.
+  (0 ignore / 1 replace default / 2 add) in config.ini + Options segmented
+  control (System card; changing it rescans).
   Tasking note: F:\SoulseekQt scan slowness was NOT investigated (user
   deferred it to another agent; cue-covered files re-inspect per scan
   because snapshot virtuals are skipped in the worker cache index).
-  Verified: `TEST_OK` + `BUILD_OK` (see session report); live playback
-  of a real Soulseek cue pending user test.
+  Verified: `TEST_OK 3099 checks` + `BUILD_OK`; live with a temp root
+  holding one real Soulseek cue+MP3 (hardlinks): scan expanded 1 physical
+  file to exactly 10 segments, playback logged `open ok` + `seek to
+  2703s` (segment INDEX), a 96% seek landed at 3071s, and playback stopped
+  at the segment end (3088s) — replay re-seeked to the segment start.
+  Full-library scan expanded 241 sheets.
 
 - 2026-12-26 (sidebar order, search cache, refresh button, caret blink) —
   Sidebar order per user spec: Local = LIBRARY (All Tracks + Liked Songs),
