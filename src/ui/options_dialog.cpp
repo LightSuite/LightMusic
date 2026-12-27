@@ -13,13 +13,19 @@
 #include "app_icon.h"
 #include "dialog_chrome.h"
 #include "gfx.h"
+#include "platform/util.h"
 #include "shell_integration.h"
 #include "text.h"
 #include "themed_edit.h"
 
 namespace {
 
-constexpr wchar_t kOptionsClass[] = L"LightMusic.OptionsWindow";
+// Distinct in dev mode so App's FindWindow cannot raise the installed
+// app's Options window (and vice versa).
+const wchar_t* options_class()
+{
+    return lm_dev_mode() ? L"LightMusic-DEV.OptionsWindow" : L"LightMusic.OptionsWindow";
+}
 constexpr UINT kAssocRefreshMessage = WM_APP + 41;
 constexpr int kAssocCount = 10;
 const wchar_t* const kAssocExts[kAssocCount] = {
@@ -47,6 +53,7 @@ enum RowId {
     R_CUE_IGNORE,
     R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
     R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
+    R_AUTOPLAY_YT,
     R_NONE = -1,
 };
 
@@ -82,7 +89,7 @@ struct Card {
 
 // Logical dialog geometry (see layout_dialog for the two-column grid).
 constexpr int kWinW = 760;
-constexpr int kWinH = 600;
+constexpr int kWinH = 646;
 constexpr int kCaptionH = 36;
 constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
@@ -130,6 +137,10 @@ struct OptionsState {
     RECT rc_assoc_desc{};
     RECT rc_hint{};
     HICON caption_icon = nullptr;
+    // Windowless render size (tests harness only): when hwnd is null,
+    // layout/paint use these instead of GetClientRect.
+    int render_w = 0;
+    int render_h = 0;
 };
 
 int S_of(const OptionsState* state, int v)
@@ -215,6 +226,7 @@ bool row_checked(const OptionsState* state, int id)
     case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
     case R_RG_USE_TAGS: return s.replaygain_use_tags;
     case R_RG_ALBUM: return s.replaygain_album_source;
+    case R_AUTOPLAY_YT: return s.autoplay_youtube;
     case R_TRAY: return s.tray_enabled;
     case R_SHORTCUT_START: return state->shortcut_start;
     case R_SHORTCUT_DESKTOP: return state->shortcut_desktop;
@@ -242,6 +254,7 @@ void toggle_row(OptionsState* state, int id)
     case R_RG_ANALYSE: s.replaygain_analyse_on_fly = !s.replaygain_analyse_on_fly; break;
     case R_RG_USE_TAGS: s.replaygain_use_tags = !s.replaygain_use_tags; break;
     case R_RG_ALBUM: s.replaygain_album_source = !s.replaygain_album_source; break;
+    case R_AUTOPLAY_YT: s.autoplay_youtube = !s.autoplay_youtube; break;
     case R_TRAY: s.tray_enabled = !s.tray_enabled; break;
     case R_SHORTCUT_START: state->shortcut_start = !state->shortcut_start; break;
     case R_SHORTCUT_DESKTOP: state->shortcut_desktop = !state->shortcut_desktop; break;
@@ -288,9 +301,12 @@ void set_edit_text_quiet(OptionsState* state, HWND edit, const std::wstring& tex
 
 void layout_dialog(OptionsState* state)
 {
-    RECT cr{};
-    GetClientRect(state->hwnd, &cr);
-    const int w = cr.right - cr.left;
+    int w = state->render_w;
+    if (state->hwnd) {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        w = cr.right - cr.left;
+    }
     auto S = [state](int v) { return S_of(state, v); };
 
     state->rows.clear();
@@ -445,6 +461,8 @@ void layout_dialog(OptionsState* state)
                    L"Finer volume control at low levels.");
         add_edit_row(card, left_x, y_left, RowKind::EditToggle, R_FADE_EN, L"Fade between tracks",
                      L"Fade out and in on track change.", L"sec", true, true);
+        add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Autoplay similar (YouTube)",
+                   L"Keep playing YouTube's similar mix when the queue ends.");
         end_card(card, y_left);
     }
     {
@@ -736,10 +754,14 @@ void set_zoom_live(OptionsState* state, int zoom)
 
 void paint_dialog(OptionsState* state, HDC dc)
 {
-    RECT cr{};
-    GetClientRect(state->hwnd, &cr);
-    const int w = cr.right - cr.left;
-    const int h = cr.bottom - cr.top;
+    int w = state->render_w;
+    int h = state->render_h;
+    if (state->hwnd) {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        w = cr.right - cr.left;
+        h = cr.bottom - cr.top;
+    }
     if (w <= 0 || h <= 0)
         return;
     Canvas canvas;
@@ -847,6 +869,34 @@ void paint_dialog(OptionsState* state, HDC dc)
             const bool focused = edit_index >= 0 && state->edits[edit_index] &&
                                  GetFocus() == state->edits[edit_index];
             paint_edit_frame(canvas, theme, row.edit_frame, focused, S(4));
+            if (!state->hwnd) {
+                // Windowless render: the real EDIT child does not exist, so
+                // draw its committed value inside the frame (same inset the
+                // real child gets in layout_dialog).
+                std::wstring value;
+                switch (row.id) {
+                case R_FADE_EN:
+                    value = format_int(state->working.fade_seconds);
+                    break;
+                case R_RG_DEFAULT:
+                    value = format_double(state->working.replaygain_default_db);
+                    break;
+                case R_RG_ANALYSE:
+                    value = format_double(state->working.replaygain_preamp_analyse_db);
+                    break;
+                case R_RG_USE_TAGS:
+                    value = format_double(state->working.replaygain_preamp_tags_db);
+                    break;
+                default:
+                    break;
+                }
+                if (!value.empty()) {
+                    const RECT tr{ row.edit_frame.left + S(8), row.edit_frame.top,
+                                   row.edit_frame.right - S(8), row.edit_frame.bottom };
+                    canvas.text(state->fonts.body, value, tr, DT_LEFT | DT_END_ELLIPSIS,
+                                enabled ? theme.text : style_disabled(theme));
+                }
+            }
             const wchar_t* suffix = row.id == R_FADE_EN ? L"sec" : L"dB";
             canvas.text(state->fonts.small, suffix, row.suffix_rect, DT_RIGHT,
                         enabled ? theme.text2 : style_disabled(theme));
@@ -1210,7 +1260,7 @@ void register_options_class()
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     wc.hIcon = LoadIconW(wc.hInstance, MAKEINTRESOURCEW(101));
     wc.hIconSm = wc.hIcon;
-    wc.lpszClassName = kOptionsClass;
+    wc.lpszClassName = options_class();
     RegisterClassExW(&wc);
     registered = true;
 }
@@ -1299,7 +1349,7 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
         y = work.top + ((work.bottom - work.top) - h) / 2;
     }
 
-    HWND hwnd = CreateWindowExW(0, kOptionsClass, L"Options", kOptionsStyle, x, y, w, h, owner,
+    HWND hwnd = CreateWindowExW(0, options_class(), L"Options", kOptionsStyle, x, y, w, h, owner,
                                 nullptr, instance, &state);
     if (!hwnd) {
         if (state.caption_icon)

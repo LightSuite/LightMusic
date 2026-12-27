@@ -7,10 +7,13 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
 # Fail fast with a clear message instead of a linker permission error when
-# the running app holds LightMusic.exe open.
-$running = Get-Process -Name LightMusic -ErrorAction SilentlyContinue
+# the build output itself is running. The installed app (different path)
+# does not lock build\LightMusic.exe and must not block parallel DEV work.
+$buildExePath = Join-Path $root 'build\LightMusic.exe'
+$running = Get-Process -Name LightMusic -ErrorAction SilentlyContinue |
+    Where-Object { $_.Path -eq $buildExePath }
 if ($running) {
-    Write-Host "error: LightMusic.exe is running (pid $($running[0].Id)). Close the app before building."
+    Write-Host "error: build\LightMusic.exe is running (pid $($running[0].Id)). Close it before building."
     exit 1
 }
 
@@ -121,7 +124,23 @@ $guiOnlySources = @(
 
 $testOnlySources = @(
     Get-ChildItem 'src\tests\*.cpp' -File
+    # UI objects the tray-panel/dialogs render modes (tests only) paint
+    # with; the same .o files the app links, so nothing is compiled twice.
+    # options_dialog.cpp is deliberately absent: render_dialogs.cpp
+    # unity-includes it, so linking its .o too would duplicate symbols.
+    Get-Item 'src\ui\gfx.cpp', 'src\ui\text.cpp', 'src\ui\theme.cpp', 'src\ui\cover_art.cpp',
+             'src\ui\dialog_chrome.cpp', 'src\ui\themed_edit.cpp', 'src\ui\app_icon.cpp'
 ) | ForEach-Object { $_.FullName.Replace($root + '\', '') } | Sort-Object -Unique
+# The main-window render mode (tests only) paints the real MainWindow/App
+# code, so the tests exe also links the GUI/App objects (the same .o files
+# the app links, compiled once). Excluded: src\main.cpp (the tests exe has
+# its own entry point), src\ui\tray_panel.cpp (unity-included by
+# render_tray_panel.cpp) and src\ui\options_dialog.cpp (unity-included by
+# render_dialogs.cpp); linking those .o files would duplicate symbols.
+$guiForTests = @(
+    $guiOnlySources | Where-Object { $_ -notin @('src\main.cpp', 'src\ui\tray_panel.cpp', 'src\ui\options_dialog.cpp') }
+)
+$testOnlySources = @($testOnlySources + $guiForTests | Sort-Object -Unique)
 
 # Resource object (only when the .rc or any referenced resource input changed).
 $resObj = 'build\LightMusic.res'
@@ -186,6 +205,14 @@ if (Test-NeedsLink $exe $guiObjects (@($stbObj, 'build\LightMusic.res') + $third
     if ($LASTEXITCODE -ne 0) { exit 1 }
 } else {
     Write-Host 'app up to date'
+}
+
+# DEV copy: same binary, detected at startup by exe name / --dev and run with
+# isolated data + identity next to the installed app.
+try {
+    Copy-Item $exe 'build\LightMusic-DEV.exe' -Force
+} catch {
+    Write-Host "warning: could not refresh build\LightMusic-DEV.exe (running?): $($_.Exception.Message)"
 }
 
 $testExe = 'build\LightMusic-tests.exe'

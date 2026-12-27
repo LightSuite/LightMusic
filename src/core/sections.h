@@ -38,3 +38,18 @@ struct TrackSectionSpan {
 
 std::vector<TrackSectionSpan> build_track_sections(const std::vector<Track>& tracks,
                                                    const SmartViewOptions& options = {});
+
+// Queue group header rule (queue panel and Player queue only; the library
+// folder sections above keep their folder/leaf labels): a header shows
+// only for a local file track with a real, non-blank album tag. YouTube
+// tracks (album is a synthetic playlist title), radio stations (stream
+// paths) and untagged local tracks never show one -- and never an
+// "Unknown album" fallback. Label is "Artist - Album" when an effective
+// artist (artist tag, else album_artist) is present, else the album.
+struct QueueGroup {
+    bool show = false;
+    std::wstring key;   // folded artist + album; empty when not shown
+    std::wstring label; // empty when not shown
+};
+
+QueueGroup queue_group_for_track(const Track& track);

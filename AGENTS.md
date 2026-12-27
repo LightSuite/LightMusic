@@ -29,6 +29,7 @@ on conflict fix the lower copy in the same task.
   paint pipeline, `layout()` (details: engineering skill).
 - **Git/language:** never commit/push/tag/publish unless explicitly
   asked. Conventional Commits, English. Chat Spanish; artifacts English.
+- **Checkpoints:** after each phase-2 delivery run `scripts\checkpoint.ps1 take -Problem "<one line>"` (parent session, local/mechanical only, never auto-approve; restore with no ref only lists). If the script fails, report it and do not improvise git plumbing.
 - **Verification by phase:** iterating = compile only
   (`scripts\build.bat skip-tests`) + pure test exe when pure logic
   changed. Full gate (complete build, full tests, installer/sandbox,
@@ -45,6 +46,7 @@ on conflict fix the lower copy in the same task.
 |---|---|
 | `scripts\build.bat` | Build app + tests + setup, run tests (`TEST_OK`, `BUILD_OK`); `skip-tests` = compile only |
 | `build\LightMusic.exe` / `--minimized` | Launch / start hidden in tray |
+| `build\LightMusic-DEV.exe` / `--dev --minimized` | Agent sandbox (see DEV below) |
 | `build\LightMusic-tests.exe` | Pure logic + decoder smoke tests |
 | `build\LightMusicSetup.exe` | Installer UI (elevates on Install); `--uninstall` opens uninstaller |
 | `build\LightMusicSetup.exe --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch]` | Silent install for QA/sandbox |
@@ -52,6 +54,29 @@ on conflict fix the lower copy in the same task.
 
 Versioning single source: `src\app_version.h` (bump only it; release
 script syncs both manifests). Details: release skill.
+
+## DEV sandbox (agent build — never the prod copy)
+
+`build\LightMusic-DEV.exe` is the agents' own sandbox: same binary as
+`build\LightMusic.exe`, detected at startup by exe name (`-DEV.`) or
+`--dev`. It is fully isolated from the installed app the user runs and
+listens to: data under `%APPDATA%`/`%LOCALAPPDATA%\LightMusic-DEV`,
+distinct window class/mutex/AppUserModelID, title/caption
+`LightMusic v<version> (DEV)`, volume forced to 1 at startup, and no
+LightLink, file associations, shortcuts or first-launch seeding (guards
+in `shell_integration` + `App::init`).
+
+- Agents MAY launch/rebuild/close the DEV copy freely, minimized
+  (`build\LightMusic-DEV.exe --minimized`), to test UX/UI behavior and
+  pixel rendering in parallel with the prod app.
+- The installed prod copy (`%ProgramFiles%\LightMusic`) is NEVER
+  touched — no launch/close/kill/replace — until an explicit release.
+- The build guard only blocks when `build\LightMusic.exe` itself runs;
+  the installed app running its music must not block builds.
+- Windowless interaction QA (no visible window, no synthetic input on
+  the live session) runs in `build\LightMusic-tests.exe` with fake
+  state; any accidental settings write then lands in the DEV folders
+  because the harness sets dev mode first (`lm_set_dev_mode(true)`).
 
 ## Architecture map
 

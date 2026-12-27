@@ -11,6 +11,7 @@
 #include <commctrl.h>
 
 #include "platform/action_log.h"
+#include "platform/util.h"
 #include "app.h"
 #include "main_window.h"
 #include "text.h"
@@ -55,21 +56,31 @@ void enable_per_monitor_dpi()
         set_aware();
 }
 
+// A renamed copy (LightMusic-DEV.exe) runs in dev mode even without --dev.
+bool exe_name_is_dev()
+{
+    wchar_t buf[MAX_PATH * 2] = {};
+    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (len == 0)
+        return false;
+    std::wstring name(buf, len);
+    for (wchar_t& c : name) {
+        if (c >= L'a' && c <= L'z')
+            c = static_cast<wchar_t>(c - L'a' + L'A');
+    }
+    return name.find(L"-DEV.") != std::wstring::npos;
+}
+
 } // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
     enable_per_monitor_dpi();
     ComScope com;
-    // Explicit AppUserModelID: without a shortcut the taskbar then takes the
-    // button icon from the window (WM_SETICON/class icon) instead of the exe
-    // file icon, so the theme-recoloured icon reaches the taskbar button.
-    SetCurrentProcessExplicitAppUserModelID(L"LightSuite.LightMusic");
-    INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_STANDARD_CLASSES };
-    InitCommonControlsEx(&controls);
 
     bool start_minimized = false;
     bool start_silent = false;
+    bool dev_mode = exe_name_is_dev();
     std::vector<std::wstring> open_paths;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
@@ -79,17 +90,61 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
                 start_minimized = true;
             } else if (wcscmp(argv[i], L"--silent") == 0) {
                 start_silent = true;
+            } else if (wcscmp(argv[i], L"--dev") == 0) {
+                dev_mode = true;
             } else if (argv[i][0] != L'-') {
                 open_paths.emplace_back(argv[i]);
             }
         }
         LocalFree(argv);
     }
+    // Dev mode must be known before any data path, identity or window-class
+    // lookup: it swaps in isolated folders/names so a DEV instance can run
+    // beside the installed app without touching its data or registration.
+    lm_set_dev_mode(dev_mode);
 
-    HANDLE mutex = CreateMutexW(nullptr, TRUE, L"Local\\LightMusic.SingleInstance");
+    if (dev_mode) {
+        // Fail closed: a DEV instance whose isolated folders cannot be
+        // resolved must abort here, never fall back to the installed app's
+        // %APPDATA% data. (Class/mutex failures surface the same way below:
+        // mutex creation is checked, and window creation failure exits 1.)
+        const std::wstring roaming = app_data_dir();
+        const std::wstring local = local_app_data_dir();
+        const auto ends_dev = [](const std::wstring& dir) {
+            const std::wstring leaf = L"LightMusic-DEV";
+            return dir.size() >= leaf.size() &&
+                   dir.compare(dir.size() - leaf.size(), leaf.size(), leaf) == 0;
+        };
+        if (!ends_dev(roaming) || !ends_dev(local)) {
+            MessageBoxW(nullptr,
+                        L"LightMusic DEV could not resolve its isolated data folders. "
+                        L"Aborting instead of touching the installed app's data.",
+                        L"LightMusic DEV", MB_ICONERROR | MB_OK);
+            return 1;
+        }
+    }
+
+    // Explicit AppUserModelID: without a shortcut the taskbar then takes the
+    // button icon from the window (WM_SETICON/class icon) instead of the exe
+    // file icon, so the theme-recoloured icon reaches the taskbar button.
+    SetCurrentProcessExplicitAppUserModelID(
+        dev_mode ? L"LightSuite.LightMusic-DEV" : L"LightSuite.LightMusic");
+    INITCOMMONCONTROLSEX controls{ sizeof(controls), ICC_STANDARD_CLASSES };
+    InitCommonControlsEx(&controls);
+
+    HANDLE mutex = CreateMutexW(nullptr, TRUE,
+                                dev_mode ? L"Local\\LightMusic-DEV.SingleInstance"
+                                         : L"Local\\LightMusic.SingleInstance");
+    if (dev_mode && !mutex) {
+        MessageBoxW(nullptr,
+                    L"LightMusic DEV could not create its single-instance mutex. "
+                    L"Aborting instead of risking the installed app's instance.",
+                    L"LightMusic DEV", MB_ICONERROR | MB_OK);
+        return 1;
+    }
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         const UINT show_message = app_show_main_message();
-        HWND existing = FindWindowW(MainWindow::kClassName, nullptr);
+        HWND existing = FindWindowW(MainWindow::class_name(), nullptr);
         if (existing && show_message && !start_silent) {
             if (IsIconic(existing))
                 ShowWindow(existing, SW_RESTORE);

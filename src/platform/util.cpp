@@ -17,6 +17,8 @@
 
 namespace {
 
+bool g_dev_mode = false;
+
 bool dir_exists_raw(const std::wstring& path)
 {
     DWORD attrs = GetFileAttributesW(path.c_str());
@@ -71,6 +73,21 @@ std::wstring exe_dir()
     return std::wstring();
 }
 
+void lm_set_dev_mode(bool dev)
+{
+    g_dev_mode = dev;
+}
+
+bool lm_dev_mode()
+{
+    return g_dev_mode;
+}
+
+const wchar_t* lm_data_folder_name()
+{
+    return g_dev_mode ? L"LightMusic-DEV" : L"LightMusic";
+}
+
 std::wstring app_data_dir()
 {
     std::wstring base;
@@ -98,7 +115,7 @@ std::wstring app_data_dir()
     if (base.empty())
         return std::wstring();
 
-    std::wstring dir = join_path(base, L"LightMusic");
+    std::wstring dir = join_path(base, lm_data_folder_name());
     if (!ensure_dir(dir))
         return std::wstring();
     return dir;
@@ -126,7 +143,7 @@ std::wstring local_app_data_dir()
     }
     if (base.empty())
         return std::wstring();
-    std::wstring dir = join_path(base, L"LightMusic");
+    std::wstring dir = join_path(base, lm_data_folder_name());
     if (!ensure_dir(dir))
         return std::wstring();
     return dir;

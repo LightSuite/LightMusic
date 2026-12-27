@@ -1,6 +1,7 @@
 #include "main_window.h"
 #include "app_icon.h"
 #include "platform/action_log.h"
+#include "platform/util.h"
 #include "themed_menu.h"
 
 #include <algorithm>
@@ -217,6 +218,17 @@ UINT taskbar_created_message()
 
 } // namespace
 
+const wchar_t* MainWindow::class_name()
+{
+    return lm_dev_mode() ? L"LightMusic-DEV.MainWindow" : L"LightMusic.MainWindow";
+}
+
+std::wstring MainWindow::window_title()
+{
+    return std::wstring(L"LightMusic v" LIGHTMUSIC_VERSION_WIDE) +
+           (lm_dev_mode() ? L" (DEV)" : L"");
+}
+
 void MainWindow::create(App* app, HINSTANCE instance)
 {
     app_ = app;
@@ -252,7 +264,7 @@ void MainWindow::create(App* app, HINSTANCE instance)
                                     : static_cast<HICON>(LoadImageW(instance, MAKEINTRESOURCEW(101), IMAGE_ICON,
                                                                     class_small_px, class_small_px, LR_DEFAULTCOLOR));
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = kClassName;
+    wc.lpszClassName = class_name();
     RegisterClassExW(&wc);
 
     recreate_fonts();
@@ -311,7 +323,7 @@ void MainWindow::create(App* app, HINSTANCE instance)
         y = std::clamp<int>(st.window_y, work.top, work.bottom - outer_h);
     }
 
-    hwnd_ = CreateWindowExW(0, kClassName, L"LightMusic v" LIGHTMUSIC_VERSION_WIDE, style, x, y,
+    hwnd_ = CreateWindowExW(0, class_name(), window_title().c_str(), style, x, y,
                             outer_w, outer_h, nullptr, nullptr, instance, this);
     if (!hwnd_) {
         destroy_fonts();
@@ -559,7 +571,8 @@ void MainWindow::layout()
     rc_caption_min_ = { std::max(0, W - 3 * cap_btn_w), 0, std::max(0, W - 2 * cap_btn_w),
                         caption_h };
     // Player / Library switch in the caption, left of minimize with a wide
-    // 32 logical px gap so window buttons are hard to hit by mistake.
+    // 32 logical px gap (the options gear sits in it, right of the switch)
+    // so window buttons are hard to hit by mistake.
     const int switch_gap = s(32);
     const int switch_h = s(24);
     const SIZE player_sz = text_measure(fonts_.button, L"Player");
@@ -571,14 +584,63 @@ void MainWindow::layout()
                          (caption_h + switch_h) / 2 };
     const int cap_title_left =
         rc_caption_icon_.right + MulDiv(kCaptionIconTitleGapLogical, dpi_, 96);
+    // Optional LightAPO chip in the caption bar, left of the Player/Library
+    // switch (only when LightAPO is installed; hidden when the caption has
+    // no room for it). The chip uses the switch font (fonts_.button). At
+    // narrow widths (<= 960 logical px) or when the full label does not fit
+    // beside the title, the chip shortens to its EQ state before it can
+    // crowd the title or the caption buttons. The options gear sits
+    // immediately right of the switch, inside its gap to minimize.
+    rc_chip_ = RECT{};
+    chip_text_.clear();
+    {
+        const int caption_gap = s(12);
+        const int chip_right = static_cast<int>(rc_caption_mode_.left) - caption_gap;
+        if (app_->lightapo().installed) {
+            const bool narrow = W <= s(960);
+            std::wstring full_text = app_->lightapo_chip_text();
+            const std::wstring short_text =
+                app_->lightapo_chip_active() ? L"EQ On" : L"EQ Off";
+            auto chip_desired_w = [this](const std::wstring& text) {
+                const SIZE chip_sz = text_measure(fonts_.button, text);
+                return std::clamp<int>(static_cast<int>(chip_sz.cx) + s(24), s(48), s(320));
+            };
+            const int full_w = chip_desired_w(full_text);
+            const int short_w = chip_desired_w(short_text);
+            const int avail_w = chip_right - cap_title_left - s(12);
+            std::wstring chosen;
+            int chosen_w = 0;
+            if (!narrow && full_w <= avail_w) {
+                chosen = full_text;
+                chosen_w = full_w;
+            } else if (short_w <= avail_w) {
+                chosen = short_text;
+                chosen_w = short_w;
+            }
+            if (!chosen.empty()) {
+                chip_text_ = chosen;
+                rc_chip_ = { chip_right - chosen_w, (caption_h - switch_h) / 2, chip_right,
+                             (caption_h + switch_h) / 2 };
+            }
+        }
+        const int gear_w = switch_h;
+        const int gear_left =
+            std::max(switch_right, static_cast<int>(rc_caption_min_.left) - s(4) - gear_w);
+        rc_options_ = { gear_left, (caption_h - switch_h) / 2, gear_left + gear_w,
+                        (caption_h + switch_h) / 2 };
+    }
+    const int caption_controls_left =
+        rc_chip_.right > rc_chip_.left ? rc_chip_.left : rc_caption_mode_.left;
     const int cap_title_right = std::max(
         static_cast<int>(cap_title_left),
         std::min(static_cast<int>(rc_caption_min_.left) -
                      MulDiv(kCaptionTitleRightGapLogical, dpi_, 96),
-                 static_cast<int>(rc_caption_mode_.left) - s(12)));
+                 caption_controls_left - s(12)));
     rc_caption_title_ = { cap_title_left, 0, std::max(cap_title_left, cap_title_right),
                           caption_h };
-    rc_toolbar_ = { 0, caption_h, W, caption_h + s(56) };
+    // Player mode has no toolbar contents any more (the gear moved to the
+    // caption): drop the empty strip so the body starts at the caption.
+    rc_toolbar_ = { 0, caption_h, W, caption_h + (player ? 0 : s(56)) };
     rc_transport_ = { 0, H - s(92), W, H };
     const int body_top = rc_toolbar_.bottom;
     const int body_bottom = std::max<int>(body_top, rc_transport_.top);
@@ -686,25 +748,11 @@ void MainWindow::layout()
         left_group_right = rc_btn_rescan_.right;
     }
 
-    rc_options_ = { W - s(16) - s(32), cy - s(15), W - s(16), cy + s(15) };
+    // The options gear now lives in the caption bar (see rc_options_ above);
+    // the search field keeps its previous right anchor so the Library
+    // toolbar layout is unchanged.
     const int gap = s(12);
-    int right_cursor = rc_options_.left - gap;
-
-    rc_chip_ = RECT{};
-    int chip_w = 0;
-    if (app_->lightapo().installed) {
-        const std::wstring chip_text = app_->lightapo_chip_text();
-        const SIZE chip_sz = text_measure(fonts_.small_strong, chip_text);
-        const int desired_w =
-            std::clamp<int>(static_cast<int>(chip_sz.cx) + s(24), s(90), s(320));
-        const int min_left = left_group_right + s(16) + (player ? 0 : s(120)) + s(16);
-        const int max_chip = right_cursor - gap - min_left;
-        if (max_chip >= s(48)) {
-            chip_w = std::min(desired_w, max_chip);
-            rc_chip_ = { right_cursor - chip_w, cy - s(14), right_cursor, cy + s(14) };
-            right_cursor = rc_chip_.left - gap;
-        }
-    }
+    const int right_cursor = W - s(16) - s(32) - gap;
 
     if (!player) {
         const auto scale = [this](int logical) { return s(logical); };
@@ -712,7 +760,7 @@ void MainWindow::layout()
         const int min_search = s(120);
         // Final search-field placement (all views): fixed length, centered
         // in the free toolbar space between the left button group and the
-        // chip/gear cluster. It deliberately does NOT follow the resizable
+        // toolbar's right edge. It deliberately does NOT follow the resizable
         // side panes — sidebar drags never move it; only window resizes do.
         const int avail_left = left_group_right + search_gap;
         const int avail_w = std::max(0, right_cursor - avail_left);
@@ -1518,16 +1566,15 @@ void MainWindow::sync_sidebar()
 {
     if (!app_)
         return;
-    const ViewMode view_mode = app_->view_mode();
-    if (!has_last_sidebar_view_mode_ ||
-        static_cast<int>(view_mode) != last_sidebar_view_mode_) {
-        has_last_sidebar_view_mode_ = true;
-        last_sidebar_view_mode_ = static_cast<int>(view_mode);
-        SidebarTab wanted = SidebarTab::Local;
-        if (view_mode == ViewMode::Radio || view_mode == ViewMode::RadioSearch)
-            wanted = SidebarTab::Radio;
-        else if (view_mode == ViewMode::YouTubePlaylist || view_mode == ViewMode::YouTubeSearch)
-            wanted = SidebarTab::YouTube;
+    // Tab follows the concrete view kind (collection lists included):
+    // a YouTube breadcrumb jump to a FavGroups/FavGroupPlaylists list must
+    // keep the YouTube tab, not fall back to Local.
+    const TabViewMemory snap = app_->snapshot_current_view();
+    const int wanted_idx = tab_index_for_kind(snap.kind, snap.collection_kind);
+    if (!has_last_sidebar_tab_ || wanted_idx != last_sidebar_tab_) {
+        has_last_sidebar_tab_ = true;
+        last_sidebar_tab_ = wanted_idx;
+        const SidebarTab wanted = static_cast<SidebarTab>(wanted_idx);
         if (sidebar_.tab() != wanted) {
             sidebar_playlist_anchor_valid_ = false;
             sidebar_folder_anchor_path_.clear();
@@ -2515,7 +2562,18 @@ void MainWindow::invalidate_toolbar(bool relayout)
         return;
     if (relayout)
         layout();
-    InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+    if (rc_toolbar_.bottom > rc_toolbar_.top)
+        InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
+    else
+        InvalidateRect(hwnd_, &rc_caption_, FALSE); // Player: scanning bar rides the caption edge
+}
+
+void MainWindow::invalidate_caption()
+{
+    if (!hwnd_)
+        return;
+    layout();
+    InvalidateRect(hwnd_, &rc_caption_, FALSE);
 }
 
 void MainWindow::invalidate_header()
@@ -2550,12 +2608,12 @@ void MainWindow::invalidate_for_control(int id)
     case ID_RESCAN:
     case ID_SEARCH_CLEAR:
     case ID_SEARCH_REFRESH:
-    case ID_CHIP:
-    case ID_OPTIONS:
     case ID_YOUTUBE_SONGS:
     case ID_YOUTUBE_PLAYLISTS:
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         break;
+    case ID_OPTIONS:
+    case ID_CHIP:
     case ID_TOGGLE_PLAYER:
         InvalidateRect(hwnd_, &rc_caption_, FALSE);
         break;
@@ -2625,7 +2683,7 @@ void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
     }
     const bool active = hwnd_ && GetActiveWindow() == hwnd_;
     if (rc_caption_title_.right > rc_caption_title_.left) {
-        canvas.text(caption_font_, L"LightMusic v" LIGHTMUSIC_VERSION_WIDE, rc_caption_title_,
+        canvas.text(caption_font_, window_title().c_str(), rc_caption_title_,
                     DT_LEFT | DT_END_ELLIPSIS, active ? theme.text : theme.text2);
     }
     if (rc_caption_mode_.right > rc_caption_mode_.left) {
@@ -2638,6 +2696,34 @@ void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
                      hot ? theme.accent : theme.border);
         canvas.text(fonts_.button, app_->player_mode() ? L"Library" : L"Player",
                     rc_caption_mode_, DT_CENTER, theme.text);
+    }
+    // Optional LightAPO chip (only when LightAPO is installed), left of the
+    // Player/Library switch: same button chrome and font as that switch;
+    // the only difference is the label color (accent while EQ is on). The
+    // label is the one layout() chose (full text, or short EQ state when
+    // the caption is narrow), so paint never re-derives it.
+    if (app_->lightapo().installed && rc_chip_.right > rc_chip_.left && !chip_text_.empty()) {
+        const auto S = [&canvas](int v) { return canvas.s(v); };
+        const bool on = app_->lightapo_chip_active();
+        const bool hot = hover_id_ == ID_CHIP;
+        canvas.boxed(rc_chip_.left, rc_chip_.top, rc_chip_.right, rc_chip_.bottom,
+                     S(ui_metrics::kRadiusControl), style_neutral_fill(theme, hot, false),
+                     hot ? theme.accent : theme.border);
+        RECT tr = rc_chip_;
+        const int pad_x = canvas.s(10);
+        tr.left += pad_x;
+        tr.right -= pad_x;
+        canvas.text(fonts_.button, chip_text_, tr, DT_CENTER | DT_END_ELLIPSIS,
+                    on ? theme.accent : theme.text);
+    }
+    // Options gear in the caption bar, immediately left of the chip (or of
+    // the switch when LightAPO is absent), at the chip height.
+    if (rc_options_.right > rc_options_.left) {
+        const auto S = [&canvas](int v) { return canvas.s(v); };
+        const bool hot = hover_id_ == ID_OPTIONS;
+        const bool down = pressed_id_ == ID_OPTIONS && hot;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_options_, glyph::kSettings, hot,
+                                down, true, S(ui_metrics::kRadiusControl), true);
     }
     auto paint_button = [&](const RECT& r, int id, const wchar_t* glyph, bool close) {
         if (r.right <= r.left)
@@ -2664,10 +2750,14 @@ void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
 void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 {
     auto S = [&canvas](int v) { return canvas.s(v); };
-    canvas.fill_rect(rc_toolbar_.left, rc_toolbar_.top, rc_toolbar_.right, rc_toolbar_.bottom - 1,
-                     theme.bg);
-    canvas.fill_rect(rc_toolbar_.left, rc_toolbar_.bottom - 1, rc_toolbar_.right,
-                     rc_toolbar_.bottom, theme.border);
+    // Player mode has no toolbar strip (zero height at the caption bottom);
+    // only the scanning bar below still paints, on that same edge.
+    if (rc_toolbar_.bottom > rc_toolbar_.top) {
+        canvas.fill_rect(rc_toolbar_.left, rc_toolbar_.top, rc_toolbar_.right,
+                         rc_toolbar_.bottom - 1, theme.bg);
+        canvas.fill_rect(rc_toolbar_.left, rc_toolbar_.bottom - 1, rc_toolbar_.right,
+                         rc_toolbar_.bottom, theme.border);
+    }
 
     // Primary button: Add Folder (accent), Full workspace only.
     if (!app_->player_mode() && rc_btn_add_.right > rc_btn_add_.left) {
@@ -2774,22 +2864,6 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
     }
 
     paint_youtube_toggle(canvas, theme);
-
-    // Optional LightAPO chip (only when LightAPO is installed).
-    if (app_->lightapo().installed && rc_chip_.right > rc_chip_.left) {
-        const std::wstring text = app_->lightapo_chip_text();
-        const bool on = app_->lightapo_chip_active();
-        const bool hot = hover_id_ == ID_CHIP;
-        paint_chip_button(canvas, theme, fonts_.small_strong, rc_chip_, text, on, hot,
-                          S(ui_metrics::kRadiusChip), S(10));
-    }
-
-    // Options gear (far right of the toolbar).
-    if (rc_options_.right > rc_options_.left) {
-        const bool hot = hover_id_ == ID_OPTIONS;
-        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_options_, glyph::kSettings, hot,
-                                false, true, S(ui_metrics::kRadiusRound));
-    }
 
     // Indeterminate scanning bar along the toolbar's bottom edge: always
     // visible while a background scan runs (the "Scanning..." header text
@@ -3365,7 +3439,9 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     if (hits(rc_caption_))
         paint_caption(canvas, theme);
 
-    if (hits(rc_toolbar_))
+    // In Player mode the toolbar strip is gone; paint_toolbar then only
+    // draws the scanning bar on the caption's bottom edge.
+    if (hits(rc_toolbar_) || (player && app_->scanning() && hits(rc_caption_)))
         paint_toolbar(canvas, theme);
 
     if (show_library) {
@@ -3688,6 +3764,9 @@ void MainWindow::activate_transport(TransportControl control, POINT pt)
         if (!app_->player_mode())
             app_->toggle_playlist_sidebar();
         break;
+    case TransportControl::UpNext:
+        app_->show_queue_sidebar();
+        break;
     default: break;
     }
 }
@@ -3811,19 +3890,24 @@ void MainWindow::update_hover(POINT pt)
 
     // Playlist sidebar (rows, scrollbar).
     int new_playlist_row = -1;
+    int new_autoplay_row = -1;
     bool playlist_hot_scroll = false;
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
         const PlaylistHit ph = playlist_.hit_test(pt, app_->queue_count());
         if (ph.kind == PlaylistHit::Row)
             new_playlist_row = ph.row;
+        else if (ph.kind == PlaylistHit::AutoplayRow)
+            new_autoplay_row = ph.row;
         playlist_hot_scroll =
             ph.kind == PlaylistHit::Scrollbar || ph.kind == PlaylistHit::ScrollTrack;
     }
     if (new_playlist_row != hover_playlist_row_ ||
+        new_autoplay_row != playlist_.hover_autoplay() ||
         playlist_hot_scroll != playlist_scrollbar_hot_) {
         hover_playlist_row_ = new_playlist_row;
         playlist_scrollbar_hot_ = playlist_hot_scroll;
         playlist_.set_hover(new_playlist_row);
+        playlist_.set_hover_autoplay(new_autoplay_row);
         playlist_.set_scrollbar_active(playlist_hot_scroll, drag_ == DRAG_PLAYLIST_THUMB);
         if (hwnd_ && playlist_visible()) {
             const RECT rows_r = playlist_.rows_rect();
@@ -4138,24 +4222,9 @@ void MainWindow::on_mouse_down(POINT pt)
     // Player workspace: big cover toggles playback, liked chip mirrors row "+".
     if (app_->player_mode() && point_in(rc_now_playing_, pt)) {
         if (point_in(rc_player_liked_, pt)) {
-            const Track* current =
-                app_->radio_active()
-                    ? app_->current_radio_track()
-                    : (app_->queue_current_index() >= 0
-                           ? app_->queue_track(static_cast<size_t>(app_->queue_current_index()))
-                           : nullptr);
-            if (current) {
-                if (app_->is_track_liked(*current)) {
-                    // Open above the liked chip, left-aligned so the popover
-                    // extends right over the empty player pane instead of
-                    // dropping over the album art/bottom edge.
-                    POINT anchor{ rc_player_liked_.left, rc_player_liked_.top };
-                    ClientToScreen(hwnd_, &anchor);
-                    open_playlist_picker(*current, anchor, true);
-                } else {
-                    app_->add_tracks_to_liked_songs({ *current });
-                }
-            }
+            POINT anchor{ rc_player_liked_.left, rc_player_liked_.top };
+            ClientToScreen(hwnd_, &anchor);
+            toggle_current_liked(anchor);
             return;
         }
         if (point_in(rc_player_art_, pt))
@@ -4667,6 +4736,25 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         }
         const size_t count = app_->queue_count();
+        const int autoplay_add = playlist_.autoplay_add_button_at(pt, *app_);
+        if (autoplay_add >= 0) {
+            app_->promote_autoplay_row(autoplay_add);
+            return;
+        }
+        const int autoplay_like = playlist_.autoplay_like_button_at(pt, *app_);
+        if (autoplay_like >= 0) {
+            if (const Track* track =
+                    app_->autoplay_track_at(static_cast<size_t>(autoplay_like))) {
+                if (app_->is_track_liked(*track)) {
+                    POINT anchor{ pt.x, pt.y + s(12) };
+                    ClientToScreen(hwnd_, &anchor);
+                    open_playlist_picker(*track, anchor);
+                } else {
+                    app_->add_tracks_to_liked_songs({ *track });
+                }
+                return;
+            }
+        }
         const int like_row = playlist_.like_button_row_at(pt, *app_, count);
         if (like_row >= 0) {
             if (const Track* track = app_->queue_track(static_cast<size_t>(like_row))) {
@@ -4700,12 +4788,28 @@ void MainWindow::on_mouse_down(POINT pt)
             playlist_.set_selected(hit.row, count, false);
             drag_ = DRAG_PLAYLIST_ROW;
             drag_column_ = hit.row;
+            playlist_drag_autoplay_ = false;
             drag_start_x_ = pt.x;
             drag_start_y_ = pt.y;
             playlist_drag_started_ = false;
             playlist_drop_index_ = -1;
             SetCapture(hwnd_);
             invalidate_playlist();
+            return;
+        case PlaylistHit::AutoplayRow:
+            playlist_.set_selected_autoplay(hit.row);
+            drag_ = DRAG_PLAYLIST_ROW;
+            drag_column_ = hit.row;
+            playlist_drag_autoplay_ = true;
+            drag_start_x_ = pt.x;
+            drag_start_y_ = pt.y;
+            playlist_drag_started_ = false;
+            playlist_drop_index_ = -1;
+            SetCapture(hwnd_);
+            invalidate_playlist();
+            return;
+        case PlaylistHit::AutoplaySwitch:
+            app_->set_autoplay_enabled(!app_->autoplay_enabled());
             return;
         case PlaylistHit::Scrollbar:
             drag_ = DRAG_PLAYLIST_THUMB;
@@ -4863,8 +4967,15 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         const size_t count = app_->queue_count();
         if (playlist_.like_button_row_at(pt, *app_, count) >= 0)
             return;
+        if (playlist_.autoplay_add_button_at(pt, *app_) >= 0 ||
+            playlist_.autoplay_like_button_at(pt, *app_) >= 0)
+            return; // already acted on the first press
         const PlaylistHit hit = playlist_.hit_test(pt, count);
-        if (hit.kind == PlaylistHit::Row) {
+        if (hit.kind == PlaylistHit::AutoplayRow) {
+            playlist_.set_selected_autoplay(hit.row);
+            app_->play_autoplay_row(hit.row); // moves to my queue and plays
+            invalidate_playlist();
+        } else if (hit.kind == PlaylistHit::Row) {
             playlist_.set_selected(hit.row, count, false);
             app_->play_queue_row(hit.row);
             invalidate_playlist();
@@ -5280,7 +5391,25 @@ void MainWindow::on_mouse_up(POINT pt)
             app_->set_playlist_column_widths(playlist_.column_widths());
         } else if (finished == DRAG_PLAYLIST_ROW) {
             playlist_.set_drag_state(false, -1, -1);
-            if (playlist_started_saved && drag_column_saved >= 0 && playlist_drop_saved >= 0) {
+            if (playlist_drag_autoplay_) {
+                // Dropping an autoplay row over my queue promotes it there
+                // (at the drop position); releasing over the Autoplay
+                // section itself cancels.
+                const int count = static_cast<int>(app_->queue_count());
+                const RECT ah = playlist_.autoplay_header_rect();
+                const bool over_mine =
+                    playlist_drop_saved >= 0 &&
+                    (playlist_drop_saved < count ||
+                     (ah.right > ah.left && pt.y < ah.top));
+                if (playlist_started_saved && drag_column_saved >= 0 && over_mine) {
+                    const int qi = app_->promote_autoplay_row(drag_column_saved);
+                    if (qi >= 0 && playlist_drop_saved >= 0 && playlist_drop_saved < count &&
+                        playlist_drop_saved != qi)
+                        app_->move_queue_row(qi, playlist_drop_saved);
+                }
+                playlist_drag_autoplay_ = false;
+            } else if (playlist_started_saved && drag_column_saved >= 0 &&
+                       playlist_drop_saved >= 0) {
                 const int from = drag_column_saved;
                 const int drop = playlist_drop_saved;
                 const int to = drop > from ? drop - 1 : drop;
@@ -5538,6 +5667,10 @@ void MainWindow::playlist_remove_selected()
 {
     if (!app_)
         return;
+    if (playlist_.selected_autoplay() >= 0) {
+        app_->discard_autoplay_row(playlist_.selected_autoplay());
+        return;
+    }
     const int row = playlist_.selected();
     if (row >= 0 && row < static_cast<int>(app_->queue_count()))
         app_->remove_queue_row(row);
@@ -5763,7 +5896,9 @@ void MainWindow::on_key_down(WPARAM vk)
             playlist_move_selection(std::max(1, qcount));
             return;
         case VK_RETURN:
-            if (playlist_.selected() >= 0)
+            if (playlist_.selected_autoplay() >= 0)
+                app_->play_autoplay_row(playlist_.selected_autoplay());
+            else if (playlist_.selected() >= 0)
                 app_->play_queue_row(playlist_.selected());
             return;
         case VK_DELETE:
@@ -5978,7 +6113,12 @@ void MainWindow::on_rbutton_up(POINT pt)
         }
         const size_t count = app_->queue_count();
         const PlaylistHit hit = playlist_.hit_test(pt, count);
-        if (hit.kind == PlaylistHit::Row) {
+        if (hit.kind == PlaylistHit::AutoplayRow) {
+            playlist_active_ = true;
+            playlist_.set_selected_autoplay(hit.row);
+            invalidate_playlist();
+            show_autoplay_menu(screen, hit.row);
+        } else if (hit.kind == PlaylistHit::Row) {
             playlist_active_ = true;
             if (playlist_.selected() != hit.row)
                 playlist_.set_selected(hit.row, count, false);
@@ -6707,6 +6847,62 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     }
 }
 
+void MainWindow::show_autoplay_menu(POINT screen_pt, int row)
+{
+    if (!app_)
+        return;
+    const Track* track = app_->autoplay_track_at(static_cast<size_t>(row));
+    if (!track)
+        return;
+    const Track copy = *track;
+    const bool liked = app_->is_track_liked(copy);
+    const std::vector<YouTubePlaylist>& youtube_playlists = app_->youtube_playlists();
+
+    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_ADD_LIKED, CMD_COPY_LINK, CMD_DISCARD };
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs, { { L"Play", CMD_PLAY }, { L"Add to Queue", CMD_ADD_QUEUE } });
+    std::vector<ThemedMenuSpec> liked_group = {
+        { liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
+    };
+    liked_group.push_back(make_add_to_youtube_playlist_spec(youtube_playlists));
+    append_menu_group(specs, std::move(liked_group));
+    append_menu_group(specs,
+                      { make_submenu_spec(L"Share", { { L"Copy Link", CMD_COPY_LINK } }) });
+    append_menu_group(specs, { { L"Remove from Autoplay", CMD_DISCARD } });
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+
+    switch (cmd) {
+    case CMD_PLAY:
+        app_->play_autoplay_row(row);
+        break;
+    case CMD_ADD_QUEUE:
+        app_->promote_autoplay_row(row);
+        break;
+    case CMD_ADD_LIKED:
+        app_->toggle_track_liked_songs(copy);
+        break;
+    case CMD_COPY_LINK:
+        app_->copy_to_clipboard(
+            youtube_watch_url(youtube_video_id_from_path(copy.path)));
+        break;
+    case CMD_DISCARD:
+        app_->discard_autoplay_row(row);
+        break;
+    case kMenuNewYouTubePlaylist: {
+        const int index = prompt_create_youtube_playlist();
+        if (index >= 0)
+            app_->add_tracks_to_youtube_playlist(index, std::vector<Track>{ copy });
+        break;
+    }
+    default:
+        if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
+            app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
+                                                 std::vector<Track>{ copy });
+        }
+        break;
+    }
+}
+
 void MainWindow::show_column_menu(POINT screen_pt)
 {
     if (!app_)
@@ -7096,6 +7292,28 @@ void MainWindow::prompt_new_saved_playlist()
     const int index = prompt_create_saved_playlist();
     if (index >= 0)
         app_->open_saved_playlist(index);
+}
+
+void MainWindow::toggle_current_liked(POINT screen_chip_anchor)
+{
+    if (!app_)
+        return;
+    const Track* current =
+        app_->radio_active()
+            ? app_->current_radio_track()
+            : (app_->queue_current_index() >= 0
+                   ? app_->queue_track(static_cast<size_t>(app_->queue_current_index()))
+                   : nullptr);
+    if (!current)
+        return;
+    if (app_->is_track_liked(*current)) {
+        // Open above the liked chip, left-aligned so the popover extends
+        // right over the empty player pane instead of dropping over the
+        // album art/bottom edge.
+        open_playlist_picker(*current, screen_chip_anchor, true);
+    } else {
+        app_->add_tracks_to_liked_songs({ *current });
+    }
 }
 
 void MainWindow::open_playlist_picker(const Track& track, POINT screen_anchor,
@@ -7621,6 +7839,10 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         return IDC_ARROW;
     if (rc_caption_mode_.right > rc_caption_mode_.left && point_in(rc_caption_mode_, pt))
         return IDC_HAND;
+    if (rc_chip_.right > rc_chip_.left && point_in(rc_chip_, pt))
+        return IDC_HAND;
+    if (rc_options_.right > rc_options_.left && point_in(rc_options_, pt))
+        return IDC_HAND;
     if (point_in(rc_caption_, pt))
         return IDC_ARROW;
     if (app_->player_mode() && point_in(rc_now_playing_, pt)) {
@@ -7659,7 +7881,12 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         const size_t qcount = app_->queue_count();
         if (playlist_.like_button_row_at(pt, *app_, qcount) >= 0)
             return IDC_HAND;
+        if (playlist_.autoplay_like_button_at(pt, *app_) >= 0 ||
+            playlist_.autoplay_add_button_at(pt, *app_) >= 0)
+            return IDC_HAND;
         const PlaylistHit hit = playlist_.hit_test(pt, qcount);
+        if (hit.kind == PlaylistHit::AutoplaySwitch)
+            return IDC_HAND;
         if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack)
             return IDC_HAND;
         return IDC_ARROW;
@@ -7814,7 +8041,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 return HTBOTTOM;
         }
         if (point_in(rc_caption_, pt)) {
-            if (caption_button_at(pt) != 0 || point_in(rc_caption_mode_, pt))
+            if (caption_button_at(pt) != 0 || point_in(rc_caption_mode_, pt) ||
+                point_in(rc_chip_, pt) || point_in(rc_options_, pt))
                 return HTCLIENT;
             return HTCAPTION;
         }

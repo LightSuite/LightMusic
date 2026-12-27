@@ -374,24 +374,6 @@ inline void paint_toggle_button(Canvas& canvas, const Theme& theme, const RECT& 
                  on ? theme.accent : theme.border);
 }
 
-// Chip button (e.g. LightAPO status): active accent-tinted pill, inactive
-// bordered control pill, centered single-line label.
-inline void paint_chip_button(Canvas& canvas, const Theme& theme, const UiFont& font,
-                              const RECT& rect, const std::wstring& label, bool on, bool hot,
-                              int radius, int pad_x)
-{
-    if (on)
-        canvas.round_fill(rect.left, rect.top, rect.right, rect.bottom, radius,
-                          hot ? style_chip_hover(theme) : style_chip_bg(theme));
-    else
-        canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius,
-                     hot ? style_hover_fill(theme) : theme.control, theme.border);
-    RECT tr = rect;
-    tr.left += pad_x;
-    tr.right -= pad_x;
-    canvas.text(font, label, tr, DT_CENTER | DT_END_ELLIPSIS, on ? theme.accent : theme.text2);
-}
-
 // Ghost icon button (search clear, options gear, explorer Up): optional
 // hover/pressed fill without border or idle fill.
 inline void paint_ghost_icon_button(Canvas& canvas, const Theme& theme, const UiFont& font,

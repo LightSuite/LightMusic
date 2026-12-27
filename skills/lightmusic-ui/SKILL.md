@@ -13,8 +13,8 @@ Incomplete until the §12 gate passes or is reported not visually verified.
 
 | Zone | Contents | Notes |
 |---|---|---|
-| Caption bar | Title, `Player`/`Library` switch (Player mode only), min/max/close | Switch left of minimize (§9) |
-| Toolbar | Search box; YouTube `Songs \| Playlists` switch right of box, YouTube views only | Local filters live; YouTube/Radio search on Enter |
+| Caption bar | Title, LightAPO chip (installed only), `Player`/`Library` switch, options gear, min/max/close | Switch left of minimize (§9); chip left of the switch, click opens LightAPO; gear immediately right of the switch (inside its gap to minimize), both modes. Rest of the bar drags/maximizes on double-click |
+| Toolbar | Search box; YouTube `Songs \| Playlists` switch right of box, YouTube views only | Local filters live; YouTube/Radio search on Enter. Absent in Player mode (empty strip removed, body shifts up) |
 | Source sidebar | `Local \| Radio \| YouTube` tabs (fixed top), then that source's sections; only rows below tabs scroll | See §2 |
 | Pane header | Breadcrumb, back/forward, `Library \| Explorer` (local views only), view actions | Actions right-aligned, hidden when not applicable |
 | Main pane | Virtual track table or Player workspace | Sidebars yield first (§9) |
@@ -168,6 +168,28 @@ Destructive actions confirm once via `confirm_dialog`; renames use
   track is a YouTube track.
 - Playback errors call `skip_after_error()` (next row, queue-length
   guard against all-failing loops).
+- YouTube autoplay is a separate "Autoplay · similar to <seed>" section
+  below the user's queue (queue panel and Player), never rows inside
+  the user's queue: PlayQueue holds only user tracks, shuffle/repeat
+  act on them alone, and starting a fresh user queue clears the
+  section. Header count reads `N tracks` plus `· M autoplay` while
+  recommendations exist. The section header carries the ∞ marker and
+  the autoplay ON/OFF switch (same persisted `autoplay_youtube`
+  setting as Options; OFF drops pending recommendations without
+  interrupting playback). Generation: YouTube only (never radio or
+  local files), no Repeat mode, batches of 20 fetched when ≤5 remain,
+  excluding queued, already-listed, discarded (this session, max 200)
+  and recently played (last 50) tracks; a failed/empty fetch shows no
+  section and is not retried for the same seed track. Rows are
+  secondary text; the Liked `+`/✓ keeps its usual anchor and behavior,
+  and a hover-only Add-to-Queue icon sits immediately left of it:
+  `+` (or dragging the row onto my queue, or the row context menu)
+  promotes it to my queue, double-click promotes and plays it, and
+  Delete discards it for the session. At the natural/manual end of my
+  queue the first recommendation is promoted and plays. In the
+  transport bar a YouTube track's own `∞ Up next: <tema> ›` line
+  (click opens the queue) replaces the technical info; format and
+  sample-rate detail show only for local files.
 
 ## 7. Navigation
 
@@ -225,8 +247,11 @@ brings them back. Explorer default sort is Title, folders first.
 | Row states | Playing: accent title + rail + 3-bar EQ beside `#` (animated playing, frozen paused, absent stopped; `#` never replaced). Selected: stronger neutral fill (`selected > hover`); hover: subtle fill + `+`. Playing-row rail is exclusive — section headers get band + top border only, no rail |
 | Volume | 5-step snapping (drag/wheel), percentage pill while dragging and ~1.2s after |
 | Player switch | Caption bar, left of minimize, 32px gap; stacked layout below 860px window width |
+| LightAPO chip | Caption bar, 12px left of the Player switch, same height and font (button 12px 600) as the switch; absent LightAPO = no chip and no gap. Shortens to `EQ On`/`EQ Off` at <=960px window width or when the full label does not fit beside the title, before overlapping title/caption buttons |
+| Options gear | Caption bar, immediately right of the Player/Library switch (centered in the switch-to-minimize gap), 24px square at switch height, both modes; opens Options |
+| Toolbar strip | Library: 56px under the caption. Player: removed (0px; body starts at the caption, scanning bar rides the caption bottom edge) |
 | Setup window | 560x396 logical |
-| Tray panel | 324 logical px wide |
+| Tray panel | 324 logical px wide; card content inset 12px on both sides; one progress bar edge-to-edge with times below (current left, duration right); controls row: Shuffle at the left content edge, transport centered, speaker at the right edge opening an in-panel vertical volume popover (percent + slider on one center axis with the speaker; clicking the speaker again toggles mute, shown with the E74F mute glyph); Liked is an icon-only button at the title's right edge; Open row icon aligns with the card content's left border; radio shows LIVE instead of progress and no Shuffle |
 | Marquee | Border-only (accent, 1px), clipped to rows area; no fill over rows |
 
 ## 10. Theme
@@ -277,6 +302,26 @@ Method: canonical elevated QA in `windows_tools\AGENTS.md`.
    — full analogous matrix, not one surface.
 8. Safe testing per `windows_tools\AGENTS.md`; back up and restore
    any user files mutated; remove only temp files created.
+9. Tray mini panel (windowless renders — required for every mini-panel
+   change before calling it done): the tests executable carries a
+   render mode that paints the real panel code with fake snapshots
+   and writes PNGs, creating no window, touching no user data, and
+   coexisting with the running app. Generate with
+   `build\LightMusic-tests.exe --render-tray build\qa\renders`
+   (gitignored), then open and review every PNG (states: playing,
+   paused, volume popover open, radio, no queue, long texts, long
+   duration, liked, muted; light/dark at 96 and 144 DPI). The render
+   TU unity-includes `tray_panel.cpp`, so it always reflects the
+   shipped painting code; it does not cover window placement,
+   interactions, or real corner clipping (PNG corners are square). The
+   Options dialog uses the same windowless pattern via
+   `build\LightMusic-tests.exe --render-dialogs build\qa\renders`
+   (normal, rg-disabled, empty, extremes, zoom-min; light/dark at 96 and
+   144 DPI). The main window (Library and Player modes) renders the same
+   way via `build\LightMusic-tests.exe --render-main build\qa\renders`
+   (populated, empty, scanning, long texts, volume 0/100; light/dark at
+   96 and 144 DPI); every main-window visual change is reviewed through
+   those PNGs before calling it done, in addition to the phase-2 capture.
 
 Never ship with: misplaced controls after resize/DPI/mode change,
 double-tinted rows, stuck hover/drag/marquee states, unreadable

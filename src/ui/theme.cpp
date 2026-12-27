@@ -115,12 +115,12 @@ Theme load_theme(int theme_mode)
     return theme;
 }
 
-void apply_rounded_corners(HWND hwnd)
+bool apply_rounded_corners(HWND hwnd)
 {
     if (!hwnd)
-        return;
+        return false;
     /* 33 = DWMWA_WINDOW_CORNER_PREFERENCE (Win11); 2 = rounded corners. */
-    dwm_set(hwnd, 33, 2);
+    return dwm_set(hwnd, 33, 2);
 }
 
 void apply_window_theme(HWND hwnd, const Theme& theme)

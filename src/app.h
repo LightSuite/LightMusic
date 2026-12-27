@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -147,6 +148,21 @@ public:
                                                    : nullptr;
     }
 
+    // Autoplay ("Autoplay · similar to …") recommendations: a separate list
+    // below the user's queue, never mixed into PlayQueue. Hidden during radio.
+    size_t autoplay_size() const override
+    {
+        return radio_active_ ? size_t{0} : recommended_.size();
+    }
+    const Track* autoplay_track(size_t index) const override
+    {
+        return !radio_active_ && index < recommended_.size() ? &recommended_[index]
+                                                             : nullptr;
+    }
+    bool autoplay_row_is_liked(size_t index) const override;
+    std::wstring autoplay_seed_title() const override { return autoplay_seed_title_; }
+    bool autoplay_enabled() const override { return settings_.autoplay_youtube; }
+
     // ExplorerRowModel: rows of the optional Explorer (folder) view.
     const ExplorerEntry& explorer_entry(size_t row) const override;
     const Track* explorer_track_at(size_t row) const override;
@@ -206,7 +222,10 @@ public:
         return library_.snapshot();
     }
     size_t queue_count() const { return queue_.size(); }
-    uint64_t queue_revision() const { return queue_.revision(); }
+    uint64_t queue_revision() const
+    {
+        return queue_.revision() + recommended_revision_ * 1000003ULL;
+    }
     uint64_t view_revision() const { return view_revision_; }
     bool has_roots() const { return !settings_.library_roots.empty(); }
     const LightApoStatus& lightapo() const { return lightapo_; }
@@ -309,7 +328,8 @@ public:
                               bool open_after = true);
     int youtube_playlist_index_for_url(const std::wstring& url) const;
     bool launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
-                               int replace_index, bool save = true, bool open_after = true);
+                               int replace_index, bool save = true, bool open_after = true,
+                               bool autoplay = false, int playlist_limit = 0);
     void refresh_youtube_playlist(int index);
     void open_youtube_playlist(int index);
     void open_youtube_preview_view();
@@ -437,6 +457,19 @@ public:
     bool playlist_sort_descending() const { return playlist_sort_desc_; }
     void reset_view_sort_default();
     void clear_queue();
+    // Autoplay recommendations (separate from the user's queue).
+    size_t autoplay_count() const { return recommended_.size(); }
+    const Track* autoplay_track_at(size_t index) const
+    {
+        return index < recommended_.size() ? &recommended_[index] : nullptr;
+    }
+    // Moves one recommendation to the end of the user's queue; returns the
+    // new queue index or -1. play_now also jumps playback to it.
+    int promote_autoplay_row(int index, bool play_now = false);
+    void play_autoplay_row(int index);
+    void discard_autoplay_row(int index);
+    void set_autoplay_enabled(bool on);
+    void show_queue_sidebar();
     void toggle_play_pause();
     void next_track();
     void prev_track();
@@ -607,6 +640,9 @@ private:
     void start_youtube_stream(const std::wstring& video_id);
     void drain_youtube_streams();
     void drain_youtube_imports();
+    void maybe_start_autoplay_prefetch(bool force = false);
+    void clear_autoplay_recommendations();
+    void record_autoplay_played(const std::wstring& video_id);
     void drain_youtube_search();
     void drain_radio_search();
     void preload_next();
@@ -689,6 +725,17 @@ private:
     bool youtube_preview_ = false;
     bool youtube_pending_play_ = false; // play first track when the preview import lands
     bool youtube_pending_queue_ = false; // queue preview-import tracks when it lands
+    std::wstring autoplay_pending_for_; // video id with an RD mix fetch in flight
+    std::wstring autoplay_pending_title_; // seed track title for the in-flight fetch
+    std::wstring autoplay_failed_for_; // video id whose last RD fetch failed/was dismissed
+    bool autoplay_waiting_ = false; // natural queue end reached, waiting for that fetch
+    uint64_t autoplay_generation_ = 0; // user_play_generation_ when the wait began
+    // Autoplay recommendations, kept apart from PlayQueue (the user's queue).
+    std::vector<Track> recommended_;
+    std::wstring autoplay_seed_title_; // track the current recommendations came from
+    std::deque<std::wstring> autoplay_played_; // last 50 played YouTube ids (FIFO)
+    std::deque<std::wstring> autoplay_discarded_; // discarded ids this session (FIFO, max 200)
+    uint64_t recommended_revision_ = 0; // bumped on every recommended_ change
     YouTubePlaylist youtube_preview_playlist_;
     Library youtube_library_;
     struct YouTubePendingImport {
@@ -697,6 +744,9 @@ private:
         bool ok = false;
         bool save = true;
         bool open_after = true;
+        bool autoplay = false; // RD mix continuation, never saved/opened as a playlist
+        std::wstring autoplay_for; // video id the mix was requested for
+        std::wstring autoplay_seed_title; // title of the seed track at fetch time
         int replace_index = -1;
         std::wstring id;
         YouTubePlaylist playlist;

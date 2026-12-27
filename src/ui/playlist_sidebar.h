@@ -27,10 +27,25 @@ public:
         (void)index;
         return nullptr;
     }
+    // Autoplay recommendations shown below the queue under their own
+    // "Autoplay · similar to …" section (separate from the user's queue).
+    virtual size_t autoplay_size() const { return 0; }
+    virtual const Track* autoplay_track(size_t index) const
+    {
+        (void)index;
+        return nullptr;
+    }
+    virtual bool autoplay_row_is_liked(size_t index) const
+    {
+        (void)index;
+        return false;
+    }
+    virtual std::wstring autoplay_seed_title() const { return std::wstring(); }
+    virtual bool autoplay_enabled() const { return false; }
 };
 
 struct PlaylistHit {
-    enum Kind { None, Clear, Row, Header, Scrollbar, ScrollTrack };
+    enum Kind { None, Clear, Row, Header, Scrollbar, ScrollTrack, AutoplayRow, AutoplaySwitch };
     Kind kind = None;
     int row = -1;
     int column = -1;
@@ -100,6 +115,12 @@ public:
     RECT full_like_rect(int queue_row, const QueueRowModel& model) const;
     RECT like_rect(int queue_row, const QueueRowModel& model) const;
     int like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const;
+    // Autoplay-row trailing actions: Liked (same anchor as queue rows) and
+    // the hover-only Add-to-Queue icon immediately left of it.
+    int autoplay_like_button_at(POINT pt, const QueueRowModel& model) const;
+    int autoplay_add_button_at(POINT pt, const QueueRowModel& model) const;
+    RECT autoplay_switch_rect() const { return autoplay_switch_rect_; }
+    RECT autoplay_header_rect() const { return autoplay_header_rect_; }
     RECT clear_rect() const { return clear_rect_; }
     int visible_rows() const;
 
@@ -108,6 +129,10 @@ public:
     void set_selected(int row, size_t count, bool ensure_visible = true);
     int hover() const { return hover_; }
     void set_hover(int row);
+    int selected_autoplay() const { return selected_autoplay_; }
+    void set_selected_autoplay(int index);
+    int hover_autoplay() const { return hover_autoplay_; }
+    void set_hover_autoplay(int index) { hover_autoplay_ = index; }
     void set_scroll_row(int row, size_t count);
     int scroll_row() const { return first_row_; }
     void scroll_rows(int delta, size_t count);
@@ -133,18 +158,28 @@ private:
         bool header = false;
         int queue_index = -1;
         int pending_index = -1; // >= 0: pending-theme row (view only)
+        int autoplay_index = -1; // >= 0: autoplay recommendation row
+        bool autoplay_header = false; // the "Autoplay · similar to …" section header
         std::wstring label;
     };
     int total_rows(size_t count) const;
     int display_index_for_queue(int queue_row) const;
     RECT compact_like_rect(int queue_row, const QueueRowModel& model) const;
+    RECT display_like_rect(int display_row, const QueueRowModel& model) const;
+    RECT display_add_rect(int display_row, const QueueRowModel& model) const;
 
     std::vector<DisplayRow> display_rows_;
     std::vector<int> queue_to_display_;
     uint64_t synced_revision_ = 0;
     size_t synced_count_ = 0;
     size_t synced_pending_count_ = 0;
+    size_t synced_autoplay_count_ = 0;
+    std::wstring synced_autoplay_seed_;
     bool synced_ = false;
+    int selected_autoplay_ = -1;
+    int hover_autoplay_ = -1;
+    mutable RECT autoplay_switch_rect_{};
+    mutable RECT autoplay_header_rect_{};
 
     int dpi_ = 96;
     UiFonts fonts_{};

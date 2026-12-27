@@ -287,6 +287,10 @@ bool ext_associated_with_us(const wchar_t* ext)
 
 void ensure_openwith_registration()
 {
+    // DEV instances run beside the installed app: never claim its registry
+    // registrations, ProgIDs or shortcuts.
+    if (lm_dev_mode())
+        return;
     const std::wstring exe = exe_path();
     const std::wstring app_key = classes_key(L"Applications\\" + exe_name());
     reg_write_string(HKEY_CURRENT_USER, app_key, L"FriendlyAppName", L"LightMusic");
@@ -322,6 +326,8 @@ void ensure_openwith_registration()
 
 void seed_file_associations()
 {
+    if (lm_dev_mode())
+        return;
     for (const wchar_t* ext : kExts)
         set_ext_association(ext, true);
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
@@ -331,6 +337,8 @@ bool set_ext_association(const wchar_t* ext, bool on)
 {
     if (!ext || !*ext)
         return false;
+    if (lm_dev_mode())
+        return ext_associated_with_us(ext);
     const std::wstring progid = progid_for(ext);
     if (on) {
         // Candidate registration first so the ProgID exists for the choice.
@@ -374,6 +382,8 @@ bool shortcut_is_current(bool start_menu)
 
 bool apply_shortcut(bool start_menu, bool on)
 {
+    if (lm_dev_mode())
+        return shortcut_is_current(start_menu);
     const std::wstring path = shortcut_path(start_menu);
     if (path.empty())
         return false;

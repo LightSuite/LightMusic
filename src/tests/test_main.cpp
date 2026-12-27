@@ -1,7 +1,45 @@
 #include "test_util.h"
 
-int main()
+#include <string>
+
+int run_tray_render(const std::wstring& out_dir);
+int run_volume_pilot(const std::wstring& out_dir);
+int run_main_render(const std::wstring& out_dir);
+int run_clicks_qa(const std::wstring& out_dir);
+int run_dialogs_render(const std::wstring& out_dir);
+
+int main(int argc, char** argv)
 {
+    if (argc >= 3 && std::string(argv[1]) == "--qa-volume") {
+        std::wstring dir;
+        for (const char* p = argv[2]; *p; ++p)
+            dir.push_back(static_cast<wchar_t>(*p));
+        return run_volume_pilot(dir);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--render-tray") {
+        std::wstring dir;
+        for (const char* p = argv[2]; *p; ++p)
+            dir.push_back(static_cast<wchar_t>(*p));
+        return run_tray_render(dir);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--render-main") {
+        std::wstring dir;
+        for (const char* p = argv[2]; *p; ++p)
+            dir.push_back(static_cast<wchar_t>(*p));
+        return run_main_render(dir);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--qa-clicks") {
+        std::wstring dir;
+        for (const char* p = argv[2]; *p; ++p)
+            dir.push_back(static_cast<wchar_t>(*p));
+        return run_clicks_qa(dir);
+    }
+    if (argc >= 3 && std::string(argv[1]) == "--render-dialogs") {
+        std::wstring dir;
+        for (const char* p = argv[2]; *p; ++p)
+            dir.push_back(static_cast<wchar_t>(*p));
+        return run_dialogs_render(dir);
+    }
     run_core_tests();
     run_explorer_tests();
     run_playlist_tests();

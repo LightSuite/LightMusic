@@ -31,7 +31,11 @@ class App;
 // performs commands.
 class MainWindow {
 public:
-    static constexpr const wchar_t* kClassName = L"LightMusic.MainWindow";
+    // Runtime class name: the DEV build registers a distinct class so it
+    // can coexist with the installed app (single-instance lookup by class).
+    static const wchar_t* class_name();
+    // "LightMusic v<version>" plus " (DEV)" in dev mode.
+    static std::wstring window_title();
     static constexpr int kLogicalDefaultWidth = kWindowDefaultWidth;
     static constexpr int kLogicalDefaultHeight = kWindowDefaultHeight;
     static constexpr int kLogicalMinWidth = 960;
@@ -85,6 +89,10 @@ public:
     void reveal_radio_favs();
     void reveal_radio_group(const std::wstring& category_id);
     void reveal_queue_origin();
+    // Liked-chip action for the current track/station (Player chip and tray
+    // panel share this path): adds to the source default list when not
+    // liked, otherwise opens the playlist picker above the chip anchor.
+    void toggle_current_liked(POINT screen_chip_anchor);
     void on_playback_changed();
     void on_roots_changed();
     void on_saved_playlists_changed();
@@ -96,6 +104,7 @@ public:
     void invalidate_transport();
     void invalidate_transport_progress();
     void invalidate_toolbar(bool relayout = true);
+    void invalidate_caption();
     void invalidate_header();
     void apply_themed_icons(const Theme& theme);
     // Theme-recoloured icon for the tray (biggest themed size; the shell
@@ -265,6 +274,7 @@ private:
     void show_radio_row_menu(POINT screen_pt, int row);
     void show_explorer_folder_menu(POINT screen_pt, int row);
     void show_playlist_menu(POINT screen_pt, int row);
+    void show_autoplay_menu(POINT screen_pt, int row);
     void show_column_menu(POINT screen_pt);
     void show_playlist_column_menu(POINT screen_pt);
     void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
@@ -324,6 +334,7 @@ private:
     RECT rc_search_go_{}; // in-field magnifier button (YouTube views)
     RECT rc_search_refresh_{}; // in-field re-search button (YouTube/Radio views)
     RECT rc_chip_{};
+    std::wstring chip_text_; // caption chip label chosen by layout() (full or short)
     RECT rc_options_{};
     RECT rc_sidebar_{};
     RECT rc_splitter_{};
@@ -391,8 +402,8 @@ private:
     bool sidebar_scrollbar_hot_ = false;
     int painted_current_row_ = -1;
     bool painted_playing_ = false;
-    int last_sidebar_view_mode_ = -1;
-    bool has_last_sidebar_view_mode_ = false;
+    int last_sidebar_tab_ = -1;
+    bool has_last_sidebar_tab_ = false;
     int playing_phase_ = 0;
     double seek_drag_fraction_ = -1.0; // seek bar preview (drag + post-commit hold)
     double seek_preview_duration_ = 0.0; // duration at commit; mismatch clears preview
@@ -414,6 +425,7 @@ private:
     int drag_column_ = -1;
     int drag_column_start_px_ = 0;
     bool playlist_drag_started_ = false;
+    bool playlist_drag_autoplay_ = false; // drag source is an autoplay row
     int playlist_drop_index_ = -1;
     bool sidebar_playlist_drag_started_ = false;
     bool sidebar_playlist_drag_youtube_ = false;
