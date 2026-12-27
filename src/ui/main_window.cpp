@@ -2909,20 +2909,24 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                              rc_search_.bottom - S(8), theme.text);
         }
 
+        auto field_hover_rect = [&](RECT r) {
+            InflateRect(&r, -S(2), -S(2));
+            return r;
+        };
         if (!filter.empty()) {
             const bool hot = hover_id_ == ID_SEARCH_CLEAR;
             const bool down = hot && pressed_id_ == ID_SEARCH_CLEAR;
-            paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_search_clear_,
-                                    glyph::kCancel, hot, down, true,
-                                    S(ui_metrics::kRadiusSmall), true);
+            paint_ghost_icon_button(canvas, theme, fonts_.icons,
+                                    field_hover_rect(rc_search_clear_), glyph::kCancel, hot,
+                                    down, true, S(ui_metrics::kRadiusSmall), true);
         }
 
         if (rc_search_go_.right > rc_search_go_.left) {
             const bool go_hot = hover_id_ == ID_SEARCH_GO;
             const bool go_down = pressed_id_ == ID_SEARCH_GO && go_hot;
-            paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_search_go_,
-                                    glyph::kSearch, go_hot, go_down, true,
-                                    S(ui_metrics::kRadiusSmall), true);
+            paint_ghost_icon_button(canvas, theme, fonts_.icons,
+                                    field_hover_rect(rc_search_go_), glyph::kSearch, go_hot,
+                                    go_down, true, S(ui_metrics::kRadiusSmall), true);
         }
     }
 
@@ -2973,9 +2977,13 @@ void MainWindow::paint_youtube_toggle(Canvas& canvas, const Theme& theme) const
     const bool hot = hover_id_ == ID_YOUTUBE_KIND;
     const bool down = hot && pressed_id_ == ID_YOUTUBE_KIND;
     if (hot) {
-        canvas.round_fill(rc_yt_toggle_.left, rc_yt_toggle_.top, rc_yt_toggle_.right,
-                          rc_yt_toggle_.bottom, canvas.s(6),
-                          down ? style_press_fill(theme) : style_hover_fill(theme));
+        // Soft hover inset inside the search field so the field border stays
+        // intact on all four sides.
+        const int inset_x = canvas.s(4);
+        const int inset_y = canvas.s(3);
+        canvas.round_fill(rc_yt_toggle_.left - inset_x, rc_yt_toggle_.top + inset_y,
+                          rc_yt_toggle_.right + inset_x, rc_yt_toggle_.bottom - inset_y,
+                          canvas.s(6), down ? style_press_fill(theme) : style_hover_fill(theme));
     }
     const COLORREF label_color = hot ? theme.text : theme.text2;
     RECT tr{ rc_yt_toggle_.left + canvas.s(2), rc_yt_toggle_.top,
