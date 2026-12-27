@@ -61,8 +61,7 @@ struct SidebarHit {
         YouTubePlaylist,
         TabLocal,
         TabRadio,
-        TabYouTube,
-        CollapseAllButton
+        TabYouTube
     };
     Kind kind = None;
     size_t root = 0;
@@ -107,9 +106,6 @@ public:
                           const std::vector<size_t>& group_counts = {},
                           int separator_after = -1);
     void toggle_radio_group(int group);
-    // VSCode-style collapse/expand all for the current tab's sections.
-    void toggle_all_sections();
-    bool any_section_expanded() const;
     // Breadcrumb reveals: switch to the tab and expand the path.
     void expand_youtube_favs_group(int group);
     void expand_radio_favs();
@@ -374,7 +370,6 @@ private:
     SidebarTab tab_ = SidebarTab::Local;
     RECT rc_tabs_outer_{};
     RECT rc_tabs_[3]{};
-    RECT rc_collapse_all_{};
     size_t all_count_ = 0;
     int first_row_ = 0;
     int max_first_row_ = 0;

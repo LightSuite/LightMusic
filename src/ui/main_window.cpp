@@ -4190,11 +4190,6 @@ void MainWindow::on_mouse_down(POINT pt)
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
-        case SidebarHit::CollapseAllButton:
-            sidebar_.toggle_all_sections();
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
         case SidebarHit::TabLocal:
         case SidebarHit::TabRadio:
         case SidebarHit::TabYouTube: {
@@ -6836,8 +6831,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         hit.kind == SidebarHit::TabLocal ||
         hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube ||
         hit.kind == SidebarHit::RadioMotherHeader ||
-        hit.kind == SidebarHit::YouTubeMotherHeader ||
-        hit.kind == SidebarHit::CollapseAllButton) {
+        hit.kind == SidebarHit::YouTubeMotherHeader) {
         return;
     }
     if (hit.kind == SidebarHit::YouTubePlaylist) {

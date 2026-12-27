@@ -54,6 +54,9 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   A pure visual separator row (line, no label) sits between the country
   subgroups and the pre-existing genre categories in RADIO FAVS
   (`SectionRadioSeparator`, `separator_after` from MainWindow sync).
+  Later correction: mother accent paint and the collapse/expand-all
+  icon were removed at user request (mothers keep neutral section
+  styling; the icon is theirs to reimplement separately).
 
 - 2026-12-26 (radio group UX + local playlists, uncommitted) —
   Sidebar double-click now plays (YouTube playlist from start; radio

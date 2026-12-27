@@ -403,77 +403,6 @@ void SourceSidebar::toggle_radio_group(int group)
     restore_anchor(anchor);
 }
 
-bool SourceSidebar::any_section_expanded() const
-{
-    switch (tab_) {
-    case SidebarTab::Local:
-        if (library_expanded_ || smart_views_expanded_ || playlists_expanded_ ||
-            folders_expanded_)
-            return true;
-        for (const bool slot : smart_expanded_) {
-            if (slot)
-                return true;
-        }
-        return false;
-    case SidebarTab::Radio:
-        if (radio_mother_expanded_ || radio_favs_expanded_)
-            return true;
-        for (const char group : radio_group_expanded_) {
-            if (group)
-                return true;
-        }
-        return false;
-    case SidebarTab::YouTube:
-        if (youtube_mother_expanded_ || favs_expanded_ || youtube_expanded_)
-            return true;
-        return favs_mtv_expanded_ || favs_tatw_expanded_ || favs_numetal_expanded_ ||
-               favs_pop_expanded_ || favs_dnb_expanded_ || favs_liquid_expanded_;
-    }
-    return false;
-}
-
-void SourceSidebar::toggle_all_sections()
-{
-    const RowAnchor anchor = capture_anchor();
-    const bool expand = !any_section_expanded();
-    switch (tab_) {
-    case SidebarTab::Local:
-        library_expanded_ = expand;
-        smart_views_expanded_ = expand;
-        for (bool& slot : smart_expanded_)
-            slot = expand;
-        playlists_expanded_ = expand;
-        folders_expanded_ = expand;
-        if (!expand) {
-            // Collapsing all also folds the folder roots; expanding all
-            // leaves roots untouched (no mass child loading).
-            for (Root& root : roots_)
-                root.expanded = false;
-            prune_folder_multi_to(folder_paths_in_order(), false);
-        }
-        break;
-    case SidebarTab::Radio:
-        radio_mother_expanded_ = expand;
-        radio_favs_expanded_ = expand;
-        for (char& group : radio_group_expanded_)
-            group = expand ? 1 : 0;
-        break;
-    case SidebarTab::YouTube:
-        youtube_mother_expanded_ = expand;
-        favs_expanded_ = expand;
-        youtube_expanded_ = expand;
-        favs_mtv_expanded_ = expand;
-        favs_tatw_expanded_ = expand;
-        favs_numetal_expanded_ = expand;
-        favs_pop_expanded_ = expand;
-        favs_dnb_expanded_ = expand;
-        favs_liquid_expanded_ = expand;
-        break;
-    }
-    rebuild();
-    restore_anchor(anchor);
-}
-
 void SourceSidebar::expand_youtube_favs_group(int group)
 {
     tab_ = SidebarTab::YouTube;
@@ -959,7 +888,6 @@ void SourceSidebar::rebuild()
     content_h_ = 0;
     need_scrollbar_ = false;
     rc_thumb_ = RECT{};
-    rc_collapse_all_ = RECT{};
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
 
@@ -992,12 +920,7 @@ void SourceSidebar::rebuild()
         y += height;
     };
     if (tab_ == SidebarTab::Local) {
-    {
-        const int mother_top = y;
-        push_section(Row::SectionLibrary, H(28));
-        rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
-                             row_right - S(6), mother_top + H(28) - S(2) };
-    }
+    push_section(Row::SectionLibrary, H(28));
     if (library_expanded_) {
         Row row;
         row.type = Row::AllTracks;
@@ -1104,12 +1027,7 @@ void SourceSidebar::rebuild()
     if (tab_ == SidebarTab::Radio) {
         // RADIOS mother section: Liked Radios (the user's own list, outside
         // the Favs subgroup) + LIGHTMUSIC RADIO FAVS + last searches.
-        {
-            const int mother_top = y;
-            push_section(Row::SectionRadioMother, H(32));
-            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
-                                 row_right - S(6), mother_top + H(32) - S(2) };
-        }
+        push_section(Row::SectionRadioMother, H(32));
         if (radio_mother_expanded_) {
         // Liked Radios is the user's own list: outside the Favs section,
         // always visible at the top of the mother.
@@ -1205,12 +1123,7 @@ void SourceSidebar::rebuild()
     if (tab_ == SidebarTab::YouTube) {
         // YOUTUBE mother section: contains the FAVS subgroup, then MY
         // YOUTUBE (liked songs, recents, liked playlists).
-        {
-            const int mother_top = y;
-            push_section(Row::SectionYouTubeMother, H(32));
-            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
-                                 row_right - S(6), mother_top + H(32) - S(2) };
-        }
+        push_section(Row::SectionYouTubeMother, H(32));
         if (youtube_mother_expanded_) {
         // LIGHTMUSIC YOUTUBE FAVS subgroup inside the mother.
         {
@@ -1615,11 +1528,6 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
     SidebarHit hit;
     if (!point_in(bounds_, pt))
         return hit;
-    if (point_in(rc_collapse_all_, pt)) {
-        hit.kind = SidebarHit::CollapseAllButton;
-        hit.rect = rc_collapse_all_;
-        return hit;
-    }
     if (point_in(rc_tabs_[0], pt)) {
         hit.kind = SidebarHit::TabLocal;
         hit.rect = rc_tabs_[0];
@@ -1926,71 +1834,48 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     const std::wstring radio_default_text = format_number(radio_default_count_);
     const std::wstring radio_user_text = format_number(radio_user_count_);
 
-    // Collapse/expand-all icon for the current tab's mother header
-    // (far right): a single chevron that flips with the action it will
-    // perform (up = collapse all, down = expand all).
-    auto paint_collapse_all_icon = [&]() {
-        if (rc_collapse_all_.right <= rc_collapse_all_.left)
-            return;
-        const bool hot = hover.kind == SidebarHit::CollapseAllButton;
-        RECT br = rc_collapse_all_;
-        if (hot)
-            canvas.round_fill(br.left, br.top, br.right, br.bottom, S(6),
-                              style_hover_fill(theme));
-        // DirectWrite centers the Fluent Icons line box, not the glyph ink:
-        // the chevron-up ink sits high in its em box, so nudge this icon's
-        // rect down to optically center it (chevron-down needs no nudge).
-        if (any_section_expanded()) {
-            br.top += S(3);
-            br.bottom += S(3);
-        }
-        canvas.text(fonts.icons_small,
-                    any_section_expanded() ? glyph::kChevronUp : glyph::kChevronDown, br,
-                    DT_CENTER | DT_VCENTER, hot ? theme.text : theme.text2);
-    };
-
     for (const Row& row : visible_rows_) {
         const RECT r = row.rect;
         switch (row.type) {
         case Row::SectionLibrary: {
-            // Mother header: native system accent tint + accent text
-            // (hierarchy over the sub-sections below, which stay neutral).
             const bool hot = hover.kind == SidebarHit::LibraryHeader;
-            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
+            if (hot)
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
             RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
             canvas.text(fonts.icons_small,
                         library_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, theme.accent);
+                        DT_CENTER, hot ? theme.text : theme.text2);
             RECT tr{ r.left + S(28), r.top, r.right - S(8), r.bottom };
-            canvas.text(fonts.section, L"LIBRARY", tr, DT_LEFT, theme.accent);
-            paint_collapse_all_icon();
+            canvas.text(fonts.section, L"LIBRARY", tr, DT_LEFT, hot ? theme.text : theme.text2);
             break;
         }
         case Row::SectionRadioMother: {
             const bool hot = hover.kind == SidebarHit::RadioMotherHeader;
-            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
+            if (hot)
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
             RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
             canvas.text(fonts.icons_small,
                         radio_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
-                        ch, DT_CENTER, theme.accent);
+                        ch, DT_CENTER, hot ? theme.text : theme.text2);
             RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"RADIOS", tr, DT_LEFT, theme.accent);
-            paint_collapse_all_icon();
+            canvas.text(fonts.section, L"RADIOS", tr, DT_LEFT,
+                        hot ? theme.text : theme.text2);
             break;
         }
         case Row::SectionYouTubeMother: {
             const bool hot = hover.kind == SidebarHit::YouTubeMotherHeader;
-            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
+            if (hot)
+                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                                  style_hover_fill(theme));
             RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
             canvas.text(fonts.icons_small,
                         youtube_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
-                        ch, DT_CENTER, theme.accent);
+                        ch, DT_CENTER, hot ? theme.text : theme.text2);
             RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"YOUTUBE", tr, DT_LEFT, theme.accent);
-            paint_collapse_all_icon();
+            canvas.text(fonts.section, L"YOUTUBE", tr, DT_LEFT,
+                        hot ? theme.text : theme.text2);
             break;
         }
         case Row::SectionRadio: {

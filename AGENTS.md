@@ -449,11 +449,6 @@ the external skills — treat them as accelerators, never as dependencies.
   The sidebar has a fixed top `Local | Radio | YouTube` tab switch
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
-  The tab row's right end carries a VSCode-style collapse/expand-all
-  button (`toggle_all_sections`): it collapses every collapsible section
-  of the current tab (Local also folds folder roots; expand-all leaves
-  roots untouched to avoid mass child loading) or expands them all when
-  none is expanded.
   ReplayGain on-the-fly analysis resolves `youtube:` tracks to their cached
   file and keys results by the track path; the download worker pre-analyses so
   gain applies from the first sample. Radio streams never inherit a queue
@@ -486,10 +481,9 @@ the external skills — treat them as accelerators, never as dependencies.
   advance to the next queue row, with a queue-length guard so all-failing
   queues stop cleanly instead of looping.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
-  Hierarchy by native accent: sidebar mother headers (LIBRARY/RADIOS/
-  YOUTUBE) use an accent tint plus accent text, and album/artist/folder
-  section header labels (center list and queue) paint in `theme.accent`;
-  sub-sections and pane/column/playlist header bars stay neutral.
+  Album/artist/folder section header labels (center list and queue)
+  paint in the native `theme.accent`; sidebar section headers (mothers
+  included) and pane/column/playlist header bars stay neutral.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab shows
