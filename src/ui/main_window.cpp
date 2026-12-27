@@ -601,7 +601,8 @@ void MainWindow::layout()
         rc_yt_toggle_ = RECT{};
         rc_yt_songs_ = RECT{};
         rc_yt_playlists_ = RECT{};
-        rc_up_ = RECT{};
+        rc_back_ = RECT{};
+        rc_forward_ = RECT{};
         rc_header_crumbs_ = RECT{};
         rc_header_count_ = RECT{};
         rc_header_scan_ = RECT{};
@@ -781,8 +782,30 @@ void MainWindow::layout()
     playlist_.set_full_mode(player);
     // Playlist columns share the first six visible_columns bits (same order
     // in TrackListColumn and PlaylistSidebar::FullColumn).
-    if (app_)
-        playlist_.set_columns_mask(app_->settings().visible_columns & kPlaylistVisibleColumnsMask);
+    if (app_) {
+        uint32_t queue_mask =
+            app_->settings().visible_columns & kPlaylistVisibleColumnsMask;
+        // Format makes no sense for YouTube tracks: hide the column
+        // while the loaded queue is all YouTube.
+        queue_all_youtube_ = false;
+        if (app_->queue_count() > 0) {
+            queue_all_youtube_ = true;
+            for (size_t i = 0; i < app_->queue_count(); ++i) {
+                const Track* qt = app_->queue_track(i);
+                if (!qt || !is_youtube_track_path(qt->path)) {
+                    queue_all_youtube_ = false;
+                    break;
+                }
+            }
+        }
+        if (queue_all_youtube_) {
+            // Format and the (repeating) playlist-title Album column
+            // both make no sense for all-YouTube queues.
+            queue_mask &= ~(1u << PlaylistSidebar::FCOL_FORMAT);
+            queue_mask &= ~(1u << PlaylistSidebar::FCOL_ALBUM);
+        }
+        playlist_.set_columns_mask(queue_mask);
+    }
     playlist_.set_column_widths(app_->settings().playlist_column_widths);
     playlist_.set_header_action(
         app_->view_mode() == ViewMode::YouTubePlaylist && app_->youtube_preview_active()
@@ -790,7 +813,7 @@ void MainWindow::layout()
             : L"");
     playlist_.set_bounds(rc_playlist_);
     if (app_) {
-        playlist_.set_queue_title(app_->queue_title());
+        playlist_.set_queue_title(app_->queue_header_title());
         playlist_.sync_rows(*app_, app_->queue_revision());
     }
     if (app_)
@@ -803,11 +826,55 @@ void MainWindow::layout()
         const bool youtube_search_view = app_->view_mode() == ViewMode::YouTubeSearch;
         const bool youtube_song_search = youtube_search_view && app_->youtube_search_songs();
         const bool youtube_playlist_search = youtube_search_view && !app_->youtube_search_songs();
-        track_list_.set_smart_list_mode(app_->view_mode() == ViewMode::SmartList);
+        track_list_.set_list_mode(app_->view_mode() == ViewMode::SmartList ||
+                                  app_->view_mode() == ViewMode::CollectionList);
         track_list_.set_explorer_mode(app_->explorer_mode() && !radio_view);
+        {
+            bool folders_only = false;
+            if (app_->explorer_mode()) {
+                const std::vector<ExplorerEntry>& entries = app_->explorer_entries();
+                folders_only = !entries.empty();
+                for (const ExplorerEntry& entry : entries) {
+                    if (!entry.is_folder) {
+                        folders_only = false;
+                        break;
+                    }
+                }
+            }
+            track_list_.set_explorer_folders_only(folders_only);
+        }
         track_list_.set_radio_mode(radio_view);
         track_list_.set_youtube_mode(
             youtube_playlist_view ? 1 : (youtube_playlist_search ? 2 : (youtube_song_search ? 3 : 0)));
+        {
+            // The Playlist column only earns its place in mixed lists
+            // (Liked Songs with at least one row carrying playlist data);
+            // inside one playlist and in song search it just repeats.
+            bool hide_playlist_col = false;
+            if (youtube_song_search) {
+                hide_playlist_col = true;
+            } else if (youtube_playlist_view) {
+                const int active = app_->active_youtube_playlist();
+                const bool liked =
+                    active >= 0 &&
+                    static_cast<size_t>(active) < app_->youtube_playlists().size() &&
+                    app_->youtube_playlists()[static_cast<size_t>(active)].id ==
+                        kYouTubeLikedPlaylistId;
+                bool any_data = false;
+                if (liked) {
+                    const size_t n = app_->row_count();
+                    for (size_t i = 0; i < n; ++i) {
+                        const Track* t = app_->visible_track(static_cast<int>(i));
+                        if (t && !t->album.empty()) {
+                            any_data = true;
+                            break;
+                        }
+                    }
+                }
+                hide_playlist_col = !(liked && any_data);
+            }
+            track_list_.set_hide_playlist_column(hide_playlist_col);
+        }
         if (radio_view)
             track_list_.set_visible_columns(app_->settings().radio_visible_columns);
         else if (youtube_playlist_view)
@@ -901,8 +968,10 @@ void MainWindow::layout_player_pane()
     const int art_left = pane.left + (pane_w - art) / 2;
     rc_player_art_ = { art_left, top, art_left + art, top + art };
     const int text_top = rc_player_art_.bottom + art_gap;
-    const int text_left = pane.left + pad_x;
-    const int text_right = pane.right - pad_x;
+    // Title/artist/origin/liked align with the cover's left edge and
+    // share its width as the maximum (long text ellipsizes).
+    const int text_left = rc_player_art_.left;
+    const int text_right = rc_player_art_.right;
     rc_player_title_ = { text_left, text_top, text_right, text_top + s(38) };
     rc_player_meta_ = { text_left, text_top + s(40), text_right, text_top + s(98) };
     rc_player_liked_ = { text_left, text_top + s(100),
@@ -1057,7 +1126,8 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
 void MainWindow::layout_pane_header()
 {
     crumbs_.clear();
-    rc_up_ = RECT{};
+    rc_back_ = RECT{};
+    rc_forward_ = RECT{};
     rc_header_crumbs_ = RECT{};
     rc_header_count_ = RECT{};
     rc_header_scan_ = RECT{};
@@ -1080,9 +1150,9 @@ void MainWindow::layout_pane_header()
                             header_mode != ViewMode::YouTubeSearch;
     if (local_view) {
         const auto scale = [this](int logical) { return s(logical); };
-        const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
-        const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
-        const int tog_h = segmented_control_height(scale, std::max<int>(lib_sz.cy, exp_sz.cy));
+        const SIZE lib_sz = text_measure(fonts_.button, L"Library");
+        const SIZE exp_sz = text_measure(fonts_.button, L"Explorer");
+        const int tog_h = s(26); // view-switch pill: 26px, 12px label
         int lib_w = segmented_control_width(scale, lib_sz.cx, 64);
         int exp_w = segmented_control_width(scale, exp_sz.cx, 72);
         const int tog_right = rc_pane_header_.right - s(16);
@@ -1100,18 +1170,15 @@ void MainWindow::layout_pane_header()
     layout_header_actions();
 
     // Breadcrumb trail: Explorer segments in Explorer mode, otherwise the
-    // active view's navigation path. The up button exists in Explorer mode
-    // (disabled at the top level) and whenever a non-Explorer view has a
-    // parent segment.
+    // active view's navigation path. Back/forward buttons (history)
+    // always sit left of the crumbs, greyed at the stack ends.
     const bool explorer = app_->explorer_mode();
     const std::vector<std::wstring> segments = app_->breadcrumb_segments();
-    const bool show_up = explorer || segments.size() > 1;
-    int crumb_start = rc_pane_header_.left + s(16);
-    if (show_up) {
-        rc_up_ = { rc_pane_header_.left + s(16), cy - s(14),
-                   rc_pane_header_.left + s(16) + s(28), cy + s(14) };
-        crumb_start = rc_up_.right + s(8);
-    }
+    rc_back_ = { rc_pane_header_.left + s(16), cy - s(14),
+                 rc_pane_header_.left + s(16) + s(28), cy + s(14) };
+    rc_forward_ = { rc_back_.right + s(4), cy - s(14), rc_back_.right + s(4) + s(28),
+                    cy + s(14) };
+    int crumb_start = rc_forward_.right + s(8);
     int header_right = rc_pane_header_.right - s(16);
     if (rc_toggle_.right > rc_toggle_.left)
         header_right = std::min(header_right, static_cast<int>(rc_toggle_.left));
@@ -1625,6 +1692,10 @@ void MainWindow::sync_sidebar()
         rc_sidebar_.right > rc_sidebar_.left) {
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
     }
+    // Persistent "playing from" marker follows the loaded queue's
+    // origin collection, independent of the current selection.
+    sidebar_.set_queue_origin(app_->queue_origin_selection(),
+                              app_->has_queue_origin() && app_->queue_count() > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1805,11 +1876,11 @@ void MainWindow::finish_list_press(POINT pt)
         } else {
             track_list_.select_single(row, count, false);
         }
-        if (app_->view_mode() == ViewMode::SmartList && row >= 0 && !ctrl && !shift) {
-            // Group-list rows: a plain click opens the group in main.
-            const SmartGroup& group =
-                app_->smart_list_group(static_cast<size_t>(row));
-            app_->open_smart_group(app_->smart_view_kind(), group.name, group.artist);
+        if ((app_->view_mode() == ViewMode::SmartList ||
+             app_->view_mode() == ViewMode::CollectionList) &&
+            row >= 0 && !ctrl && !shift) {
+            // List rows: a plain click opens the entry in main.
+            app_->activate_list_row(static_cast<size_t>(row));
             return;
         }
     }
@@ -1818,10 +1889,75 @@ void MainWindow::finish_list_press(POINT pt)
     invalidate_list();
 }
 
+bool MainWindow::go_history(int direction)
+{
+    if (!app_ || history_.empty() || history_index_ < 0)
+        return false;
+    // Save the outgoing entry's scroll/selection first.
+    {
+        TabUiMemory& ui = history_[static_cast<size_t>(history_index_)].ui;
+        ui.first_row = track_list_.scroll_row();
+        ui.selected = track_list_.selected_rows();
+        ui.focus = track_list_.focus_row();
+        ui.anchor = track_list_.anchor_row();
+    }
+    int target = history_index_ + direction;
+    while (target >= 0 && target < static_cast<int>(history_.size())) {
+        const TabViewMemory view = history_[static_cast<size_t>(target)].view;
+        history_suppressed_ = true;
+        const bool restored = app_->restore_view_snapshot(view);
+        history_suppressed_ = false;
+        if (restored) {
+            history_index_ = target;
+            const TabUiMemory& ui = history_[static_cast<size_t>(target)].ui;
+            const size_t count = app_->row_count();
+            if (ui.first_row >= 0)
+                track_list_.set_scroll_row(ui.first_row, count);
+            if (!ui.selected.empty()) {
+                const int focus = ui.focus >= 0 ? ui.focus : ui.selected.front();
+                const int anchor = ui.anchor >= 0 ? ui.anchor : focus;
+                track_list_.set_selection(ui.selected, focus, anchor, count);
+                capture_selection_paths();
+            }
+            return true;
+        }
+        // View no longer exists: skip it and keep going that way.
+        history_.erase(history_.begin() + target);
+        if (target < history_index_)
+            --history_index_;
+        if (direction < 0)
+            --target;
+    }
+    return false;
+}
+
 void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
 {
     if (!app_ || !hwnd_)
         return;
+    if (!history_suppressed_) {
+        // Save the outgoing view's list UI state, then push the new
+        // view when it differs from the current history entry.
+        if (history_index_ >= 0 &&
+            history_index_ < static_cast<int>(history_.size())) {
+            TabUiMemory& ui = history_[static_cast<size_t>(history_index_)].ui;
+            ui.first_row = track_list_.scroll_row();
+            ui.selected = track_list_.selected_rows();
+            ui.focus = track_list_.focus_row();
+            ui.anchor = track_list_.anchor_row();
+        }
+        const TabViewMemory now = app_->snapshot_current_view();
+        if (history_.empty() || history_index_ < 0 ||
+            !tab_view_equal(history_[static_cast<size_t>(history_index_)].view, now)) {
+            history_.resize(static_cast<size_t>(history_index_ + 1));
+            history_.push_back({ now, TabUiMemory{} });
+            history_index_ = static_cast<int>(history_.size()) - 1;
+            if (history_.size() > 100) {
+                history_.erase(history_.begin());
+                --history_index_;
+            }
+        }
+    }
     layout();
     cancel_list_press();
     const size_t count = app_->row_count();
@@ -1943,6 +2079,52 @@ void MainWindow::reveal_youtube_favs_path(int playlist_index)
 void MainWindow::reveal_radio_favs()
 {
     sidebar_.expand_radio_favs();
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::reveal_queue_origin()
+{
+    if (!app_)
+        return;
+    const SidebarSelection sel = app_->queue_origin_selection();
+    switch (sel.kind) {
+    case SidebarSelection::Playlist:
+        if (!sidebar_.is_section_expanded(SidebarSection::Playlists))
+            sidebar_.toggle_section(SidebarSection::Playlists);
+        break;
+    case SidebarSelection::YouTubePlaylist: {
+        const int idx = static_cast<int>(sel.youtube);
+        const std::wstring& id =
+            idx >= 0 && static_cast<size_t>(idx) < app_->youtube_playlists().size()
+                ? app_->youtube_playlists()[static_cast<size_t>(idx)].id
+                : std::wstring();
+        const bool in_favs = is_default_youtube_playlist_id(id) ||
+                             is_tatw_playlist_id(id) || is_numetal_playlist_id(id) ||
+                             is_pop_playlist_id(id) || is_dnb_playlist_id(id) ||
+                             is_liquid_playlist_id(id);
+        if (in_favs)
+            reveal_youtube_favs_path(idx);
+        else if (!sidebar_.is_section_expanded(SidebarSection::MyYouTube))
+            sidebar_.toggle_section(SidebarSection::MyYouTube);
+        break;
+    }
+    case SidebarSelection::RadioDefault:
+        if (!app_->radio_view_group_name().empty())
+            sidebar_.expand_radio_group(app_->radio_view_group_name());
+        else
+            reveal_radio_favs();
+        break;
+    case SidebarSelection::Root:
+    case SidebarSelection::Child:
+        if (!sidebar_.is_section_expanded(SidebarSection::Folders))
+            sidebar_.toggle_section(SidebarSection::Folders);
+        sidebar_.set_expanded(sel.root, true);
+        break;
+    default:
+        break;
+    }
+    sidebar_.ensure_visible();
     if (hwnd_)
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
 }
@@ -2381,7 +2563,8 @@ void MainWindow::invalidate_for_control(int id)
     case ID_TOGGLE_EXPLORER:
     case ID_HEADER_ACTION1:
     case ID_HEADER_ACTION2:
-    case ID_UP:
+    case ID_BACK:
+    case ID_FORWARD:
         InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
         break;
     case ID_CLEAR_PLAYLIST:
@@ -2639,8 +2822,8 @@ void MainWindow::paint_mode_toggle(Canvas& canvas, const Theme& theme) const
     const bool exp = app_->explorer_mode();
     const SegmentButton library{ rc_toggle_library_, L"Library", !exp, ID_TOGGLE_LIBRARY };
     const SegmentButton explorer{ rc_toggle_explorer_, L"Explorer", exp, ID_TOGGLE_EXPLORER };
-    paint_segmented_control(canvas, theme, fonts_.body_strong, rc_toggle_, library, explorer,
-                            hover_id_, pressed_id_);
+    paint_segmented_control(canvas, theme, fonts_.button, rc_toggle_, library, explorer,
+                            hover_id_, pressed_id_, true);
 }
 
 void MainWindow::paint_youtube_toggle(Canvas& canvas, const Theme& theme) const
@@ -2690,6 +2873,12 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
         }
     }
 
+    // A YouTube track's "album" is the synthetic playlist title: hide
+    // it as an album line and show the origin as "From: <origin>".
+    const std::wstring player_origin_title = app_->queue_origin_title();
+    const bool synthetic_album =
+        is_youtube_track_path(st.now_path) && !st.now_album.empty() &&
+        !player_origin_title.empty() && st.now_album == player_origin_title;
     const bool stacked = player_stacked_;
     if (st.now_title.empty()) {
         canvas.text(stacked ? fonts_.title : fonts_.hero, L"Nothing playing", rc_player_title_,
@@ -2708,7 +2897,8 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 canvas.text(fonts_.body, st.now_artist, ar, DT_LEFT | DT_END_ELLIPSIS,
                             theme.text2);
             }
-            std::wstring third = st.now_album;
+            std::wstring third =
+                synthetic_album ? L"From: " + player_origin_title : st.now_album;
             if (!st.info_line.empty()) {
                 if (!third.empty())
                     third += L" \u00B7 ";
@@ -2727,10 +2917,15 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 canvas.text(fonts_.body, st.now_artist, ar, DT_LEFT | DT_END_ELLIPSIS, theme.text);
                 y += S(24);
             }
-            if (!st.now_album.empty()) {
-                RECT alr{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(20) };
-                canvas.text(fonts_.body, st.now_album, alr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-                y += S(22);
+            {
+                const std::wstring album_line =
+                    synthetic_album ? L"From: " + player_origin_title : st.now_album;
+                if (!album_line.empty()) {
+                    RECT alr{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(20) };
+                    canvas.text(fonts_.body, album_line, alr, DT_LEFT | DT_END_ELLIPSIS,
+                                theme.text2);
+                    y += S(22);
+                }
             }
             if (!st.info_line.empty() && y + S(16) <= rc_player_meta_.bottom) {
                 RECT ir{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(18) };
@@ -2893,13 +3088,19 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
         }
     };
 
-    if (rc_up_.right > rc_up_.left) {
-        const bool up_enabled =
-            explorer ? app_->explorer_can_go_up() : app_->breadcrumb_can_go_up();
-        const bool up_hot = up_enabled && hover_id_ == ID_UP;
-        const bool up_down = up_hot && pressed_id_ == ID_UP;
-        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_up_, glyph::kUp, up_hot, up_down,
-                                up_enabled, S(ui_metrics::kRadiusSmall));
+    if (rc_back_.right > rc_back_.left) {
+        const bool back_enabled = can_go_back();
+        const bool back_hot = back_enabled && hover_id_ == ID_BACK;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_back_, glyph::kChevronLeft,
+                                back_hot, back_hot && pressed_id_ == ID_BACK, back_enabled,
+                                S(ui_metrics::kRadiusSmall));
+    }
+    if (rc_forward_.right > rc_forward_.left) {
+        const bool fwd_enabled = can_go_forward();
+        const bool fwd_hot = fwd_enabled && hover_id_ == ID_FORWARD;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_forward_, glyph::kChevronRight,
+                                fwd_hot, fwd_hot && pressed_id_ == ID_FORWARD, fwd_enabled,
+                                S(ui_metrics::kRadiusSmall));
     }
 
     if (explorer && app_->explorer_breadcrumb_segments().empty()) {
@@ -3287,8 +3488,10 @@ int MainWindow::control_at(POINT pt) const
         point_in(playlist_.header_action_rect(), pt)) {
         return ID_SAVE_YOUTUBE_PREVIEW;
     }
-    if (app_->breadcrumb_can_go_up() && point_in(rc_up_, pt))
-        return ID_UP;
+    if (can_go_back() && point_in(rc_back_, pt))
+        return ID_BACK;
+    if (can_go_forward() && point_in(rc_forward_, pt))
+        return ID_FORWARD;
     if (point_in(rc_header_action1_, pt))
         return ID_HEADER_ACTION1;
     if (point_in(rc_header_action2_, pt))
@@ -3459,8 +3662,11 @@ void MainWindow::activate_control(int id)
         refresh_header_actions();
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
-    case ID_UP:
-        app_->breadcrumb_go_up();
+    case ID_BACK:
+        go_history(-1);
+        break;
+    case ID_FORWARD:
+        go_history(1);
         break;
     default:
         break;
@@ -4238,26 +4444,66 @@ void MainWindow::on_mouse_down(POINT pt)
             // click has already made equal).
             sidebar_playlist_anchor_valid_ = false;
             sidebar_folder_anchor_path_.clear();
+            // Remember the outgoing tab's main-list scroll/selection,
+            // then restore the target tab's last view (never a blank
+            // panel): remembered view first, then the loaded queue's
+            // origin collection, else the tab default. Switching tabs
+            // never touches playback or the queue itself.
+            const int outgoing = sidebar_.tab() == SidebarTab::Radio     ? 1
+                                 : sidebar_.tab() == SidebarTab::YouTube ? 2
+                                                                          : 0;
+            const int target = tab == SidebarTab::Radio     ? 1
+                               : tab == SidebarTab::YouTube ? 2
+                                                            : 0;
+            TabUiMemory& outgoing_ui = tab_ui_[outgoing];
+            outgoing_ui.first_row = track_list_.scroll_row();
+            outgoing_ui.selected = track_list_.selected_rows();
+            outgoing_ui.focus = track_list_.focus_row();
+            outgoing_ui.anchor = track_list_.anchor_row();
             sidebar_.set_tab(tab);
-            const ViewMode mode = app_->view_mode();
-            if (tab == SidebarTab::Local) {
-                if (!view_mode_allows_explorer(mode))
-                    app_->set_view_all();
-            } else if (tab == SidebarTab::Radio) {
-                if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch) {
-                    // Back to Radio: re-show the last search when there is
-                    // one instead of losing it behind the default lists.
-                    if (app_->radio_search_has_query())
+            const TabRestoreAction action = decide_tab_restore(
+                app_->has_tab_memory(target), app_->has_queue_origin(),
+                app_->queue_origin_tab(), target);
+            bool restored = false;
+            if (action == TabRestoreAction::RestoreMemory) {
+                restored = app_->restore_tab_view(target);
+            } else if (action == TabRestoreAction::OpenQueueOrigin) {
+                app_->restore_queue_origin_view();
+                restored = true;
+            }
+            if (!restored) {
+                const ViewMode mode = app_->view_mode();
+                if (tab == SidebarTab::Local) {
+                    if (!view_mode_allows_explorer(mode))
+                        app_->set_view_all();
+                } else if (tab == SidebarTab::Radio) {
+                    if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch &&
+                        app_->radio_search_has_query())
                         app_->restore_radio_search();
-                    else
-                        app_->open_radio_all();
+                    else if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch)
+                        app_->open_user_radios();
+                } else {
+                    if (mode != ViewMode::YouTubePlaylist &&
+                        mode != ViewMode::YouTubeSearch) {
+                        const int liked = app_->ensure_youtube_liked_playlist();
+                        if (liked >= 0)
+                            app_->open_youtube_playlist(liked);
+                        else
+                            app_->open_youtube_search();
+                    }
                 }
-            } else if (tab == SidebarTab::YouTube) {
-                if (mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch) {
-                    if (app_->youtube_search_has_query())
-                        app_->restore_youtube_search();
-                    else
-                        app_->open_youtube_search();
+            } else {
+                const TabUiMemory& saved = tab_ui_[target];
+                const size_t count = app_->row_count();
+                if (saved.first_row >= 0)
+                    track_list_.set_scroll_row(saved.first_row, count);
+                if (!saved.selected.empty()) {
+                    const int focus =
+                        saved.focus >= 0 ? saved.focus : saved.selected.front();
+                    const int anchor =
+                        saved.anchor >= 0 ? saved.anchor : focus;
+                    track_list_.set_selection(saved.selected, focus, anchor, count);
+                    capture_selection_paths();
                 }
             }
             if (tab != SidebarTab::Local)
@@ -4366,7 +4612,7 @@ void MainWindow::on_mouse_down(POINT pt)
         const TrackListHit hit = track_list_.hit_test(pt, count);
         switch (hit.kind) {
         case TrackListHit::Header:
-            if (hit.column >= 0 && !track_list_.smart_list_mode()) {
+            if (hit.column >= 0 && !track_list_.list_mode()) {
                 if (app_->explorer_mode()) {
                     if (hit.column != COL_NUMBER)
                         app_->explorer_toggle_sort(hit.column);
@@ -4425,7 +4671,7 @@ void MainWindow::on_mouse_down(POINT pt)
         if (like_row >= 0) {
             if (const Track* track = app_->queue_track(static_cast<size_t>(like_row))) {
                 if (app_->is_track_liked(*track)) {
-                    const RECT b = playlist_.full_like_rect(like_row, *app_);
+                    const RECT b = playlist_.like_rect(like_row, *app_);
                     POINT anchor{ (b.left + b.right) / 2, b.bottom };
                     ClientToScreen(hwnd_, &anchor);
                     open_playlist_picker(*track, anchor);
@@ -4434,6 +4680,15 @@ void MainWindow::on_mouse_down(POINT pt)
                 }
                 return;
             }
+        }
+        if (point_in(playlist_.title_rect(), pt)) {
+            // Queue title click: jump to the collection the queue came
+            // from (tab switch + sidebar reveal handled by the restore).
+            if (app_->has_queue_origin()) {
+                app_->restore_queue_origin_view();
+                reveal_queue_origin();
+            }
+            return;
         }
         const PlaylistHit hit = playlist_.hit_test(pt, count);
         switch (hit.kind) {
@@ -4618,14 +4873,11 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     }
     if (point_in(track_list_.bounds(), pt)) {
         const size_t count = app_->row_count();
-        if (app_->view_mode() == ViewMode::SmartList) {
+        if (app_->view_mode() == ViewMode::SmartList ||
+            app_->view_mode() == ViewMode::CollectionList) {
             const TrackListHit hit = track_list_.hit_test(pt, count);
-            if (hit.kind == TrackListHit::Row) {
-                const SmartGroup& group =
-                    app_->smart_list_group(static_cast<size_t>(hit.row));
-                app_->play_smart_group(app_->smart_view_kind(), group.name,
-                                       group.artist);
-            }
+            if (hit.kind == TrackListHit::Row)
+                app_->play_list_row(static_cast<size_t>(hit.row));
             return;
         }
         const int like_row = track_list_.like_button_row_at(pt, count);
@@ -5225,9 +5477,9 @@ void MainWindow::play_selected()
         row = rows.empty() ? 0 : rows.front();
     }
     row = std::clamp(row, 0, count - 1);
-    if (app_->view_mode() == ViewMode::SmartList) {
-        const SmartGroup& group = app_->smart_list_group(static_cast<size_t>(row));
-        app_->play_smart_group(app_->smart_view_kind(), group.name, group.artist);
+    if (app_->view_mode() == ViewMode::SmartList ||
+        app_->view_mode() == ViewMode::CollectionList) {
+        app_->play_list_row(static_cast<size_t>(row));
         return;
     }
     if (app_->explorer_mode()) {
@@ -5342,6 +5594,13 @@ void MainWindow::on_key_down(WPARAM vk)
 
     if (app_->player_mode() && playlist_visible())
         playlist_active_ = true;
+
+    // History shortcuts win over caret/seek arrows (plain ←/→ keep
+    // their caret/seek meanings below).
+    if ((GetKeyState(VK_MENU) & 0x8000) && (vk == VK_LEFT || vk == VK_RIGHT)) {
+        go_history(vk == VK_LEFT ? -1 : 1);
+        return;
+    }
 
     if (search_focused_) {
         const bool youtube_search = app_->youtube_view_active();
@@ -5751,6 +6010,28 @@ void MainWindow::on_rbutton_up(POINT pt)
                     app_->smart_list_group(static_cast<size_t>(hit.row));
                 show_smart_group_menu(screen, app_->smart_view_kind(), group.name,
                                       group.artist);
+            } else if (app_->view_mode() == ViewMode::CollectionList) {
+                const CollectionEntry& entry =
+                    app_->list_entry(static_cast<size_t>(hit.row));
+                switch (app_->collection_kind()) {
+                case CollectionKind::FavGroupPlaylists:
+                case CollectionKind::YTSavedPlaylists:
+                    show_youtube_playlist_menu(screen, entry.action_id);
+                    break;
+                case CollectionKind::LocalSavedPlaylists:
+                    show_saved_playlist_row_menu(screen, entry.action_id);
+                    break;
+                case CollectionKind::RecentYT:
+                    show_recent_search_menu(screen, entry.action_id,
+                                            static_cast<size_t>(entry.action_index));
+                    break;
+                case CollectionKind::RecentRadio:
+                    show_recent_search_menu(screen, 2,
+                                            static_cast<size_t>(entry.action_index));
+                    break;
+                default:
+                    break; // group lists have no row menu
+                }
             } else if (app_->view_mode() == ViewMode::Radio ||
                 app_->view_mode() == ViewMode::RadioSearch) {
                 show_radio_row_menu(screen, hit.row);
@@ -6430,7 +6711,7 @@ void MainWindow::show_column_menu(POINT screen_pt)
 {
     if (!app_)
         return;
-    if (track_list_.smart_list_mode())
+    if (track_list_.list_mode())
         return; // group-list rows have only the Title column
     const bool exp = app_->explorer_mode();
     const int ncols = COL_COUNT;
@@ -6485,6 +6766,9 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
     enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001, CMD_DEFAULT_ORDER = 1002 };
     std::vector<ThemedMenuSpec> specs;
     for (int c = 0; c < PlaylistSidebar::FCOL_COUNT; ++c) {
+        if (queue_all_youtube_ &&
+            (c == PlaylistSidebar::FCOL_FORMAT || c == PlaylistSidebar::FCOL_ALBUM))
+            continue; // Format/Album columns are hidden for YouTube queues
         ThemedMenuSpec spec;
         spec.text = kLabels[c];
         spec.id = c + 1;
@@ -6551,6 +6835,8 @@ void MainWindow::show_youtube_column_menu(POINT screen_pt)
     std::vector<ThemedMenuSpec> specs;
     for (int i = 0; i < column_count; ++i) {
         const ColumnSpec& col = columns[i];
+        if (track_list_.hide_playlist_column() && col.column == COL_ALBUM)
+            continue; // Playlist column is force-hidden in this view
         ThemedMenuSpec spec;
         spec.text = col.label;
         spec.id = col.column + 1;
@@ -6932,6 +7218,57 @@ void MainWindow::show_sidebar_playlist_multi_menu(POINT screen_pt, bool youtube,
         confirm_delete_sidebar_playlists(youtube, targets);
 }
 
+void MainWindow::show_recent_search_menu(POINT screen_pt, int source, size_t index)
+{
+    if (!app_)
+        return;
+    const std::wstring label = app_->last_search_label(source, index);
+    if (label.empty())
+        return;
+    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REFRESH, CMD_RENAME, CMD_REMOVE };
+    std::vector<ThemedMenuSpec> specs;
+    {
+        std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
+        // Stations never enter a theme queue: no Add to Queue for radio.
+        if (source != 2)
+            play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
+        append_menu_group(specs, std::move(play_group));
+    }
+    append_menu_group(specs,
+                      { { L"Refresh", CMD_REFRESH }, { L"Rename...", CMD_RENAME } });
+    append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                     screen_pt, specs);
+    switch (cmd) {
+    case CMD_PLAY:
+        // Plays now when cached; when the search must load first,
+        // App defers the play until results land (unless the user
+        // chooses something else meanwhile).
+        app_->play_last_search(source, index);
+        break;
+    case CMD_ADD_QUEUE:
+        app_->queue_last_search(source, index);
+        break;
+    case CMD_REFRESH:
+        app_->refresh_last_search(source, index);
+        break;
+    case CMD_RENAME: {
+        std::wstring value;
+        if (prompt_text(hwnd_, app_->theme(), L"Rename Recent Search",
+                        L"Search name", label, L"Rename", value))
+            app_->rename_last_search(source, index, value);
+        break;
+    }
+    case CMD_REMOVE:
+        if (confirm_dialog(hwnd_, app_->theme(), L"Remove Recent Search",
+                           L"Remove this recent search?"))
+            app_->remove_last_search(source, index);
+        break;
+    default:
+        break;
+    }
+}
+
 void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
 {
     if (!app_)
@@ -7005,53 +7342,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         return;
     }
     if (hit.kind == SidebarHit::LastSearch) {
-        const int source = hit.last_source;
-        const size_t index = hit.last_index;
-        const std::wstring label = app_->last_search_label(source, index);
-        if (label.empty())
-            return;
-        enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REFRESH, CMD_RENAME, CMD_REMOVE };
-        std::vector<ThemedMenuSpec> specs;
-        {
-            std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
-            // Stations never enter a theme queue: no Add to Queue for radio.
-            if (source != 2)
-                play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
-            append_menu_group(specs, std::move(play_group));
-        }
-        append_menu_group(specs,
-                          { { L"Refresh", CMD_REFRESH }, { L"Rename...", CMD_RENAME } });
-        append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
-        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
-                                         screen_pt, specs);
-        switch (cmd) {
-        case CMD_PLAY:
-            // Plays now when cached; when the search must load first,
-            // App defers the play until results land (unless the user
-            // chooses something else meanwhile).
-            app_->play_last_search(source, index);
-            break;
-        case CMD_ADD_QUEUE:
-            app_->queue_last_search(source, index);
-            break;
-        case CMD_REFRESH:
-            app_->refresh_last_search(source, index);
-            break;
-        case CMD_RENAME: {
-            std::wstring value;
-            if (prompt_text(hwnd_, app_->theme(), L"Rename Recent Search",
-                            L"Search name", label, L"Rename", value))
-                app_->rename_last_search(source, index, value);
-            break;
-        }
-        case CMD_REMOVE:
-            if (confirm_dialog(hwnd_, app_->theme(), L"Remove Recent Search",
-                               L"Remove this recent search?"))
-                app_->remove_last_search(source, index);
-            break;
-        default:
-            break;
-        }
+        show_recent_search_menu(screen_pt, hit.last_source, hit.last_index);
         return;
     }
     {
@@ -7871,6 +8162,14 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
 
+    case WM_XBUTTONDOWN: {
+        const WORD xbutton = GET_XBUTTON_WPARAM(wparam);
+        if (xbutton == XBUTTON1)
+            go_history(-1);
+        else if (xbutton == XBUTTON2)
+            go_history(1);
+        return TRUE;
+    }
     case WM_LBUTTONDOWN: {
         SetFocus(hwnd_);
         POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };

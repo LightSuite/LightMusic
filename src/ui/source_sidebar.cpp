@@ -59,7 +59,7 @@ void SourceSidebar::set_bounds(const RECT& bounds)
         for (Row& row : visible_rows_)
             row.rect.right = row_right;
         rc_tabs_outer_ = { bounds_.left + S(4), bounds_.top + H(6), bounds_.right - S(4),
-                           bounds_.top + H(6) + H(26) };
+                           bounds_.top + H(6) + H(32) };
         const int tab_w =
             std::max(1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4)) / 3));
         int tab_x = rc_tabs_outer_.left + S(2);
@@ -537,6 +537,133 @@ void SourceSidebar::set_tab(SidebarTab tab)
     rebuild();
 }
 
+void SourceSidebar::set_queue_origin(const SidebarSelection& origin, bool active)
+{
+    queue_origin_ = origin;
+    has_queue_origin_ = active;
+}
+
+int SourceSidebar::queue_origin_row() const
+{
+    if (!has_queue_origin_)
+        return -1;
+    const SidebarSelection& origin = queue_origin_;
+    auto find_row = [&](auto&& pred) {
+        for (int i = 0; i < static_cast<int>(visible_rows_.size()); ++i) {
+            if (pred(visible_rows_[static_cast<size_t>(i)]))
+                return i;
+        }
+        return -1;
+    };
+    switch (origin.kind) {
+    case SidebarSelection::AllTracks:
+        return find_row([](const Row& r) { return r.type == Row::AllTracks; });
+    case SidebarSelection::Playlist: {
+        const int direct = find_row([&](const Row& r) {
+            return r.type == Row::PlaylistRow && r.playlist == origin.playlist;
+        });
+        return direct >= 0
+                   ? direct
+                   : find_row([](const Row& r) { return r.type == Row::SectionPlaylists; });
+    }
+    case SidebarSelection::Root:
+    case SidebarSelection::Child: {
+        if (origin.kind == SidebarSelection::Child) {
+            const int child = find_row([&](const Row& r) {
+                return r.type == Row::ChildRow && r.root == origin.root &&
+                       r.child == origin.child;
+            });
+            if (child >= 0)
+                return child;
+        }
+        const int root = find_row([&](const Row& r) {
+            return r.type == Row::RootRow && r.root == origin.root;
+        });
+        return root >= 0
+                   ? root
+                   : find_row([](const Row& r) { return r.type == Row::SectionFolders; });
+    }
+    case SidebarSelection::SmartGroup:
+    case SidebarSelection::SmartList:
+        return find_row([&](const Row& r) {
+            return r.type == Row::SmartListRow && r.smart_kind == origin.smart_kind;
+        });
+    case SidebarSelection::RadioUser: {
+        const int direct =
+            find_row([](const Row& r) { return r.type == Row::RadioUser; });
+        return direct >= 0
+                   ? direct
+                   : find_row([](const Row& r) { return r.type == Row::SectionMyRadios; });
+    }
+    case SidebarSelection::RadioDefault: {
+        const int direct = find_row([&](const Row& r) {
+            return r.type == Row::RadioDefault && r.root == origin.root;
+        });
+        if (direct >= 0)
+            return direct;
+        int group = -1;
+        for (size_t g = 0; g < radio_group_counts_.size(); ++g) {
+            const size_t begin = g < radio_group_starts_.size() ? radio_group_starts_[g] : 0;
+            if (origin.root >= begin && origin.root < begin + radio_group_counts_[g]) {
+                group = static_cast<int>(g);
+                break;
+            }
+        }
+        if (group >= 0) {
+            const int header = find_row([&](const Row& r) {
+                return r.type == Row::SectionRadioGroup && r.fav_group == group;
+            });
+            if (header >= 0)
+                return header;
+            const int split =
+                std::clamp(radio_separator_after_, 0,
+                           static_cast<int>(radio_group_names_.size()));
+            return find_row([&](const Row& r) {
+                return r.type == (group < split ? Row::SectionCountries
+                                                  : Row::SectionCategories);
+            });
+        }
+        return -1;
+    }
+    case SidebarSelection::YouTubePlaylist: {
+        const int direct = find_row([&](const Row& r) {
+            return r.type == Row::YouTubePlaylistRow && r.youtube == origin.youtube;
+        });
+        if (direct >= 0)
+            return direct;
+        const std::vector<size_t>* fav_lists[6] = { &youtube_mtv_indices_,
+                                                    &youtube_tatw_indices_,
+                                                    &youtube_numetal_indices_,
+                                                    &youtube_pop_indices_,
+                                                    &youtube_dnb_indices_,
+                                                    &youtube_liquid_indices_ };
+        for (int g = 0; g < 6; ++g) {
+            bool inside = false;
+            for (const size_t fav : *fav_lists[g]) {
+                if (fav == origin.youtube)
+                    inside = true;
+            }
+            if (!inside)
+                continue;
+            const int group_header = find_row([&](const Row& r) {
+                return r.type == Row::SectionFavsGroup && r.fav_group == g;
+            });
+            if (group_header >= 0)
+                return group_header;
+            return find_row([](const Row& r) { return r.type == Row::SectionFavs; });
+        }
+        return find_row([](const Row& r) { return r.type == Row::SectionYouTube; });
+    }
+    case SidebarSelection::LastSearch:
+        return find_row([&](const Row& r) {
+            return r.type == Row::LastSearchRow && r.last_source == origin.last_source &&
+                   r.last_index == origin.last_index;
+        });
+    default:
+        return -1;
+    }
+}
+
 bool SourceSidebar::set_playing_source(const SidebarSelection& playing)
 {
     const bool same = playing.kind == playing_source_.kind && playing.root == playing_source_.root &&
@@ -801,7 +928,7 @@ void SourceSidebar::rebuild()
     const int row_right = bounds_.right - S(6);
     const int tabs_h = tabs_total_height();
     rc_tabs_outer_ = { bounds_.left + S(4), bounds_.top + H(6), bounds_.right - S(4),
-                       bounds_.top + H(6) + H(26) };
+                       bounds_.top + H(6) + H(32) };
     const int tab_w =
         std::max(1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4)) / 3));
     int tab_x = rc_tabs_outer_.left + S(2);
@@ -1594,12 +1721,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const int inner_r = (sr.bottom - sr.top) / 2;
             if (active) {
                 canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, theme.accent);
-                canvas.text(fonts.small_strong, kTabs[i].label, sr, DT_CENTER, theme.on_accent);
+                canvas.text(fonts.body_strong, kTabs[i].label, sr, DT_CENTER, theme.on_accent);
             } else {
                 if (hot)
                     canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r,
                                       style_hover_fill(theme));
-                canvas.text(fonts.small_strong, kTabs[i].label, sr, DT_CENTER,
+                canvas.text(fonts.body_strong, kTabs[i].label, sr, DT_CENTER,
                             hot ? theme.text : theme.text2);
             }
         }
@@ -1615,9 +1742,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     auto paint_section = [&](const RECT& r, const wchar_t* label, bool hot, bool has_chevron,
                              bool expanded, const wchar_t* right_glyph, bool right_hot,
                              const UiFont& right_font) {
-        if (hot)
-            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+        if (hot) {
+            const int section_bg_right = need_scrollbar_ ? r.right - S(6) : r.right;
+            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom, S(6),
                               style_hover_fill(theme));
+        }
         if (has_chevron) {
             RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
             canvas.text(fonts.icons_small,
@@ -1632,7 +1761,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (right_hot)
                 canvas.round_fill(btn.left, btn.top, btn.right, btn.bottom, S(6),
                                   style_hover_fill(theme));
-            canvas.text(right_font, right_glyph, btn, DT_CENTER,
+            // The +/× glyph ink sits ~1px high in its em box: nudge the
+            // glyph (not the button fill) down onto the header line.
+            RECT glyph{ btn.left, btn.top + S(1), btn.right, btn.bottom + S(1) };
+            canvas.text(right_font, right_glyph, glyph, DT_CENTER,
                         right_hot ? theme.text : theme.text2);
         }
     };
@@ -1646,8 +1778,14 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         return RECT{ left, top, left + sz, top + sz };
     };
 
-    for (const Row& row : visible_rows_) {
+    const int origin_row = queue_origin_row();
+    // Selection/hover fills stop 6 scaled px before the scrollbar
+    // (mirrors the 6px left margin; the thumb starts at right-6).
+    const int bg_inset = need_scrollbar_ ? S(6) : 0;
+    for (int vis_i = 0; vis_i < static_cast<int>(visible_rows_.size()); ++vis_i) {
+        const Row& row = visible_rows_[static_cast<size_t>(vis_i)];
         const RECT r = row.rect;
+        const int bg_right = r.right - bg_inset;
         switch (row.type) {
         case Row::SectionLibrary:
             paint_section(r, L"LIBRARY", false, false, false, nullptr, false, fonts.icons);
@@ -1674,7 +1812,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 static_cast<size_t>(row.fav_group) < radio_group_expanded_.size() &&
                 radio_group_expanded_[static_cast<size_t>(row.fav_group)];
             if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
@@ -1700,7 +1838,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                 : row.fav_group == 4   ? favs_dnb_expanded_
                                                        : favs_liquid_expanded_;
             if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
@@ -1740,12 +1878,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                  ? playing_source_.kind == SidebarSelection::RadioSearch
                                  : playing_source_.kind == SidebarSelection::YouTubeSearch);
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 0);
@@ -1764,12 +1902,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool hot = hover.kind == SidebarHit::RadioUser;
             const bool playing = playing_source_.kind == SidebarSelection::RadioUser;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 0);
@@ -1778,7 +1916,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
                         L"Liked Radios", lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, radio_user_text, cr, DT_RIGHT, theme.text2);
             break;
         }
@@ -1789,12 +1927,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool playing = playing_source_.kind == SidebarSelection::RadioDefault &&
                                  playing_source_.root == row.root;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 1);
@@ -1807,7 +1945,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                     : L"LightMusic Radios";
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
                         station_name, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             const wchar_t* station_format =
                 row.root < radio_default_formats_.size()
                     ? radio_default_formats_[row.root].c_str()
@@ -1837,12 +1975,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool playing = playing_source_.kind == SidebarSelection::YouTubePlaylist &&
                                  playing_source_.youtube == row.youtube;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const int indent_extra = S(row.indent * 16);
@@ -1893,12 +2031,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool hot = hover.kind == SidebarHit::SmartList &&
                              hover.smart_kind == row.smart_kind;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 0);
@@ -1935,12 +2073,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool hot =
                 hover.kind == SidebarHit::Playlist && hover.playlist == row.playlist;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 0);
@@ -1986,12 +2124,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool selected = selection_.kind == SidebarSelection::AllTracks;
             const bool hot = hover.kind == SidebarHit::AllTracks;
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
             const RECT gr = tile_rect(r, 0);
@@ -2000,7 +2138,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
             canvas.text(selected ? fonts.body_strong : fonts.body, L"All Tracks", lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
+            RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, all_text, cr, DT_RIGHT, theme.text2);
             break;
         }
@@ -2034,12 +2172,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                            playing_source_.root == row.root &&
                            playing_source_.child == row.child);
             if (selected) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_selected_side(theme));
                 canvas.round_fill(r.left + S(3), r.top + S(6), r.left + S(6), r.bottom - S(6),
                                   S(1), theme.accent);
             } else if (hot) {
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
 
@@ -2070,6 +2208,25 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         }
         default:
             break;
+        }
+        if (vis_i == origin_row) {
+            // Persistent "playing from" marker: speaker glyph at the
+            // row's right edge (left of the count/grip zone on playlist
+            // rows, left of the action button on section headers).
+            const bool header_row =
+                row.type == Row::SectionLibrary || row.type == Row::SectionPlaylists ||
+                row.type == Row::SectionFolders || row.type == Row::SectionMyRadios ||
+                row.type == Row::SectionRecent || row.type == Row::SectionCountries ||
+                row.type == Row::SectionCategories || row.type == Row::SectionYouTube ||
+                row.type == Row::SectionFavs;
+            const bool playlist_row =
+                row.type == Row::PlaylistRow || row.type == Row::YouTubePlaylistRow;
+            const int mx = header_row    ? r.right - S(52)
+                           : playlist_row ? r.right - S(82)
+                                          : r.right - S(26);
+            const int mid = (r.top + r.bottom) / 2;
+            RECT mr{ mx, mid - S(8), mx + S(16), mid + S(8) };
+            canvas.text(fonts.icons_small, glyph::kVolume, mr, DT_CENTER, theme.accent);
         }
     }
 

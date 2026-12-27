@@ -14,6 +14,7 @@
 
 #include "gfx.h"
 #include "playlist_sidebar.h"
+#include "tab_memory.h"
 #include "settings.h"
 #include "source_sidebar.h"
 #include "text.h"
@@ -68,6 +69,14 @@ public:
 
     // Notifications from App.
     void on_view_changed(bool keep_selection_by_path, bool reset_scroll);
+    // App-wide view history (back/forward never touches playback).
+    bool can_go_back() const { return history_index_ > 0; }
+    bool can_go_forward() const
+    {
+        return history_index_ >= 0 &&
+               history_index_ + 1 < static_cast<int>(history_.size());
+    }
+    bool go_history(int direction);
     void on_queue_changed();
     void play_selected();
     void reveal_playlist_track(int queue_row);
@@ -75,6 +84,7 @@ public:
     void reveal_youtube_favs_path(int playlist_index);
     void reveal_radio_favs();
     void reveal_radio_group(const std::wstring& category_id);
+    void reveal_queue_origin();
     void on_playback_changed();
     void on_roots_changed();
     void on_saved_playlists_changed();
@@ -119,7 +129,8 @@ private:
         ID_YOUTUBE_KIND,
         ID_SEARCH_GO,
         ID_SEARCH_REFRESH,
-        ID_UP
+        ID_BACK,
+        ID_FORWARD
     };
 
     struct CrumbRect {
@@ -257,6 +268,7 @@ private:
     void show_column_menu(POINT screen_pt);
     void show_playlist_column_menu(POINT screen_pt);
     void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
+    void show_recent_search_menu(POINT screen_pt, int source, size_t index);
     void show_smart_group_menu(POINT screen_pt, SmartGroupKind kind,
                                const std::wstring& name, const std::wstring& artist);
     void show_playlists_header_menu(POINT screen_pt);
@@ -332,7 +344,8 @@ private:
     RECT rc_yt_toggle_{};
     RECT rc_yt_songs_{};
     RECT rc_yt_playlists_{};
-    RECT rc_up_{};
+    RECT rc_back_{};
+    RECT rc_forward_{};
     RECT rc_header_crumbs_{};
     RECT rc_header_action1_{};
     RECT rc_header_action2_{};
@@ -353,6 +366,23 @@ private:
     TransportControl hover_transport_ = TransportControl::None;
     TransportControl pressed_transport_ = TransportControl::None;
     SidebarHit hover_sidebar_;
+    // Per-tab main-list scroll/selection memory (Local/Radio/YouTube),
+    // restored when returning to a tab.
+    struct TabUiMemory {
+        int first_row = -1;
+        std::vector<int> selected;
+        int focus = -1;
+        int anchor = -1;
+    };
+    TabUiMemory tab_ui_[3];
+    struct HistoryEntry {
+        TabViewMemory view;
+        TabUiMemory ui;
+    };
+    std::vector<HistoryEntry> history_;
+    int history_index_ = -1;
+    bool history_suppressed_ = false;
+    bool queue_all_youtube_ = false; // Format column hidden in the queue
     int hover_row_ = -1;
     int hover_header_col_ = -1;
     int hover_playlist_row_ = -1;

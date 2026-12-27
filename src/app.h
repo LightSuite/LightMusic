@@ -25,8 +25,10 @@
 #include "playlist_store.h"
 #include "radio_catalog.h"
 #include "player.h"
+#include "platform/session_store.h"
 #include "settings.h"
 #include "smart_views.h"
+#include "tab_memory.h"
 #include "taskbar_buttons.h"
 #include "theme.h"
 #include "track_list.h"
@@ -56,7 +58,7 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
-enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, SmartList, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
+enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, SmartList, CollectionList, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
 enum class YouTubeSearchKind { Songs, Playlists };
 enum class PlaylistChoiceSource { Local, YouTube, Radio };
 
@@ -83,7 +85,8 @@ inline bool view_mode_is_smart(ViewMode mode)
 inline bool view_mode_allows_explorer(ViewMode mode)
 {
     return mode != ViewMode::Radio && mode != ViewMode::RadioSearch && mode != ViewMode::SmartList &&
-           mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch;
+           mode != ViewMode::CollectionList && mode != ViewMode::YouTubePlaylist &&
+           mode != ViewMode::YouTubeSearch;
 }
 
 enum class DropTargetKind { Queue, Library, SavedPlaylist };
@@ -112,7 +115,7 @@ struct TrayPanelState;
 // scanner, the playback queue/player, LightAPO status and the tray. The main
 // window asks it to perform actions and reads its state when painting.
 class App : public TrackRowModel, public QueueRowModel, public ExplorerRowModel,
-            public SmartListRowModel {
+            public CollectionListRowModel {
 public:
     App();
     ~App() override;
@@ -178,8 +181,12 @@ public:
     std::vector<std::wstring> breadcrumb_segments() const;
     // Current queue track when it belongs to the active YouTube view
     // (search results or playlist): the trailing breadcrumb segment.
-    bool breadcrumb_can_go_up() const;
-    void breadcrumb_go_up();
+    // View-history snapshots (MainWindow owns the stacks).
+    TabViewMemory snapshot_current_view() const { return capture_current_view(); }
+    bool restore_view_snapshot(const TabViewMemory& memory)
+    {
+        return restore_view_memory(memory);
+    }
     void open_breadcrumb_segment(size_t index);
     std::wstring explorer_root_display_name(size_t root_index) const;
 
@@ -402,6 +409,13 @@ public:
     // Starts the pending theme queue (enqueued during radio) as the
     // active queue, clearing radio state. Returns false when empty.
     bool start_pending_theme_queue();
+    TabViewMemory capture_current_view() const;
+    SidebarSelection derive_origin_selection(const TabViewMemory& memory) const;
+    void capture_queue_origin();
+    void apply_restored_origin(const QueueSession& session);
+    void clear_pending_theme_queue();
+    bool restore_view_memory(const TabViewMemory& memory);
+    void build_collection_entries();
     bool pending_search_settled(int source, const std::wstring& query) const;
     void settle_pending_search_action();
     void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
@@ -474,9 +488,28 @@ public:
                           const std::wstring& artist);
     // Main-pane group list (one row per smart group of the kind).
     void open_smart_list(SmartGroupKind kind);
-    size_t smart_list_count() const override { return smart_list_groups_.size(); }
-    const SmartGroup& smart_list_group(size_t row) const override;
-    SmartGroupKind smart_list_kind() const override { return smart_kind_; }
+    // Per-tab view memory + queue origin (0 Local, 1 Radio, 2 YouTube).
+    bool has_tab_memory(int tab) const { return tab >= 0 && tab < 3 && tab_memory_valid_[tab]; }
+    bool restore_tab_view(int tab);
+    bool has_queue_origin() const { return has_queue_origin_; }
+    int queue_origin_tab() const
+    {
+        return has_queue_origin_ ? tab_index_for_kind(queue_origin_view_.kind) : 0;
+    }
+    SidebarSelection queue_origin_selection() const { return queue_origin_selection_; }
+    const std::wstring& queue_origin_title() const { return queue_origin_view_.title; }
+    // "Queue · <origin>" while a queue with a known origin is loaded.
+    std::wstring queue_header_title() const;
+    void restore_queue_origin_view();
+    const SmartGroup& smart_list_group(size_t row) const;
+    // Collection lists (breadcrumb section children in main).
+    void open_collection_list(CollectionKind kind, int param = -1);
+    CollectionKind collection_kind() const { return collection_kind_; }
+    void activate_list_row(size_t row);
+    void play_list_row(size_t row);
+    size_t list_count() const override { return list_entries_.size(); }
+    const CollectionEntry& list_entry(size_t row) const override;
+    std::wstring list_header() const override;
     void open_track_album(const Track& track);
     void open_track_artist(const Track& track);
     bool can_open_track_folder(const std::wstring& file_path) const;
@@ -532,6 +565,8 @@ private:
         SmartGroupKind smart_kind = SmartGroupKind::Artist;
         std::wstring smart_name;
         std::wstring smart_artist;
+        int collection_kind = 0;
+        int collection_param = -1;
         std::vector<Track> playlist_tracks;
         bool load_playlist_tracks = false;
         bool reset_library_view = true;
@@ -761,6 +796,15 @@ private:
     std::wstring smart_name_;
     std::wstring smart_artist_;
     std::vector<SmartGroup> smart_list_groups_; // rows of the SmartList view
+    CollectionKind collection_kind_ = CollectionKind::FavGroups;
+    int collection_param_ = -1;
+    std::vector<CollectionEntry> list_entries_; // SmartList/CollectionList rows
+    TabViewMemory tab_memory_[3];
+    bool tab_memory_valid_[3] = { false, false, false };
+    TabViewMemory queue_origin_view_;
+    TabViewMemory pending_origin_view_;
+    SidebarSelection queue_origin_selection_;
+    bool has_queue_origin_ = false;
     std::vector<SmartGroup> smart_artists_;
     std::vector<SmartGroup> smart_albums_;
     std::vector<SmartGroup> smart_genres_;

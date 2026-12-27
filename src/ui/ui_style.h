@@ -81,6 +81,7 @@ inline constexpr wchar_t kRefresh[] = L"\uE72C";
 inline constexpr wchar_t kChevronDown[] = L"\uE70D";
 inline constexpr wchar_t kChevronUp[] = L"\uE70E";
 inline constexpr wchar_t kChevronRight[] = L"\uE76C";
+inline constexpr wchar_t kChevronLeft[] = L"\uE76B";
 inline constexpr wchar_t kUp[] = L"\uE74A";
 inline constexpr wchar_t kFolder[] = L"\uE8B7";
 inline constexpr wchar_t kFolderOpen[] = L"\uE838";
@@ -301,7 +302,8 @@ struct SegmentButton {
 // hover/press states for both segments.
 inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const UiFont& font,
                                     const RECT& outer, const SegmentButton& first,
-                                    const SegmentButton& second, int hover_id, int pressed_id)
+                                    const SegmentButton& second, int hover_id, int pressed_id,
+                                    bool neutral_active = false)
 {
     if (outer.right <= outer.left)
         return;
@@ -316,7 +318,15 @@ inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const Ui
         const bool hot = hover_id == segment.id;
         const bool down = hot && pressed_id == segment.id;
         const wchar_t* label = segment.label ? segment.label : L"";
-        if (segment.active) {
+        if (segment.active && neutral_active) {
+            // View-switch style: soft gray selected fill, dark text,
+            // no accent (navigation switches keep the accent fill).
+            const COLORREF fill = down ? style_press_fill(theme)
+                                       : (hot ? style_hover_card(theme)
+                                              : style_selected_card(theme));
+            canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);
+            canvas.text(font, label, sr, DT_CENTER, theme.text);
+        } else if (segment.active) {
             const COLORREF fill = down ? style_accent_pressed(theme)
                                        : (hot ? style_accent_hover(theme) : theme.accent);
             canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, fill);

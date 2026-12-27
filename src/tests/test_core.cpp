@@ -28,6 +28,7 @@
 #include "core/library.h"
 #include "core/playlist.h"
 #include "core/scan.h"
+#include "core/tab_memory.h"
 #include "core/sections.h"
 #include "core/settings.h"
 #include "core/smart_views.h"
@@ -1167,6 +1168,69 @@ void test_settings()
         for (int i = 0; i < 15; ++i)
             many += L"radio_last_search=q" + std::to_wstring(i) + L"\n";
         CHECK_EQ(settings_from_ini(many).radio_last_searches.size(), kLastSearchLimit);
+        // Tab memory: kind -> owning tab, and the restore decision for
+        // every transition shape (remembered view wins, then a queue
+        // whose origin is this tab, else the tab default).
+        CHECK_EQ(tab_index_for_kind(TabViewKind::AllTracks), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::Folder), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SavedPlaylist), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SmartGroup), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SmartList), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioCatalog), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioUser), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioGroup), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioSearch), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPlaylist), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPreview), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTSongsSearch), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPlaylistsSearch), 2);
+        CHECK(decide_tab_restore(true, true, 2, 2) == TabRestoreAction::RestoreMemory);
+        CHECK(decide_tab_restore(true, false, 0, 1) == TabRestoreAction::RestoreMemory);
+        CHECK(decide_tab_restore(false, true, 2, 2) ==
+              TabRestoreAction::OpenQueueOrigin);
+        CHECK(decide_tab_restore(false, true, 2, 0) == TabRestoreAction::DefaultView);
+        CHECK(decide_tab_restore(false, true, 1, 2) == TabRestoreAction::DefaultView);
+        CHECK(decide_tab_restore(false, false, 0, 0) == TabRestoreAction::DefaultView);
+        // History equality: kind+key fields, explorer location counts,
+        // collection lists keyed by kind+param.
+        {
+            TabViewMemory a;
+            a.kind = TabViewKind::YTPlaylist;
+            a.playlist_index = 3;
+            TabViewMemory b = a;
+            CHECK(tab_view_equal(a, b));
+            b.playlist_index = 4;
+            CHECK(!tab_view_equal(a, b));
+            b = a;
+            b.explorer_folder = L"C:\\music\\sub";
+            CHECK(!tab_view_equal(a, b));
+            TabViewMemory list_a;
+            list_a.kind = TabViewKind::CollectionList;
+            list_a.collection_kind = static_cast<int>(CollectionKind::FavGroupPlaylists);
+            list_a.collection_param = 3;
+            TabViewMemory list_b = list_a;
+            CHECK(tab_view_equal(list_a, list_b));
+            list_b.collection_param = 4;
+            CHECK(!tab_view_equal(list_a, list_b));
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::RadioCountries)),
+                     1);
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::LocalSavedPlaylists)),
+                     0);
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::RecentYT)),
+                     2);
+            TabViewMemory preview_a;
+            preview_a.kind = TabViewKind::YTPreview;
+            preview_a.preview_playlist.title = L"Mix";
+            preview_a.preview_playlist.entries.push_back(
+                YouTubeEntry{ L"vid1", L"", L"", 0.0 });
+            TabViewMemory preview_b = preview_a;
+            CHECK(tab_view_equal(preview_a, preview_b));
+            preview_b.preview_playlist.entries.front().id = L"other";
+            CHECK(!tab_view_equal(preview_a, preview_b));
+        }
         CHECK_EQ(AppSettings{}.cue_import_mode, 1);
         CHECK_EQ(settings_from_ini(L"cue_import_mode=0\n").cue_import_mode, 0);
         CHECK_EQ(settings_from_ini(L"cue_import_mode=2\n").cue_import_mode, 2);

@@ -162,6 +162,9 @@ public:
     // Marks the sidebar row that owns the current playback source; returns
     // true when the marker changed (caller repaints the sidebar).
     bool set_playing_source(const SidebarSelection& playing);
+    // Persistent "playing from" marker: the collection the loaded
+    // queue came from (independent of selection, survives pause).
+    void set_queue_origin(const SidebarSelection& origin, bool active);
 
     size_t root_count() const { return roots_.size(); }
     const std::wstring& root_path(size_t root) const { return roots_[root].path; }
@@ -291,6 +294,7 @@ private:
     void prune_folder_multi_to(const std::vector<std::wstring>& keep, bool allow_within);
     void load_children(size_t root);
     int selected_row_index() const;
+    int queue_origin_row() const;
     scrollbar::Layout scrollbar_layout() const;
     scrollbar::Metrics scrollbar_metrics() const;
 
@@ -348,6 +352,8 @@ private:
     int tabs_total_height() const;
     SidebarSelection selection_;
     SidebarSelection playing_source_;
+    SidebarSelection queue_origin_;
+    bool has_queue_origin_ = false;
     SidebarTab tab_ = SidebarTab::Local;
     RECT rc_tabs_outer_{};
     RECT rc_tabs_[3]{};

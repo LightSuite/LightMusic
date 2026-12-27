@@ -150,11 +150,15 @@ void PlaylistSidebar::relayout()
     columns_rect_ = { bounds_.left, bounds_.top + header_h_, bounds_.right,
                       bounds_.top + header_h_ + columns_h_ };
     const int left = bounds_.left + MulDiv(12, dpi_, 96);
-    // Reserve the same trailing action strip as the library table so the
-    // liked check / hover "+" sits at the far right, before the scrollbar.
-    const int like_reserve = sy(34);
-    const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96) - like_reserve;
-    const int avail = right - left;
+    // Fixed Liked-indicator anchor, same rule as the library table: a
+    // sy(28) spacer (20px box + 8px gap) immediately before Duration
+    // (else Format; else right-edge fallback in full_like_rect).
+    const int like_anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
+                            : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
+                                                                             : -1;
+    const int like_spacer = like_anchor >= 0 ? sy(28) : 0;
+    const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96);
+    const int avail = right - left - like_spacer;
     if (avail <= 0)
         return;
 
@@ -213,6 +217,8 @@ void PlaylistSidebar::relayout()
             for (int i = 0; i < FCOL_COUNT; ++i) {
                 if ((columns_mask_ & (1u << i)) == 0)
                     continue;
+                if (i == like_anchor)
+                    x += like_spacer;
                 full_cols_[i] = { x, columns_rect_.top, x + widths[i], columns_rect_.bottom };
                 x += widths[i];
             }
@@ -266,6 +272,8 @@ void PlaylistSidebar::relayout()
 
     int x = left;
     for (int i = 0; i < FCOL_COUNT; ++i) {
+        if (i == like_anchor)
+            x += like_spacer;
         int w = 0;
         if (visible(i)) {
             if (kWeight[i] > 0) {
@@ -400,8 +408,15 @@ void PlaylistSidebar::resize_column_to_px(int column, int pixel_width)
     if (scale <= 0.0)
         return;
     const int left = bounds_.left + MulDiv(12, dpi_, 96);
-    const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96) -
-                      std::max(1, static_cast<int>(std::lround(34.0 * font_scale_ * dpi_ / 96.0)));
+    // Same spacer relayout() inserts before the anchor column.
+    const int like_anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
+                            : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
+                                                                             : -1;
+    const int like_spacer =
+        like_anchor >= 0
+            ? std::max(1, static_cast<int>(std::lround(28.0 * font_scale_ * dpi_ / 96.0)))
+            : 0;
+    const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96) - like_spacer;
     const int avail = std::max(1, right - left);
     auto sy = [this](int logical) {
         return std::max(1, static_cast<int>(
@@ -545,17 +560,61 @@ RECT PlaylistSidebar::full_like_rect(int queue_row, const QueueRowModel& model) 
     const int y0 = rows.top + (di - first) * row_h_;
     const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
     const int size = std::max(1, static_cast<int>(std::lround(20.0 * scale)));
-    const int gutter_left = bounds_.right - gutter_;
-    const int right = gutter_left - MulDiv(14, dpi_, 96);
+    // Fixed anchor, same rule as TrackList: 8px (scaled) left of the
+    // Duration column (else Format); no anchor -> right-edge fallback.
+    const int anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
+                       : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
+                                                                       : -1;
+    int right;
+    if (anchor >= 0 && full_cols_[anchor].right > full_cols_[anchor].left) {
+        right = full_cols_[anchor].left -
+                std::max(1, static_cast<int>(std::lround(8.0 * scale)));
+    } else {
+        const int gutter_left = bounds_.right - gutter_;
+        right = gutter_left - MulDiv(14, dpi_, 96);
+    }
     const int left = right - size;
     const int top = y0 + (row_h_ - size) / 2;
     return RECT{ left, top, right, top + size };
 }
 
+RECT PlaylistSidebar::compact_like_rect(int queue_row, const QueueRowModel& model) const
+{
+    if (full_mode_ || queue_row < 0)
+        return RECT{};
+    const RECT rows = rows_rect();
+    const int di = display_rows_.empty() ? queue_row : display_index_for_queue(queue_row);
+    const int vis = visible_rows();
+    if (di < 0 || vis <= 0 || row_h_ <= 0)
+        return RECT{};
+    const int total = total_rows(model.queue_size());
+    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
+    if (di < first || di >= first + vis)
+        return RECT{};
+    const int y0 = rows.top + (di - first) * row_h_;
+    // Same geometry as the compact paint path (canvas.s == MulDiv units):
+    // box right edge 6px left of the duration rect, 16px glyph centered.
+    auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+    const int content_right = rows.right - gutter_ - S(4);
+    const int dur_right = content_right - S(8);
+    const int dur_left = dur_right - S(40);
+    const int size = S(16);
+    if (size <= 0)
+        return RECT{};
+    const int right = dur_left - S(6);
+    const int left = right - size;
+    const int top = y0 + (row_h_ - size) / 2;
+    return RECT{ left, top, right, top + size };
+}
+
+RECT PlaylistSidebar::like_rect(int queue_row, const QueueRowModel& model) const
+{
+    return full_mode_ ? full_like_rect(queue_row, model)
+                      : compact_like_rect(queue_row, model);
+}
+
 int PlaylistSidebar::like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const
 {
-    if (!full_mode_)
-        return -1;
     const RECT rows = rows_rect();
     if (pt.y < rows.top || pt.y >= rows.bottom || pt.x < bounds_.left ||
         pt.x >= bounds_.right - gutter_ || row_h_ <= 0) {
@@ -575,7 +634,7 @@ int PlaylistSidebar::like_button_row_at(POINT pt, const QueueRowModel& model, si
             return -1;
         queue_row = display_row;
     }
-    const RECT b = full_like_rect(queue_row, model);
+    const RECT b = like_rect(queue_row, model);
     if (b.right > b.left && pt.x >= b.left && pt.x < b.right && pt.y >= b.top &&
         pt.y < b.bottom) {
         return queue_row;
@@ -868,7 +927,7 @@ void PlaylistSidebar::set_scrollbar_active(bool hot, bool dragging)
 
 void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                             const QueueRowModel& model, bool clear_hover, bool clear_pressed,
-                            bool playing, int playing_phase, bool action_hover,
+                            bool /*playing*/, int playing_phase, bool action_hover,
                             bool action_pressed) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
@@ -946,6 +1005,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                  std::min(left + static_cast<int>(title_sz.cx) + S(4),
                           std::max(left + S(40), meta_right)),
                  header.bottom };
+        title_rect_ = tr;
         canvas.text(fonts.section, header_label, tr, DT_LEFT | DT_END_ELLIPSIS, theme.accent);
 
         const std::wstring count_text =
@@ -1082,7 +1142,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             if (col_visible(FCOL_NUMBER)) {
                 RECT nr = col_rect(FCOL_NUMBER);
                 swprintf(buf_number, 24, L"%d", display_number);
-                if (is_current && playing) {
+                if (is_current) { // bars also in pause (phase frozen: static)
                     // Bars and number share the cell: bars in a fixed left
                     // strip, number after a fixed gap. The number start is
                     // clamped past the bars so right-alignment in a squeezed
@@ -1173,7 +1233,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const int num_w = S(42);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
         swprintf(buf_number, 24, L"%d", display_number);
-        if (is_current && playing) {
+        if (is_current) { // bars also in pause (phase frozen: static)
             // Bars in a fixed left strip; number start clamped past the bars
             // so alignment can never push it back into them.
             RECT bar_area{ num_left, y0, num_left + S(18), y1 };
@@ -1196,11 +1256,29 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const bool liked =
             !pending_row && model.queue_row_is_liked(static_cast<size_t>(r));
         const int check_sz = S(16);
-        int mid_right = dr.left - S(6);
-        if (liked && mid_right - check_sz - S(4) > mid_left) {
-            RECT ca{ mid_right - check_sz, y0, mid_right, y1 };
-            paint_liked_check(canvas, theme, fonts, ca);
-            mid_right -= check_sz + S(4);
+        // Fixed anchor before the duration text: the box is reserved on
+        // every row (titles end before it); check when liked, hover "+"
+        // otherwise. Same geometry as compact_like_rect hit-testing.
+        const RECT like_box{ dr.left - S(6) - check_sz, y0, dr.left - S(6), y1 };
+        int mid_right = like_box.left - S(4);
+        if (liked) {
+            paint_liked_check(canvas, theme, fonts, like_box);
+        } else if (is_hover) {
+            const int size = std::min(check_sz, y1 - y0);
+            if (size > 0) {
+                const int l = (like_box.left + like_box.right - size) / 2;
+                const int t = (like_box.top + like_box.bottom - size) / 2;
+                const RECT b{ l, t, l + size, t + size };
+                const COLORREF edge =
+                    blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
+                const COLORREF fill =
+                    blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
+                canvas.ring(b.left, b.top, b.right, b.bottom, size / 2,
+                            std::max(1, canvas.s(1)), edge, fill);
+                RECT ir = b;
+                ir.top += canvas.s(1);
+                canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
+            }
         }
         const int mid_w = mid_right - mid_left;
         if (mid_w < S(24))

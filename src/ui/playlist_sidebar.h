@@ -71,6 +71,7 @@ public:
     // playlist preview), placed left of Clear.
     void set_header_action(const std::wstring& label);
     RECT header_action_rect() const { return header_action_rect_; }
+    RECT title_rect() const { return title_rect_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
@@ -93,9 +94,11 @@ public:
     RECT rows_rect() const;
     RECT full_column_rect(int column) const;
     RECT queue_row_rect(int queue_row) const;
-    // Full-width queue: inline liked check / hover "+" button right after the
-    // title (same liked-songs UX as the library rows).
+    // Liked check / hover "+" button: fixed anchor right before the
+    // Duration column (else Format, else right edge) in the full-width
+    // queue; same anchor before the duration text in compact mode.
     RECT full_like_rect(int queue_row, const QueueRowModel& model) const;
+    RECT like_rect(int queue_row, const QueueRowModel& model) const;
     int like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const;
     RECT clear_rect() const { return clear_rect_; }
     int visible_rows() const;
@@ -134,6 +137,7 @@ private:
     };
     int total_rows(size_t count) const;
     int display_index_for_queue(int queue_row) const;
+    RECT compact_like_rect(int queue_row, const QueueRowModel& model) const;
 
     std::vector<DisplayRow> display_rows_;
     std::vector<int> queue_to_display_;
@@ -148,6 +152,7 @@ private:
     RECT bounds_{};
     RECT clear_rect_{};
     RECT header_action_rect_{};
+    mutable RECT title_rect_{};
     std::wstring header_action_label_;
     std::wstring queue_title_;
     RECT columns_rect_{};

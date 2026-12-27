@@ -270,6 +270,8 @@ App::~App()
 
 size_t App::row_count() const
 {
+    if (view_mode_ == ViewMode::CollectionList)
+        return list_entries_.size();
     if (view_mode_ == ViewMode::SmartList)
         return smart_list_groups_.size();
     if (settings_.explorer_view && view_mode_allows_explorer(view_mode_))
@@ -578,7 +580,9 @@ int App::row_number(size_t row) const
         if (index < tracks.size())
             track = &tracks[index];
     }
-    if (!track || track->track_no == 0)
+    // The tag number only means something inside a single album;
+    // everywhere else (All Tracks, mixed lists) # is list position.
+    if (!track || track->track_no == 0 || view_mode_ != ViewMode::SmartAlbum)
         return static_cast<int>(row) + 1;
     return static_cast<int>(track->track_no);
 }
@@ -835,6 +839,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
                 restore_position_path_ = queue_.current()->path;
                 restore_position_sec_ = session.position_sec;
             }
+            apply_restored_origin(session);
         } else if (loaded_session && !session.tracks.empty()) {
             int current = session.current_index;
             if (current < 0 || current >= static_cast<int>(session.tracks.size()))
@@ -872,6 +877,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
                 restore_position_path_ = queue_.current()->path;
                 restore_position_sec_ = session.position_sec;
             }
+            apply_restored_origin(session);
         }
     }
     player_.set_volume(volume_gain_from_percent(settings_.volume, settings_.log_volume));
@@ -1775,8 +1781,361 @@ void App::remove_root(size_t index)
 // View, filter, sort
 // ---------------------------------------------------------------------------
 
+TabViewMemory App::capture_current_view() const
+{
+    TabViewMemory memory;
+    memory.explorer_root = explorer_root_;
+    memory.explorer_folder = explorer_folder_;
+    switch (view_mode_) {
+    case ViewMode::AllTracks:
+        memory.kind = TabViewKind::AllTracks;
+        break;
+    case ViewMode::Folder:
+        memory.kind = TabViewKind::Folder;
+        memory.root_id = source_root_id_;
+        memory.folder_prefix = source_folder_prefix_;
+        break;
+    case ViewMode::SavedPlaylist:
+        memory.kind = TabViewKind::SavedPlaylist;
+        memory.playlist_index = saved_playlist_index_;
+        break;
+    case ViewMode::SmartArtist:
+    case ViewMode::SmartAlbum:
+    case ViewMode::SmartGenre:
+        memory.kind = TabViewKind::SmartGroup;
+        memory.smart_kind = static_cast<int>(smart_kind_);
+        memory.smart_name = smart_name_;
+        memory.smart_artist = smart_artist_;
+        break;
+    case ViewMode::SmartList:
+        memory.kind = TabViewKind::SmartList;
+        memory.smart_kind = static_cast<int>(smart_kind_);
+        break;
+    case ViewMode::CollectionList:
+        memory.kind = TabViewKind::CollectionList;
+        memory.collection_kind = static_cast<int>(collection_kind_);
+        memory.collection_param = collection_param_;
+        break;
+    case ViewMode::Radio:
+        memory.kind = radio_view_user_             ? TabViewKind::RadioUser
+                      : !radio_view_group_id_.empty() ? TabViewKind::RadioGroup
+                                                       : TabViewKind::RadioCatalog;
+        memory.radio_group_id = radio_view_group_id_;
+        break;
+    case ViewMode::RadioSearch:
+        memory.kind = TabViewKind::RadioSearch;
+        memory.query = radio_query_;
+        break;
+    case ViewMode::YouTubePlaylist:
+        if (youtube_preview_) {
+            memory.kind = TabViewKind::YTPreview;
+            memory.preview_playlist = youtube_preview_playlist_;
+            memory.query = youtube_query_;
+            memory.search_kind = static_cast<int>(youtube_search_kind_);
+        } else {
+            memory.kind = TabViewKind::YTPlaylist;
+            memory.playlist_index = youtube_playlist_index_;
+        }
+        break;
+    case ViewMode::YouTubeSearch:
+        memory.kind = youtube_search_kind_ == YouTubeSearchKind::Songs
+                          ? TabViewKind::YTSongsSearch
+                          : TabViewKind::YTPlaylistsSearch;
+        memory.query = youtube_query_;
+        memory.search_kind = static_cast<int>(youtube_search_kind_);
+        break;
+    }
+    // Display name of the collection (queue header "Queue · <name>").
+    switch (memory.kind) {
+    case TabViewKind::AllTracks:
+        memory.title = L"All Tracks";
+        break;
+    case TabViewKind::Folder: {
+        const std::wstring leaf = path_display_name(memory.folder_prefix);
+        memory.title = leaf.empty() ? memory.folder_prefix : leaf;
+        break;
+    }
+    case TabViewKind::SavedPlaylist:
+        if (memory.playlist_index >= 0 &&
+            static_cast<size_t>(memory.playlist_index) < saved_playlists_.size())
+            memory.title = saved_playlists_[static_cast<size_t>(memory.playlist_index)].name;
+        break;
+    case TabViewKind::SmartGroup:
+        memory.title = memory.smart_kind == static_cast<int>(SmartGroupKind::Album) &&
+                               !memory.smart_artist.empty()
+                           ? memory.smart_name + L" · " + memory.smart_artist
+                           : memory.smart_name;
+        break;
+    case TabViewKind::SmartList:
+        memory.title = memory.smart_kind == static_cast<int>(SmartGroupKind::Artist)
+                           ? L"Artists"
+                           : memory.smart_kind == static_cast<int>(SmartGroupKind::Album)
+                                 ? L"Albums"
+                                 : L"Genres";
+        break;
+    case TabViewKind::CollectionList:
+        memory.title = list_header();
+        break;
+    case TabViewKind::RadioCatalog:
+        memory.title = L"LightMusic Radios";
+        break;
+    case TabViewKind::RadioUser:
+        memory.title = L"Liked Radios";
+        break;
+    case TabViewKind::RadioGroup:
+        memory.title = radio_view_group_name_;
+        break;
+    case TabViewKind::RadioSearch:
+        memory.title = memory.query.empty() ? L"Radio" : L"Radio: " + memory.query;
+        break;
+    case TabViewKind::YTPlaylist:
+        if (memory.playlist_index >= 0 &&
+            static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size())
+            memory.title =
+                youtube_playlists_[static_cast<size_t>(memory.playlist_index)].title;
+        break;
+    case TabViewKind::YTPreview:
+        memory.title = memory.preview_playlist.title;
+        break;
+    case TabViewKind::YTSongsSearch:
+    case TabViewKind::YTPlaylistsSearch:
+        memory.title = memory.query.empty()
+                           ? (memory.kind == TabViewKind::YTSongsSearch
+                                  ? L"YouTube Songs"
+                                  : L"YouTube Playlists")
+                           : L"YouTube: " + memory.query;
+        break;
+    case TabViewKind::None:
+        break;
+    }
+    return memory;
+}
+
+SidebarSelection App::derive_origin_selection(const TabViewMemory& memory) const
+{
+    SidebarSelection sel;
+    sel.kind = SidebarSelection::None;
+    switch (memory.kind) {
+    case TabViewKind::AllTracks:
+        sel.kind = SidebarSelection::AllTracks;
+        break;
+    case TabViewKind::Folder:
+        if (memory.root_id >= 0) {
+            sel.kind = SidebarSelection::Root;
+            sel.root = static_cast<size_t>(memory.root_id);
+        }
+        break;
+    case TabViewKind::SavedPlaylist:
+        if (memory.playlist_index >= 0 &&
+            static_cast<size_t>(memory.playlist_index) < saved_playlists_.size()) {
+            sel.kind = SidebarSelection::Playlist;
+            sel.playlist = static_cast<size_t>(memory.playlist_index);
+        }
+        break;
+    case TabViewKind::SmartGroup:
+        sel.kind = SidebarSelection::SmartGroup;
+        sel.smart_kind = static_cast<SmartGroupKind>(memory.smart_kind);
+        sel.smart_name = memory.smart_name;
+        sel.smart_artist = memory.smart_artist;
+        break;
+    case TabViewKind::SmartList:
+        sel.kind = SidebarSelection::SmartList;
+        sel.smart_kind = static_cast<SmartGroupKind>(memory.smart_kind);
+        break;
+    case TabViewKind::CollectionList:
+        break; // collection lists are not queue origins
+    case TabViewKind::RadioCatalog:
+        sel.kind = SidebarSelection::RadioDefault;
+        sel.root = 0;
+        break;
+    case TabViewKind::RadioUser:
+        sel.kind = SidebarSelection::RadioUser;
+        break;
+    case TabViewKind::RadioGroup: {
+        sel.kind = SidebarSelection::RadioDefault;
+        size_t flat = 0;
+        for (const RadioCategory& category : radio_catalog()) {
+            if (category.id == memory.radio_group_id) {
+                sel.root = flat;
+                break;
+            }
+            flat += category.stations.size();
+        }
+        break;
+    }
+    case TabViewKind::RadioSearch: {
+        const int idx = find_last_search(settings_.radio_last_searches, memory.query);
+        if (idx >= 0) {
+            sel.kind = SidebarSelection::LastSearch;
+            sel.last_source = 2;
+            sel.last_index = static_cast<size_t>(idx);
+        } else {
+            sel.kind = SidebarSelection::RadioSearch;
+        }
+        break;
+    }
+    case TabViewKind::YTPlaylist:
+        if (memory.playlist_index >= 0 &&
+            static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size()) {
+            sel.kind = SidebarSelection::YouTubePlaylist;
+            sel.youtube = static_cast<size_t>(memory.playlist_index);
+        }
+        break;
+    case TabViewKind::YTPreview:
+        sel.kind = SidebarSelection::YouTubeSearch;
+        break;
+    case TabViewKind::YTSongsSearch:
+    case TabViewKind::YTPlaylistsSearch: {
+        const bool songs = memory.kind == TabViewKind::YTSongsSearch;
+        const int idx = find_last_search(
+            songs ? settings_.youtube_last_song_searches
+                  : settings_.youtube_last_playlist_searches,
+            memory.query);
+        if (idx >= 0) {
+            sel.kind = SidebarSelection::LastSearch;
+            sel.last_source = songs ? 0 : 1;
+            sel.last_index = static_cast<size_t>(idx);
+        } else {
+            sel.kind = SidebarSelection::YouTubeSearch;
+        }
+        break;
+    }
+    case TabViewKind::None:
+        break;
+    }
+    return sel;
+}
+
+void App::capture_queue_origin()
+{
+    queue_origin_view_ = capture_current_view();
+    queue_origin_selection_ = derive_origin_selection(queue_origin_view_);
+    has_queue_origin_ = true;
+}
+
+void App::clear_pending_theme_queue()
+{
+    pending_theme_queue_.clear();
+    pending_origin_view_ = TabViewMemory{};
+}
+
+bool App::restore_view_memory(const TabViewMemory& memory)
+{
+    switch (memory.kind) {
+    case TabViewKind::None:
+        return false;
+    case TabViewKind::AllTracks:
+        set_view_all();
+        break;
+    case TabViewKind::Folder: {
+        const std::wstring title = path_display_name(memory.folder_prefix);
+        set_view_folder(memory.root_id, memory.folder_prefix,
+                        title.empty() ? memory.folder_prefix : title);
+        break;
+    }
+    case TabViewKind::SavedPlaylist:
+        if (memory.playlist_index < 0 ||
+            static_cast<size_t>(memory.playlist_index) >= saved_playlists_.size())
+            return false;
+        open_saved_playlist(memory.playlist_index);
+        break;
+    case TabViewKind::SmartGroup: {
+        const SmartGroupKind kind = static_cast<SmartGroupKind>(memory.smart_kind);
+        if (smart_group_tracks(kind, memory.smart_name, memory.smart_artist).empty())
+            return false;
+        open_smart_group(kind, memory.smart_name, memory.smart_artist);
+        break;
+    }
+    case TabViewKind::SmartList:
+        open_smart_list(static_cast<SmartGroupKind>(memory.smart_kind));
+        break;
+    case TabViewKind::CollectionList:
+        open_collection_list(static_cast<CollectionKind>(memory.collection_kind),
+                             memory.collection_param);
+        break;
+    case TabViewKind::RadioCatalog:
+        open_radio_all();
+        break;
+    case TabViewKind::RadioUser:
+        open_user_radios();
+        break;
+    case TabViewKind::RadioGroup: {
+        bool found = false;
+        for (const RadioCategory& category : radio_catalog()) {
+            if (category.id == memory.radio_group_id)
+                found = true;
+        }
+        if (!found)
+            return false;
+        open_radio_group(memory.radio_group_id);
+        break;
+    }
+    case TabViewKind::RadioSearch:
+        if (radio_query_ == memory.query)
+            restore_radio_search();
+        else
+            start_radio_search(memory.query);
+        break;
+    case TabViewKind::YTPlaylist:
+        if (memory.playlist_index < 0 ||
+            static_cast<size_t>(memory.playlist_index) >= youtube_playlists_.size())
+            return false;
+        open_youtube_playlist(memory.playlist_index);
+        break;
+    case TabViewKind::YTPreview:
+        youtube_preview_playlist_ = memory.preview_playlist;
+        youtube_preview_ = true;
+        open_youtube_preview_view();
+        break;
+    case TabViewKind::YTSongsSearch:
+    case TabViewKind::YTPlaylistsSearch:
+        youtube_search_kind_ =
+            memory.kind == TabViewKind::YTSongsSearch ? YouTubeSearchKind::Songs
+                                                      : YouTubeSearchKind::Playlists;
+        if (youtube_query_ == memory.query)
+            restore_youtube_search();
+        else
+            start_youtube_search(memory.query);
+        break;
+    }
+    if (!memory.explorer_root.empty() && settings_.explorer_view &&
+        view_mode_allows_explorer(view_mode_)) {
+        explorer_root_ = memory.explorer_root;
+        explorer_folder_ = memory.explorer_folder;
+        recompute_view();
+        main_window_.on_view_changed(false, false);
+    }
+    return true;
+}
+
+bool App::restore_tab_view(int tab)
+{
+    if (tab < 0 || tab >= 3 || !tab_memory_valid_[tab])
+        return false;
+    return restore_view_memory(tab_memory_[tab]);
+}
+
+std::wstring App::queue_header_title() const
+{
+    if (queue_.empty() || !has_queue_origin_ || queue_origin_view_.title.empty())
+        return L"Queue";
+    return L"Queue · " + queue_origin_view_.title;
+}
+
+void App::restore_queue_origin_view()
+{
+    if (has_queue_origin_)
+        restore_view_memory(queue_origin_view_);
+}
+
 void App::switch_view(ViewStateSpec spec)
 {
+    if (spec.reset_library_view) {
+        TabViewMemory outgoing = capture_current_view();
+        const int tab = tab_index_for_kind(outgoing.kind);
+        tab_memory_[tab] = std::move(outgoing);
+        tab_memory_valid_[tab] = true;
+    }
     if (spec.reset_library_view) {
         view_mode_ = spec.mode;
         saved_playlist_index_ = -1;
@@ -1817,6 +2176,10 @@ void App::switch_view(ViewStateSpec spec)
             smart_kind_ = spec.smart_kind;
             smart_name_.clear();
             smart_artist_.clear();
+            break;
+        case ViewMode::CollectionList:
+            collection_kind_ = static_cast<CollectionKind>(spec.collection_kind);
+            collection_param_ = spec.collection_param;
             break;
         default:
             break;
@@ -1893,7 +2256,33 @@ void App::recompute_view()
                       : smart_kind_ == SmartGroupKind::Album ? L"Albums"
                                                              : L"Genres";
         smart_list_groups_ = smart_groups(smart_kind_);
+        list_entries_.clear();
+        list_entries_.reserve(smart_list_groups_.size());
+        for (const SmartGroup& group : smart_list_groups_) {
+            CollectionEntry entry;
+            entry.title = smart_kind_ == SmartGroupKind::Genre
+                              ? genre_display_name(group.name)
+                              : group.name;
+            entry.subtitle =
+                smart_kind_ == SmartGroupKind::Album ? group.artist : std::wstring();
+            entry.glyph = smart_kind_ == SmartGroupKind::Artist  ? glyph::kArtist
+                            : smart_kind_ == SmartGroupKind::Album ? glyph::kAlbum
+                                                                    : glyph::kGenre;
+            entry.art_path =
+                smart_kind_ == SmartGroupKind::Album ? group.sample_path : std::wstring();
+            entry.count = group.track_count;
+            entry.show_count = true;
+            list_entries_.push_back(std::move(entry));
+        }
         displayed_count_ = smart_list_groups_.size();
+        displayed_duration_ = 0.0;
+        update_current_row();
+        return;
+    }
+    if (view_mode_ == ViewMode::CollectionList) {
+        view_title_ = list_header();
+        build_collection_entries();
+        displayed_count_ = list_entries_.size();
         displayed_duration_ = 0.0;
         update_current_row();
         return;
@@ -3741,7 +4130,8 @@ void App::play_radio_context(const std::vector<Track>& stations, int current,
     cancel_pending_playback();
     error_skip_streak_ = 0;
     clear_playlist_order_backup();
-    pending_theme_queue_.clear(); // a station context replaces any pending themes
+    clear_pending_theme_queue(); // a station context replaces any pending themes
+    capture_queue_origin();
     radio_active_ = true;
     radio_group_queue_ = group_queue;
     radio_track_ = station;
@@ -4157,6 +4547,325 @@ const SmartGroup& App::smart_list_group(size_t row) const
     return row < smart_list_groups_.size() ? smart_list_groups_[row] : empty;
 }
 
+namespace {
+
+const wchar_t* fav_group_label(int group)
+{
+    static const wchar_t* const kLabels[6] = { L"MTV",     L"TATW",  L"NU METAL",
+                                               L"POP",     L"DRUM AND BASS",
+                                               L"LIQUID DRUM AND BASS" };
+    return group >= 0 && group < 6 ? kLabels[group] : L"";
+}
+
+bool fav_group_contains(int group, const std::wstring& playlist_id)
+{
+    switch (group) {
+    case 0: return is_default_youtube_playlist_id(playlist_id);
+    case 1: return is_tatw_playlist_id(playlist_id);
+    case 2: return is_numetal_playlist_id(playlist_id);
+    case 3: return is_pop_playlist_id(playlist_id);
+    case 4: return is_dnb_playlist_id(playlist_id);
+    case 5: return is_liquid_playlist_id(playlist_id);
+    default: return false;
+    }
+}
+
+} // namespace
+
+std::wstring App::list_header() const
+{
+    if (view_mode_ == ViewMode::SmartList) {
+        return smart_kind_ == SmartGroupKind::Artist  ? L"Artists"
+               : smart_kind_ == SmartGroupKind::Album ? L"Albums"
+                                                       : L"Genres";
+    }
+    if (view_mode_ != ViewMode::CollectionList)
+        return std::wstring();
+    switch (collection_kind_) {
+    case CollectionKind::FavGroups: return L"LIGHTMUSIC FAVS";
+    case CollectionKind::FavGroupPlaylists: return fav_group_label(collection_param_);
+    case CollectionKind::YTSavedPlaylists: return L"My YouTube";
+    case CollectionKind::LocalSavedPlaylists: return L"Playlists";
+    case CollectionKind::RadioCountries: return L"Countries";
+    case CollectionKind::RadioCategories: return L"Categories";
+    case CollectionKind::RecentYT:
+    case CollectionKind::RecentRadio: return L"Recent";
+    }
+    return std::wstring();
+}
+
+const CollectionEntry& App::list_entry(size_t row) const
+{
+    static const CollectionEntry empty;
+    return row < list_entries_.size() ? list_entries_[row] : empty;
+}
+
+void App::build_collection_entries()
+{
+    list_entries_.clear();
+    const auto fav_indices = [this](int group) {
+        std::vector<int> out;
+        for (int i = 0; i < static_cast<int>(youtube_playlists_.size()); ++i) {
+            const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(i)];
+            if (playlist.id == kYouTubeLegacyFavsPlaylistId)
+                continue;
+            if (fav_group_contains(group, playlist.id))
+                out.push_back(i);
+        }
+        return out;
+    };
+    const auto yt_entry = [this](int idx) {
+        const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(idx)];
+        CollectionEntry entry;
+        entry.title = playlist.title;
+        entry.glyph = glyph::kQueue;
+        if (!playlist.entries.empty())
+            entry.art_path = youtube_track_path(playlist.entries.front().id);
+        entry.count = playlist.entries.size();
+        entry.show_count = true;
+        entry.action_id = idx;
+        return entry;
+    };
+    switch (collection_kind_) {
+    case CollectionKind::FavGroups:
+        for (int g = 0; g < 6; ++g) {
+            const std::vector<int> indices = fav_indices(g);
+            if (indices.empty())
+                continue;
+            CollectionEntry entry;
+            entry.title = fav_group_label(g);
+            entry.glyph = glyph::kQueue;
+            entry.count = indices.size();
+            entry.show_count = true;
+            entry.action_id = g;
+            list_entries_.push_back(std::move(entry));
+        }
+        break;
+    case CollectionKind::FavGroupPlaylists:
+        for (const int idx : fav_indices(collection_param_))
+            list_entries_.push_back(yt_entry(idx));
+        break;
+    case CollectionKind::YTSavedPlaylists: {
+        int liked = -1;
+        for (int i = 0; i < static_cast<int>(youtube_playlists_.size()); ++i) {
+            if (youtube_playlists_[static_cast<size_t>(i)].id == kYouTubeLikedPlaylistId)
+                liked = i;
+        }
+        const auto push_one = [&](int idx) {
+            const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(idx)];
+            if (playlist.id == kYouTubeLegacyFavsPlaylistId)
+                return;
+            for (int g = 0; g < 6; ++g) {
+                if (fav_group_contains(g, playlist.id))
+                    return;
+            }
+            list_entries_.push_back(yt_entry(idx));
+        };
+        if (liked >= 0)
+            list_entries_.push_back(yt_entry(liked));
+        for (int i = 0; i < static_cast<int>(youtube_playlists_.size()); ++i) {
+            if (i != liked)
+                push_one(i);
+        }
+        break;
+    }
+    case CollectionKind::LocalSavedPlaylists: {
+        const int liked = find_saved_playlist(kLikedSongsName);
+        const auto push_saved = [&](int idx) {
+            const SavedPlaylist& playlist = saved_playlists_[static_cast<size_t>(idx)];
+            CollectionEntry entry;
+            entry.title = playlist.name;
+            entry.glyph = glyph::kQueue;
+            entry.art_path =
+                playlist.tracks.empty() ? std::wstring() : playlist.tracks.front().path;
+            entry.count = playlist.tracks.size();
+            entry.show_count = true;
+            entry.action_id = idx;
+            list_entries_.push_back(std::move(entry));
+        };
+        if (liked >= 0)
+            push_saved(liked);
+        for (int i = 0; i < static_cast<int>(saved_playlists_.size()); ++i) {
+            if (i != liked)
+                push_saved(i);
+        }
+        break;
+    }
+    case CollectionKind::RadioCountries:
+    case CollectionKind::RadioCategories: {
+        static const wchar_t* const kCountryIds[] = { L"ar", L"us", L"de", L"nl", L"ru", L"uk" };
+        const std::vector<RadioCategory>& catalog = radio_catalog();
+        const auto is_country = [&](const std::wstring& id) {
+            for (const wchar_t* cid : kCountryIds) {
+                if (id == cid)
+                    return true;
+            }
+            return false;
+        };
+        const bool want_countries = collection_kind_ == CollectionKind::RadioCountries;
+        const auto push_category = [&](int catalog_index) {
+            const RadioCategory& category = catalog[static_cast<size_t>(catalog_index)];
+            CollectionEntry entry;
+            entry.title = category.name;
+            entry.glyph = glyph::kMusicNote;
+            entry.count = category.stations.size();
+            entry.show_count = true;
+            entry.action_id = catalog_index;
+            list_entries_.push_back(std::move(entry));
+        };
+        if (want_countries) {
+            for (const wchar_t* cid : kCountryIds) {
+                for (int i = 0; i < static_cast<int>(catalog.size()); ++i) {
+                    if (catalog[static_cast<size_t>(i)].id == cid)
+                        push_category(i);
+                }
+            }
+        } else {
+            for (int i = 0; i < static_cast<int>(catalog.size()); ++i) {
+                if (!is_country(catalog[static_cast<size_t>(i)].id))
+                    push_category(i);
+            }
+        }
+        break;
+    }
+    case CollectionKind::RecentYT: {
+        const std::vector<RecentSearchItem> merged = merge_recent_searches(
+            settings_.youtube_last_song_searches, 0,
+            settings_.youtube_last_playlist_searches, 1, 10);
+        for (const RecentSearchItem& item : merged) {
+            CollectionEntry entry;
+            entry.title = last_search_label(item.source, item.index);
+            entry.subtitle = item.source == 1 ? L"YouTube playlists" : L"YouTube songs";
+            entry.glyph = item.source == 1 ? glyph::kQueue : glyph::kMusicNote;
+            entry.action_id = item.source;
+            entry.action_index = static_cast<int>(item.index);
+            list_entries_.push_back(std::move(entry));
+        }
+        break;
+    }
+    case CollectionKind::RecentRadio: {
+        const std::vector<RecentSearchItem> merged =
+            merge_recent_searches(settings_.radio_last_searches, 2, {}, 2, 10);
+        for (const RecentSearchItem& item : merged) {
+            CollectionEntry entry;
+            entry.title = last_search_label(2, item.index);
+            entry.subtitle = L"Radio";
+            entry.glyph = glyph::kSearch;
+            entry.action_id = 2;
+            entry.action_index = static_cast<int>(item.index);
+            list_entries_.push_back(std::move(entry));
+        }
+        break;
+    }
+    }
+}
+
+void App::open_collection_list(CollectionKind kind, int param)
+{
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    collection_kind_ = kind;
+    collection_param_ = param;
+    ViewStateSpec spec;
+    spec.mode = ViewMode::CollectionList;
+    spec.collection_kind = static_cast<int>(kind);
+    spec.collection_param = param;
+    spec.title = list_header();
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::activate_list_row(size_t row)
+{
+    if (row >= list_entries_.size())
+        return;
+    const CollectionEntry entry = list_entries_[row];
+    if (view_mode_ == ViewMode::SmartList) {
+        const SmartGroup& group = smart_list_group(row);
+        open_smart_group(smart_kind_, group.name, group.artist);
+        return;
+    }
+    if (view_mode_ != ViewMode::CollectionList)
+        return;
+    switch (collection_kind_) {
+    case CollectionKind::FavGroups:
+        open_collection_list(CollectionKind::FavGroupPlaylists, entry.action_id);
+        break;
+    case CollectionKind::FavGroupPlaylists:
+    case CollectionKind::YTSavedPlaylists:
+        open_youtube_playlist(entry.action_id);
+        break;
+    case CollectionKind::LocalSavedPlaylists:
+        open_saved_playlist(entry.action_id);
+        break;
+    case CollectionKind::RadioCountries:
+    case CollectionKind::RadioCategories:
+        if (entry.action_id >= 0 &&
+            static_cast<size_t>(entry.action_id) < radio_catalog().size())
+            open_radio_group(
+                radio_catalog()[static_cast<size_t>(entry.action_id)].id);
+        break;
+    case CollectionKind::RecentYT:
+        open_last_search(entry.action_id, static_cast<size_t>(entry.action_index));
+        break;
+    case CollectionKind::RecentRadio:
+        open_last_search(2, static_cast<size_t>(entry.action_index));
+        break;
+    }
+}
+
+void App::play_list_row(size_t row)
+{
+    if (row >= list_entries_.size())
+        return;
+    const CollectionEntry entry = list_entries_[row];
+    if (view_mode_ == ViewMode::SmartList) {
+        const SmartGroup& group = smart_list_group(row);
+        play_smart_group(smart_kind_, group.name, group.artist);
+        return;
+    }
+    if (view_mode_ != ViewMode::CollectionList)
+        return;
+    switch (collection_kind_) {
+    case CollectionKind::FavGroups: {
+        for (int i = 0; i < static_cast<int>(youtube_playlists_.size()); ++i) {
+            if (fav_group_contains(entry.action_id,
+                                   youtube_playlists_[static_cast<size_t>(i)].id)) {
+                play_youtube_playlist_from_start(i);
+                break;
+            }
+        }
+        break;
+    }
+    case CollectionKind::FavGroupPlaylists:
+    case CollectionKind::YTSavedPlaylists:
+        play_youtube_playlist_from_start(entry.action_id);
+        break;
+    case CollectionKind::LocalSavedPlaylists:
+        play_saved_playlist(entry.action_id);
+        break;
+    case CollectionKind::RadioCountries:
+    case CollectionKind::RadioCategories: {
+        int flat = 0;
+        const std::vector<RadioCategory>& catalog = radio_catalog();
+        for (int i = 0; i < entry.action_id && i < static_cast<int>(catalog.size()); ++i)
+            flat += static_cast<int>(catalog[static_cast<size_t>(i)].stations.size());
+        play_radio_station_group(flat);
+        break;
+    }
+    case CollectionKind::RecentYT:
+        play_last_search(entry.action_id, static_cast<size_t>(entry.action_index));
+        break;
+    case CollectionKind::RecentRadio:
+        play_last_search(2, static_cast<size_t>(entry.action_index));
+        break;
+    }
+}
+
 void App::open_track_album(const Track& track)
 {
     if (track.path.empty())
@@ -4531,29 +5240,46 @@ std::vector<std::wstring> App::breadcrumb_segments() const
             current = smart_name_;
         if (current.empty())
             current = view_title_;
+        if (smart_kind_ == SmartGroupKind::Genre)
+            current = genre_display_name(current);
         if (!current.empty() && current != segments.front())
             segments.push_back(current);
         break;
     }
+    case ViewMode::CollectionList:
+        if (collection_kind_ == CollectionKind::FavGroupPlaylists) {
+            segments.push_back(L"LIGHTMUSIC FAVS");
+            segments.push_back(fav_group_label(collection_param_));
+        } else {
+            segments.push_back(list_header());
+        }
+        break;
     case ViewMode::Radio:
-        segments.push_back(L"Radio");
         if (radio_view_user_) {
+            segments.push_back(L"My Radios");
             segments.push_back(L"Liked Radios");
         } else if (!radio_view_group_id_.empty()) {
-            segments.push_back(L"LIGHTMUSIC RADIO FAVS");
+            static const wchar_t* const kCountryIds[] = { L"ar", L"us", L"de",
+                                                          L"nl", L"ru", L"uk" };
+            bool is_country = false;
+            for (const wchar_t* cid : kCountryIds) {
+                if (radio_view_group_id_ == cid)
+                    is_country = true;
+            }
+            segments.push_back(is_country ? L"Countries" : L"Categories");
             segments.push_back(radio_view_group_name_);
         } else {
             segments.push_back(L"LightMusic Radios");
         }
         break;
     case ViewMode::RadioSearch:
-        segments.push_back(L"Radio");
-        segments.push_back(L"Search results");
+        segments.push_back(L"Recent");
+        if (!radio_query_.empty())
+            segments.push_back(radio_query_);
         break;
     case ViewMode::YouTubePlaylist: {
-        // The breadcrumb ends at the collection (the playlist). Curated
-        // FAVS playlists use their real tree instead:
-        // YouTube > FAVS > Group > Playlist.
+        // No source prefix (the tab says it): the chain starts at the
+        // sidebar section and ends at the playlist.
         std::wstring title = view_title_;
         std::wstring favs_group;
         if (youtube_preview_) {
@@ -4566,23 +5292,23 @@ std::vector<std::wstring> App::breadcrumb_segments() const
             favs_group = youtube_favs_group_name(playlist.id);
         }
         if (!favs_group.empty()) {
-            segments.push_back(L"YouTube");
-            segments.push_back(L"LIGHTMUSIC YOUTUBE FAVS");
+            segments.push_back(L"LIGHTMUSIC FAVS");
             segments.push_back(favs_group);
+        } else if (youtube_preview_) {
+            segments.push_back(L"Recent");
+            if (!youtube_query_.empty())
+                segments.push_back(youtube_query_);
         } else {
-            segments.push_back(youtube_query_.empty() ? L"YouTube"
-                                                      : L"YouTube: " + youtube_query_);
+            segments.push_back(L"My YouTube");
         }
         if (!title.empty())
             segments.push_back(title);
         break;
     }
     case ViewMode::YouTubeSearch: {
-        segments.push_back(youtube_query_.empty()
-                               ? (youtube_search_kind_ == YouTubeSearchKind::Songs
-                                      ? L"YouTube Songs"
-                                      : L"YouTube Playlists")
-                               : L"YouTube: " + youtube_query_);
+        segments.push_back(L"Recent");
+        if (!youtube_query_.empty())
+            segments.push_back(youtube_query_);
         break;
     }
     case ViewMode::AllTracks:
@@ -4591,24 +5317,6 @@ std::vector<std::wstring> App::breadcrumb_segments() const
         break;
     }
     return segments;
-}
-
-bool App::breadcrumb_can_go_up() const
-{
-    if (settings_.explorer_view)
-        return explorer_can_go_up();
-    return breadcrumb_segments().size() > 1;
-}
-
-void App::breadcrumb_go_up()
-{
-    if (settings_.explorer_view) {
-        explorer_go_up();
-        return;
-    }
-    const std::vector<std::wstring> segments = breadcrumb_segments();
-    if (segments.size() > 1)
-        open_breadcrumb_segment(segments.size() - 2);
 }
 
 void App::open_breadcrumb_segment(size_t index)
@@ -4620,47 +5328,84 @@ void App::open_breadcrumb_segment(size_t index)
     const std::vector<std::wstring> segments = breadcrumb_segments();
     if (segments.empty() || index >= segments.size())
         return;
-    // YouTube tree ends at the collection: the search segment restores
-    // the preserved search; the playlist segment is the current view.
-    // Up from the playlist lands on the search segment (index 0).
-    if (view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch) {
-        if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
-            youtube_playlist_index_ >= 0 &&
+    // Section segments open their collection list in main; the last
+    // segment is the current view.
+    if (view_mode_ == ViewMode::CollectionList) {
+        if (collection_kind_ == CollectionKind::FavGroupPlaylists && index == 0)
+            open_collection_list(CollectionKind::FavGroups);
+        return;
+    }
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        if (index == 0)
+            open_collection_list(CollectionKind::LocalSavedPlaylists);
+        return;
+    }
+    if (view_mode_ == ViewMode::YouTubePlaylist) {
+        if (!youtube_preview_ && youtube_playlist_index_ >= 0 &&
             youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size()) &&
             !youtube_favs_group_name(
                  youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id)
                  .empty()) {
-            // FAVS tree (YouTube > FAVS > Group > Playlist): the
-            // FAVS/group/playlist segments reveal that exact path in the
-            // sidebar instead of doing nothing; YouTube goes to search.
-            if (index == 0)
-                open_youtube_search();
-            else
-                main_window_.reveal_youtube_favs_path(youtube_playlist_index_);
+            // LIGHTMUSIC FAVS > Group > Playlist: section segment lists
+            // the groups, group segment lists its playlists.
+            if (index == 0) {
+                open_collection_list(CollectionKind::FavGroups);
+            } else if (index == 1) {
+                const std::wstring& pid =
+                    youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id;
+                for (int g = 0; g < 6; ++g) {
+                    if (fav_group_contains(g, pid)) {
+                        open_collection_list(CollectionKind::FavGroupPlaylists, g);
+                        break;
+                    }
+                }
+            }
             return;
         }
-        if (view_mode_ == ViewMode::YouTubePlaylist && index == 0) {
-            if (youtube_preview_ &&
-                (!youtube_query_.empty() || !youtube_search_tracks_.empty()))
-                restore_youtube_search();
-            else
-                open_youtube_search();
+        if (youtube_preview_) {
+            if (index == 0) {
+                open_collection_list(CollectionKind::RecentYT);
+            } else if (index == 1 && segments.size() > 2) {
+                // Query segment: back to that playlist search.
+                youtube_search_kind_ = YouTubeSearchKind::Playlists;
+                if (youtube_query_ == segments[1])
+                    restore_youtube_search();
+                else
+                    start_youtube_search(segments[1]);
+            }
+            return;
         }
+        if (index == 0)
+            open_collection_list(CollectionKind::YTSavedPlaylists);
         return;
     }
-    if (view_mode_ == ViewMode::Radio && !radio_view_user_ &&
-        !radio_view_group_id_.empty()) {
-        // Radio > FAVS > Group: Radio goes to the full catalog, FAVS goes
-        // to the full catalog with the section expanded, Group reveals
-        // the group in the sidebar (already the current view).
-        if (index == 0) {
-            open_radio_all();
-        } else if (index == 1) {
-            open_radio_all();
-            main_window_.reveal_radio_favs();
-        } else {
-            main_window_.reveal_radio_group(radio_view_group_id_);
+    if (view_mode_ == ViewMode::YouTubeSearch) {
+        if (index == 0)
+            open_collection_list(CollectionKind::RecentYT);
+        return;
+    }
+    if (view_mode_ == ViewMode::Radio) {
+        if (radio_view_user_)
+            return; // [My Radios, Liked Radios]: section click = this view
+        if (!radio_view_group_id_.empty()) {
+            if (index == 0) {
+                static const wchar_t* const kCountryIds[] = { L"ar", L"us", L"de",
+                                                              L"nl", L"ru", L"uk" };
+                bool is_country = false;
+                for (const wchar_t* cid : kCountryIds) {
+                    if (radio_view_group_id_ == cid)
+                        is_country = true;
+                }
+                open_collection_list(is_country ? CollectionKind::RadioCountries
+                                                : CollectionKind::RadioCategories);
+            }
+            return;
         }
+        return; // catalog: single current segment
+    }
+    if (view_mode_ == ViewMode::RadioSearch) {
+        if (index == 0)
+            open_collection_list(CollectionKind::RecentRadio);
         return;
     }
     if (view_mode_ == ViewMode::SmartList) {
@@ -5534,6 +6279,87 @@ void App::cancel_pending_playback()
     session_ = PlaySession{};
 }
 
+namespace {
+
+QueueSessionOrigin to_session_origin(const TabViewMemory& memory,
+                                     const std::wstring& title)
+{
+    QueueSessionOrigin origin;
+    origin.kind = static_cast<int>(memory.kind);
+    origin.root_id = memory.root_id;
+    origin.index = memory.playlist_index;
+    origin.smart_kind = memory.smart_kind;
+    origin.search_kind = memory.search_kind;
+    origin.coll_kind = memory.collection_kind;
+    origin.coll_param = memory.collection_param;
+    origin.query = memory.query;
+    origin.title = title;
+    switch (memory.kind) {
+    case TabViewKind::Folder:
+        origin.name = memory.folder_prefix;
+        break;
+    case TabViewKind::SmartGroup:
+        origin.name = memory.smart_name;
+        origin.artist = memory.smart_artist;
+        break;
+    case TabViewKind::RadioGroup:
+        origin.name = memory.radio_group_id;
+        break;
+    default:
+        break;
+    }
+    return origin;
+}
+
+TabViewMemory from_session_origin(const QueueSessionOrigin& origin)
+{
+    TabViewMemory memory;
+    memory.kind = static_cast<TabViewKind>(origin.kind);
+    memory.root_id = origin.root_id;
+    memory.playlist_index = origin.index;
+    memory.smart_kind = origin.smart_kind;
+    memory.search_kind = origin.search_kind;
+    memory.query = origin.query;
+    memory.title = origin.title;
+    memory.collection_kind = origin.coll_kind;
+    memory.collection_param = origin.coll_param;
+    switch (memory.kind) {
+    case TabViewKind::Folder:
+        memory.folder_prefix = origin.name;
+        break;
+    case TabViewKind::SmartGroup:
+        memory.smart_name = origin.name;
+        memory.smart_artist = origin.artist;
+        break;
+    case TabViewKind::RadioGroup:
+        memory.radio_group_id = origin.name;
+        break;
+    case TabViewKind::YTPreview:
+        // Preview playlists are not persisted; restore as the search
+        // that produced the preview instead.
+        memory.kind = origin.search_kind == static_cast<int>(YouTubeSearchKind::Playlists)
+                          ? TabViewKind::YTPlaylistsSearch
+                          : TabViewKind::YTSongsSearch;
+        break;
+    default:
+        break;
+    }
+    return memory;
+}
+
+} // namespace
+
+void App::apply_restored_origin(const QueueSession& session)
+{
+    if (!session.has_origin)
+        return;
+    queue_origin_view_ = from_session_origin(session.origin);
+    queue_origin_selection_ = derive_origin_selection(queue_origin_view_);
+    has_queue_origin_ = true;
+    if (!session.origin.title.empty())
+        queue_title_ = session.origin.title;
+}
+
 void App::save_session_now()
 {
     if (!initialized_ || !main_window_.hwnd())
@@ -5559,7 +6385,14 @@ void App::save_session_now()
         if (const Track* track = queue_.track_at(i))
             paths.push_back(track->path);
     }
-    save_queue_session(paths, current, position);
+    QueueSessionOrigin origin;
+    const QueueSessionOrigin* origin_ptr = nullptr;
+    if (has_queue_origin_ && !queue_.empty()) {
+        origin = to_session_origin(queue_origin_view_, queue_origin_view_.title);
+        if (origin.kind != 0)
+            origin_ptr = &origin;
+    }
+    save_queue_session(paths, current, position, origin_ptr);
 }
 
 void App::after_queue_changed()
@@ -5811,7 +6644,8 @@ void App::play_tracks(std::vector<Track> items, int current)
     ++user_play_generation_;
     radio_active_ = false;
     radio_group_queue_ = false;
-    pending_theme_queue_.clear(); // playing themes replaces the radio context
+    clear_pending_theme_queue(); // playing themes replaces the radio context
+    capture_queue_origin();
     queue_title_.clear();
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
@@ -5841,7 +6675,8 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     ++user_play_generation_;
     radio_active_ = false;
     radio_group_queue_ = false;
-    pending_theme_queue_.clear(); // playing themes replaces the radio context
+    clear_pending_theme_queue(); // playing themes replaces the radio context
+    capture_queue_origin();
     // The queue header names its context (playlist/group/view title).
     queue_title_.clear();
     switch (view_mode_) {
@@ -5948,7 +6783,7 @@ void App::play_queue_row(int row)
     // playback order around the chosen row and play it.
     radio_active_ = false;
     radio_group_queue_ = false;
-    pending_theme_queue_.clear();
+    clear_pending_theme_queue();
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     queue_.set_current(row);
@@ -5964,13 +6799,16 @@ void App::play_next_track(const Track& track)
     clear_playlist_order_backup();
     if (radio_active_) {
         // Radio keeps sounding; the track waits at the head of the
-        // pending theme queue (Next/Prev starts it).
+        // pending theme queue (Next starts it).
+        if (pending_theme_queue_.empty())
+            pending_origin_view_ = capture_current_view();
         pending_theme_queue_.insert(pending_theme_queue_.begin(), track);
         main_window_.invalidate_transport();
         return;
     }
     if (queue_.empty()) {
         radio_active_ = false;
+        capture_queue_origin();
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
         queue_.set_items(std::vector<Track>{ track }, 0);
@@ -5993,6 +6831,8 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
     if (radio_active_) {
         // Play Next during radio: the block goes to the head of the
         // pending theme queue, order preserved, radio untouched.
+        if (pending_theme_queue_.empty())
+            pending_origin_view_ = capture_current_view();
         pending_theme_queue_.insert(pending_theme_queue_.begin(), tracks.begin(),
                                     tracks.end());
         main_window_.invalidate_transport();
@@ -6000,6 +6840,7 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
     }
     if (queue_.empty()) {
         radio_active_ = false;
+        capture_queue_origin();
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
         queue_.set_items(tracks, 0);
@@ -6025,6 +6866,8 @@ void App::add_to_queue(const Track& track)
 {
     clear_playlist_order_backup();
     if (radio_active_) {
+        if (pending_theme_queue_.empty())
+            pending_origin_view_ = capture_current_view();
         pending_theme_queue_.push_back(track);
         main_window_.invalidate_transport();
         return;
@@ -6042,6 +6885,8 @@ void App::add_to_queue_tracks(const std::vector<Track>& tracks)
     if (radio_active_) {
         // Enqueue during radio: themes wait in the pending queue and
         // the radio keeps sounding (never mixed into the station list).
+        if (pending_theme_queue_.empty())
+            pending_origin_view_ = capture_current_view();
         pending_theme_queue_.insert(pending_theme_queue_.end(), tracks.begin(),
                                     tracks.end());
         main_window_.invalidate_transport();
@@ -6202,7 +7047,7 @@ void App::clear_queue()
     clear_playlist_order_backup();
     const bool was_radio = radio_active_;
     radio_group_queue_ = false;
-    pending_theme_queue_.clear();
+    clear_pending_theme_queue();
     queue_title_.clear();
     queue_.clear();
     restore_position_path_.clear();
@@ -6278,6 +7123,14 @@ bool App::start_pending_theme_queue()
 {
     if (pending_theme_queue_.empty())
         return false;
+    // The pending themes keep the origin captured at first enqueue.
+    if (pending_origin_view_.kind != TabViewKind::None) {
+        queue_origin_view_ = pending_origin_view_;
+        queue_origin_selection_ = derive_origin_selection(queue_origin_view_);
+        has_queue_origin_ = true;
+    } else {
+        capture_queue_origin();
+    }
     radio_active_ = false;
     radio_group_queue_ = false;
     queue_title_.clear();
@@ -6285,7 +7138,7 @@ bool App::start_pending_theme_queue()
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     queue_.set_items(std::move(pending_theme_queue_), 0);
-    pending_theme_queue_.clear();
+    clear_pending_theme_queue();
     update_current_row();
     play_current();
     main_window_.on_queue_changed();
@@ -6387,7 +7240,7 @@ void App::stop_playback()
     const bool was_group_queue = radio_group_queue_;
     radio_active_ = false;
     radio_group_queue_ = false;
-    pending_theme_queue_.clear(); // explicit Stop discards the pending themes
+    clear_pending_theme_queue(); // explicit Stop discards the pending themes
     youtube_cancel_download();
     youtube_cancel_resolve();
     cancel_pending_playback();
