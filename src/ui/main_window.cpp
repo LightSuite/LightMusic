@@ -2806,6 +2806,13 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
             layout_pane_header();
     }
 
+    // System-accent tinted header bar (same family as the sidebar mother
+    // headers and the column headers below it).
+    canvas.fill_rect(rc_pane_header_.left, rc_pane_header_.top, rc_pane_header_.right,
+                     rc_pane_header_.bottom, style_header_bg(theme));
+    canvas.fill_rect(rc_pane_header_.left, rc_pane_header_.bottom - 1,
+                     rc_pane_header_.right, rc_pane_header_.bottom, theme.border);
+
     const bool explorer = app_->explorer_mode();
     auto paint_crumbs = [&]() {
         if (rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left)
@@ -2830,7 +2837,7 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
             if (tr.right <= tr.left)
                 continue;
             const UiFont& font = crumb.current ? fonts_.body_strong : fonts_.body;
-            const COLORREF color = crumb.current ? theme.text : (hot ? theme.text : theme.text2);
+            const COLORREF color = crumb.current ? theme.accent : (hot ? theme.text : theme.text2);
             canvas.text(font, crumb.text, tr, DT_CENTER | DT_END_ELLIPSIS, color);
             if (hot) {
                 const int y = crumb.rect.bottom - S(3);
@@ -2858,7 +2865,7 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
     } else if (!explorer && rc_header_crumbs_.right > rc_header_crumbs_.left) {
         // Degenerate narrow header: keep the view title readable.
         canvas.text(fonts_.title, app_->view_title(), rc_header_crumbs_,
-                    DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                    DT_LEFT | DT_END_ELLIPSIS, theme.accent);
     }
 
     if (rc_header_scan_.right > rc_header_scan_.left && !header_scan_text_.empty())
@@ -4177,6 +4184,16 @@ void MainWindow::on_mouse_down(POINT pt)
             playlist_active_ = false;
             app_->open_last_search(hit.last_source, hit.last_index);
             set_search_focus(true);
+            return;
+        case SidebarHit::RadioMotherHeader:
+            sidebar_.toggle_section(SidebarSection::RadioMother);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::YouTubeMotherHeader:
+            sidebar_.toggle_section(SidebarSection::YouTubeMother);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         case SidebarHit::CollapseAllButton:
             sidebar_.toggle_all_sections();
@@ -6786,6 +6803,8 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         hit.kind == SidebarHit::LastSearch || hit.kind == SidebarHit::LastSearchClear ||
         hit.kind == SidebarHit::TabLocal ||
         hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube ||
+        hit.kind == SidebarHit::RadioMotherHeader ||
+        hit.kind == SidebarHit::YouTubeMotherHeader ||
         hit.kind == SidebarHit::CollapseAllButton) {
         return;
     }

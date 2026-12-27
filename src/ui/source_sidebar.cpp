@@ -99,19 +99,15 @@ void SourceSidebar::set_bounds(const RECT& bounds)
             row.rect.right = row_right;
         rc_tabs_outer_ = { bounds_.left + S(4), bounds_.top + H(6), bounds_.right - S(4),
                            bounds_.top + H(6) + H(26) };
-        const int collapse_w = S(30);
-        const int tab_w = std::max(
-            1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4) -
-                                 collapse_w - S(4)) /
-                                3));
+        const int tab_w =
+            std::max(1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4)) / 3));
         int tab_x = rc_tabs_outer_.left + S(2);
         for (int i = 0; i < 3; ++i) {
             rc_tabs_[i] = { tab_x, rc_tabs_outer_.top + S(2), tab_x + tab_w,
                             rc_tabs_outer_.bottom - S(2) };
             tab_x += tab_w;
         }
-        rc_collapse_all_ = { tab_x + S(2), rc_tabs_outer_.top + S(2),
-                             tab_x + S(2) + collapse_w, rc_tabs_outer_.bottom - S(2) };
+        rc_tabs_[2].right = rc_tabs_outer_.right - S(2);
         rc_thumb_ = need_scrollbar_ ? scrollbar::thumb_rect(scrollbar_layout(), scrollbar_metrics())
                                     : RECT{};
         return;
@@ -420,7 +416,7 @@ bool SourceSidebar::any_section_expanded() const
         }
         return false;
     case SidebarTab::Radio:
-        if (radio_favs_expanded_)
+        if (radio_mother_expanded_ || radio_favs_expanded_)
             return true;
         for (const char group : radio_group_expanded_) {
             if (group)
@@ -428,7 +424,7 @@ bool SourceSidebar::any_section_expanded() const
         }
         return false;
     case SidebarTab::YouTube:
-        if (favs_expanded_ || youtube_expanded_)
+        if (youtube_mother_expanded_ || favs_expanded_ || youtube_expanded_)
             return true;
         return favs_mtv_expanded_ || favs_tatw_expanded_ || favs_numetal_expanded_ ||
                favs_pop_expanded_ || favs_dnb_expanded_ || favs_liquid_expanded_;
@@ -457,11 +453,13 @@ void SourceSidebar::toggle_all_sections()
         }
         break;
     case SidebarTab::Radio:
+        radio_mother_expanded_ = expand;
         radio_favs_expanded_ = expand;
         for (char& group : radio_group_expanded_)
             group = expand ? 1 : 0;
         break;
     case SidebarTab::YouTube:
+        youtube_mother_expanded_ = expand;
         favs_expanded_ = expand;
         youtube_expanded_ = expand;
         favs_mtv_expanded_ = expand;
@@ -653,6 +651,8 @@ bool SourceSidebar::is_section_expanded(SidebarSection section) const
     case SidebarSection::FavsPop: return favs_pop_expanded_;
     case SidebarSection::FavsDnb: return favs_dnb_expanded_;
     case SidebarSection::FavsLiquid: return favs_liquid_expanded_;
+    case SidebarSection::RadioMother: return radio_mother_expanded_;
+    case SidebarSection::YouTubeMother: return youtube_mother_expanded_;
     case SidebarSection::Artists: return smart_expanded_[0];
     case SidebarSection::Albums: return smart_expanded_[1];
     case SidebarSection::Genres: return smart_expanded_[2];
@@ -696,6 +696,12 @@ void SourceSidebar::toggle_section(SidebarSection section)
         break;
     case SidebarSection::FavsLiquid:
         favs_liquid_expanded_ = !favs_liquid_expanded_;
+        break;
+    case SidebarSection::RadioMother:
+        radio_mother_expanded_ = !radio_mother_expanded_;
+        break;
+    case SidebarSection::YouTubeMother:
+        youtube_mother_expanded_ = !youtube_mother_expanded_;
         break;
     case SidebarSection::Artists:
         smart_expanded_[0] = !smart_expanded_[0];
@@ -953,6 +959,7 @@ void SourceSidebar::rebuild()
     content_h_ = 0;
     need_scrollbar_ = false;
     rc_thumb_ = RECT{};
+    rc_collapse_all_ = RECT{};
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
 
@@ -965,19 +972,15 @@ void SourceSidebar::rebuild()
     const int tabs_h = tabs_total_height();
     rc_tabs_outer_ = { bounds_.left + S(4), bounds_.top + H(6), bounds_.right - S(4),
                        bounds_.top + H(6) + H(26) };
-    const int collapse_w = S(30);
-    const int tab_w = std::max(
-        1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4) -
-                             collapse_w - S(4)) /
-                            3));
+    const int tab_w =
+        std::max(1, static_cast<int>((rc_tabs_outer_.right - rc_tabs_outer_.left - S(4)) / 3));
     int tab_x = rc_tabs_outer_.left + S(2);
     for (int i = 0; i < 3; ++i) {
         rc_tabs_[i] = { tab_x, rc_tabs_outer_.top + S(2), tab_x + tab_w,
                         rc_tabs_outer_.bottom - S(2) };
         tab_x += tab_w;
     }
-    rc_collapse_all_ = { tab_x + S(2), rc_tabs_outer_.top + S(2),
-                         tab_x + S(2) + collapse_w, rc_tabs_outer_.bottom - S(2) };
+    rc_tabs_[2].right = rc_tabs_outer_.right - S(2);
     const int rows_top = bounds_.top + tabs_h;
     int y = rows_top + H(8);
 
@@ -989,7 +992,12 @@ void SourceSidebar::rebuild()
         y += height;
     };
     if (tab_ == SidebarTab::Local) {
-    push_section(Row::SectionLibrary, H(28));
+    {
+        const int mother_top = y;
+        push_section(Row::SectionLibrary, H(28));
+        rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                             row_right - S(4), mother_top + H(28) - S(2) };
+    }
     if (library_expanded_) {
         Row row;
         row.type = Row::AllTracks;
@@ -1094,8 +1102,17 @@ void SourceSidebar::rebuild()
     } // SidebarTab::Local
 
     if (tab_ == SidebarTab::Radio) {
+        // RADIOS mother section: Liked Radios (the user's own list, outside
+        // the Favs subgroup) + LIGHTMUSIC RADIO FAVS + last searches.
+        {
+            const int mother_top = y;
+            push_section(Row::SectionRadioMother, H(32));
+            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                                 row_right - S(4), mother_top + H(32) - S(2) };
+        }
+        if (radio_mother_expanded_) {
         // Liked Radios is the user's own list: outside the Favs section,
-        // always visible at the top of the tab.
+        // always visible at the top of the mother.
         {
             Row user;
             user.type = Row::RadioUser;
@@ -1182,12 +1199,20 @@ void SourceSidebar::rebuild()
                     y += H(28);
                 }
             }
+        }
     }
 
     if (tab_ == SidebarTab::YouTube) {
-        // LIGHTMUSIC YOUTUBE FAVS section: above everything else in the
-        // tab, collapsible like the other sections (collapsed by default),
-        // with collapsible MTV and TATW groups inside it.
+        // YOUTUBE mother section: contains the FAVS subgroup, then MY
+        // YOUTUBE (liked songs, recents, liked playlists).
+        {
+            const int mother_top = y;
+            push_section(Row::SectionYouTubeMother, H(32));
+            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                                 row_right - S(4), mother_top + H(32) - S(2) };
+        }
+        if (youtube_mother_expanded_) {
+        // LIGHTMUSIC YOUTUBE FAVS subgroup inside the mother.
         {
             auto any_valid = [this](const std::vector<size_t>& indices) {
                 for (const size_t fav : indices) {
@@ -1335,6 +1360,7 @@ void SourceSidebar::rebuild()
                     y += H(30);
                 }
             }
+        }
         }
     }
 
@@ -1652,6 +1678,22 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
                 return hit;
             }
             break;
+        case Row::SectionRadioMother:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::RadioMotherHeader;
+                hit.chevron = pt.x < row.rect.left + S(26);
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
+        case Row::SectionYouTubeMother:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::YouTubeMotherHeader;
+                hit.chevron = pt.x < row.rect.left + S(26);
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
         case Row::SectionSmartViews:
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::SmartViewsHeader;
@@ -1878,43 +1920,70 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                             hot ? theme.text : theme.text2);
             }
         }
-        // Collapse/expand-all button (VSCode-style) at the top-right of the
-        // tab row: toggles every collapsible section of the current tab.
-        if (rc_collapse_all_.right > rc_collapse_all_.left) {
-            const bool hot = hover.kind == SidebarHit::CollapseAllButton;
-            const RECT& br = rc_collapse_all_;
-            const int btn_r = (br.bottom - br.top) / 2;
-            if (hot)
-                canvas.round_fill(br.left, br.top, br.right, br.bottom, btn_r,
-                                  theme.accent);
-            const COLORREF icon_color = hot ? theme.on_accent : theme.text2;
-            const int mid = (br.top + br.bottom) / 2;
-            RECT up{ br.left, br.top, br.right, mid };
-            RECT down{ br.left, mid, br.right, br.bottom };
-            canvas.text(fonts.icons_small, glyph::kChevronUp, up, DT_CENTER, icon_color);
-            canvas.text(fonts.icons_small, glyph::kChevronDown, down, DT_CENTER,
-                        icon_color);
-        }
     }
 
     const std::wstring all_text = format_number(all_count_);
     const std::wstring radio_default_text = format_number(radio_default_count_);
     const std::wstring radio_user_text = format_number(radio_user_count_);
 
+    // Collapse/expand-all icon for the current tab's mother header
+    // (far right): a single chevron that flips with the action it will
+    // perform (up = collapse all, down = expand all).
+    auto paint_collapse_all_icon = [&]() {
+        if (rc_collapse_all_.right <= rc_collapse_all_.left)
+            return;
+        const bool hot = hover.kind == SidebarHit::CollapseAllButton;
+        const RECT& br = rc_collapse_all_;
+        if (hot)
+            canvas.round_fill(br.left, br.top, br.right, br.bottom,
+                              (br.bottom - br.top) / 2, theme.accent);
+        canvas.text(fonts.icons_small,
+                    any_section_expanded() ? glyph::kChevronUp : glyph::kChevronDown, br,
+                    DT_CENTER, hot ? theme.on_accent : theme.accent);
+    };
+
     for (const Row& row : visible_rows_) {
         const RECT r = row.rect;
         switch (row.type) {
         case Row::SectionLibrary: {
+            // Mother header: native system accent tint + accent text
+            // (hierarchy over the sub-sections below, which stay neutral).
             const bool hot = hover.kind == SidebarHit::LibraryHeader;
-            if (hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
+            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
             RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
             canvas.text(fonts.icons_small,
                         library_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, hot ? theme.text : theme.text2);
+                        DT_CENTER, theme.accent);
             RECT tr{ r.left + S(28), r.top, r.right - S(8), r.bottom };
-            canvas.text(fonts.section, L"LIBRARY", tr, DT_LEFT, hot ? theme.text : theme.text2);
+            canvas.text(fonts.section, L"LIBRARY", tr, DT_LEFT, theme.accent);
+            paint_collapse_all_icon();
+            break;
+        }
+        case Row::SectionRadioMother: {
+            const bool hot = hover.kind == SidebarHit::RadioMotherHeader;
+            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
+            RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
+            canvas.text(fonts.icons_small,
+                        radio_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
+                        ch, DT_CENTER, theme.accent);
+            RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
+            canvas.text(fonts.section, L"RADIOS", tr, DT_LEFT, theme.accent);
+            paint_collapse_all_icon();
+            break;
+        }
+        case Row::SectionYouTubeMother: {
+            const bool hot = hover.kind == SidebarHit::YouTubeMotherHeader;
+            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                              blend_color(theme.bg, theme.accent, hot ? 0.28 : 0.18));
+            RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
+            canvas.text(fonts.icons_small,
+                        youtube_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
+                        ch, DT_CENTER, theme.accent);
+            RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
+            canvas.text(fonts.section, L"YOUTUBE", tr, DT_LEFT, theme.accent);
+            paint_collapse_all_icon();
             break;
         }
         case Row::SectionRadio: {
@@ -2143,7 +2212,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         youtube_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
                         DT_CENTER, header_hot ? theme.text : theme.text2);
             RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"YOUTUBE", tr, DT_LEFT,
+            canvas.text(fonts.section, L"MY YOUTUBE", tr, DT_LEFT,
                         header_hot ? theme.text : theme.text2);
             RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
             const bool hot = hover.kind == SidebarHit::YouTubeAdd;

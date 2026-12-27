@@ -27,7 +27,7 @@ struct SidebarSelection {
     size_t last_index = 0;
 };
 
-enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
+enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid, RadioMother, YouTubeMother };
 enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
@@ -39,6 +39,8 @@ struct SidebarHit {
         Child,
         LibraryHeader,
         RadioHeader,
+        RadioMotherHeader,
+        YouTubeMotherHeader,
         PlaylistsAdd,
         PlaylistsHeader,
         FoldersHeader,
@@ -243,6 +245,8 @@ private:
         enum Type {
             SectionLibrary,
             AllTracks,
+            SectionRadioMother,
+            SectionYouTubeMother,
             SectionRadio,
             SectionRadioGroup,
             SectionRadioSeparator,
@@ -349,6 +353,8 @@ private:
     std::vector<SmartItem> smart_items_[3];
     bool library_expanded_ = true;
     bool radio_favs_expanded_ = false; // LIGHTMUSIC RADIO FAVS section
+    bool radio_mother_expanded_ = true; // RADIOS mother section
+    bool youtube_mother_expanded_ = true; // YOUTUBE mother section
     bool youtube_expanded_ = true;
     bool favs_expanded_ = false; // LIGHTMUSIC YOUTUBE FAVS section (collapsed by default)
     bool favs_mtv_expanded_ = false; // MTV group inside it (collapsed by default)
