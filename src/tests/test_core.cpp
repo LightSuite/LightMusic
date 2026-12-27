@@ -1114,6 +1114,54 @@ void test_settings()
                 settings_from_ini(settings_to_ini(renamed));
             CHECK(renamed_round.radio_last_searches == renamed.radio_last_searches);
         }
+        // Timestamped entries: parse, stamp on push, rename keeps the
+        // stamp, merged order newest-first with the legacy tail last.
+        {
+            std::vector<std::wstring> stamped;
+            push_last_search(stamped, L"alpha", 1700000000LL);
+            push_last_search(stamped, L"beta", 1700000100LL);
+            CHECK_EQ(stamped[0], std::wstring(L"beta\t1700000100"));
+            CHECK_EQ(last_search_ts_of(stamped[0]), 1700000100LL);
+            CHECK_EQ(last_search_query_of(stamped[0]), std::wstring(L"beta"));
+            CHECK(rename_last_search_entry(stamped, 0, L"B!"));
+            CHECK_EQ(stamped[0], std::wstring(L"B!\tbeta\t1700000100"));
+            CHECK_EQ(last_search_label_of(stamped[0]), std::wstring(L"B!"));
+            // Re-push restamps and keeps the label; unstamped push keeps ts.
+            push_last_search(stamped, L"BETA", 1700000200LL);
+            CHECK_EQ(stamped[0], std::wstring(L"B!\tBETA\t1700000200"));
+            push_last_search(stamped, L"gamma");
+            CHECK_EQ(last_search_ts_of(stamped[0]), 0LL);
+            CHECK_EQ(find_last_search(stamped, L"beta"), 1);
+            // Short digit runs are query text, never timestamps.
+            CHECK_EQ(last_search_ts_of(L"label\t12345"), 0LL);
+            CHECK_EQ(last_search_query_of(L"label\t12345"), std::wstring(L"12345"));
+
+            const std::vector<std::wstring> songs = {
+                L"old song 1", L"new song\t1700000300", L"old song 2",
+            };
+            const std::vector<std::wstring> playlists = {
+                L"mid list\t1700000200", L"old list",
+            };
+            const std::vector<RecentSearchItem> merged =
+                merge_recent_searches(songs, 0, playlists, 1, 5);
+            CHECK_EQ(merged.size(), size_t{5});
+            CHECK_EQ(merged[0].source, 0);
+            CHECK_EQ(merged[0].index, size_t{1}); // newest stamped first
+            CHECK_EQ(merged[1].source, 1);
+            CHECK_EQ(merged[1].index, size_t{0});
+            CHECK_EQ(merged[2].source, 0); // legacy tail: songs in order
+            CHECK_EQ(merged[2].index, size_t{0});
+            CHECK_EQ(merged[3].index, size_t{2});
+            CHECK_EQ(merged[4].source, 1);
+            CHECK_EQ(merged[4].index, size_t{1});
+            CHECK_EQ(merge_recent_searches(songs, 0, playlists, 1, 2).size(),
+                     size_t{2});
+            // Stamped entries round-trip through INI untouched.
+            AppSettings with_ts;
+            with_ts.youtube_last_song_searches = stamped;
+            CHECK(settings_from_ini(settings_to_ini(with_ts))
+                      .youtube_last_song_searches == stamped);
+        }
         // Parse caps each list at the limit.
         std::wstring many;
         for (int i = 0; i < 15; ++i)

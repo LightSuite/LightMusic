@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <cstdlib>
@@ -269,6 +270,8 @@ App::~App()
 
 size_t App::row_count() const
 {
+    if (view_mode_ == ViewMode::SmartList)
+        return smart_list_groups_.size();
     if (settings_.explorer_view && view_mode_allows_explorer(view_mode_))
         return explorer_entries_.size();
     return visible_.size();
@@ -603,6 +606,8 @@ bool App::queue_row_is_liked(size_t index) const
 
 const Track* App::visible_track(int row) const
 {
+    if (view_mode_ == ViewMode::SmartList)
+        return nullptr; // group rows are not tracks
     if (row < 0 || static_cast<size_t>(row) >= row_count())
         return nullptr;
     if (settings_.explorer_view)
@@ -1808,6 +1813,11 @@ void App::switch_view(ViewStateSpec spec)
             if (view_title_.empty())
                 view_title_ = smart_view_title();
             break;
+        case ViewMode::SmartList:
+            smart_kind_ = spec.smart_kind;
+            smart_name_.clear();
+            smart_artist_.clear();
+            break;
         default:
             break;
         }
@@ -1876,6 +1886,16 @@ void App::recompute_view()
         update_current_row();
         if (settings_.explorer_view)
             recompute_explorer_entries();
+        return;
+    }
+    if (view_mode_ == ViewMode::SmartList) {
+        view_title_ = smart_kind_ == SmartGroupKind::Artist  ? L"Artists"
+                      : smart_kind_ == SmartGroupKind::Album ? L"Albums"
+                                                             : L"Genres";
+        smart_list_groups_ = smart_groups(smart_kind_);
+        displayed_count_ = smart_list_groups_.size();
+        displayed_duration_ = 0.0;
+        update_current_row();
         return;
     }
     if (view_mode_ == ViewMode::SavedPlaylist &&
@@ -4113,6 +4133,30 @@ void App::open_smart_group(SmartGroupKind kind, const std::wstring& name,
     main_window_.on_view_changed(false, true);
 }
 
+void App::open_smart_list(SmartGroupKind kind)
+{
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    ViewStateSpec spec;
+    spec.mode = ViewMode::SmartList;
+    spec.smart_kind = kind;
+    spec.title = kind == SmartGroupKind::Artist  ? L"Artists"
+                 : kind == SmartGroupKind::Album ? L"Albums"
+                                                  : L"Genres";
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+const SmartGroup& App::smart_list_group(size_t row) const
+{
+    static const SmartGroup empty;
+    return row < smart_list_groups_.size() ? smart_list_groups_[row] : empty;
+}
+
 void App::open_track_album(const Track& track)
 {
     if (track.path.empty())
@@ -4468,9 +4512,17 @@ std::vector<std::wstring> App::breadcrumb_segments() const
             segments.push_back(name);
         break;
     }
+    case ViewMode::SmartList: {
+        segments.push_back(L"Library");
+        segments.push_back(smart_kind_ == SmartGroupKind::Artist  ? L"Artists"
+                           : smart_kind_ == SmartGroupKind::Album ? L"Albums"
+                                                                  : L"Genres");
+        break;
+    }
     case ViewMode::SmartArtist:
     case ViewMode::SmartAlbum:
     case ViewMode::SmartGenre: {
+        segments.push_back(L"Library");
         segments.push_back(view_mode_ == ViewMode::SmartArtist  ? L"Artists"
                            : view_mode_ == ViewMode::SmartAlbum ? L"Albums"
                                                                 : L"Genres");
@@ -4609,6 +4661,22 @@ void App::open_breadcrumb_segment(size_t index)
         } else {
             main_window_.reveal_radio_group(radio_view_group_id_);
         }
+        return;
+    }
+    if (view_mode_ == ViewMode::SmartList) {
+        // Library > Artists|Albums|Genres: Library goes to All Tracks.
+        if (index == 0)
+            set_view_all();
+        return;
+    }
+    if (view_mode_is_smart(view_mode_)) {
+        // Library > Artists|Albums|Genres > <group>: Library goes to
+        // All Tracks, the kind segment to its group list, the group
+        // segment is the current view.
+        if (index == 0)
+            set_view_all();
+        else if (index == 1)
+            open_smart_list(smart_kind_);
         return;
     }
     if (index + 1 == segments.size())
@@ -6960,7 +7028,7 @@ void App::drain_one_youtube_search(std::shared_ptr<YouTubePendingSearch>& slot)
         push_last_search(kind == YouTubeSearchKind::Songs
                              ? settings_.youtube_last_song_searches
                              : settings_.youtube_last_playlist_searches,
-                         query);
+                         query, static_cast<long long>(std::time(nullptr)));
         save_settings_now();
         store_search_cache(kind == YouTubeSearchKind::Songs ? youtube_song_result_cache_
                                                             : youtube_playlist_result_cache_,
@@ -7305,7 +7373,8 @@ void App::drain_radio_search()
                                 (ok ? L" ok n=" : L" FAIL err=") +
                                 (ok ? std::to_wstring(results.size()) : error));
     if (ok && !results.empty()) {
-        push_last_search(settings_.radio_last_searches, query);
+        push_last_search(settings_.radio_last_searches, query,
+                         static_cast<long long>(std::time(nullptr)));
         save_settings_now();
         store_search_cache(radio_result_cache_, query, results);
     }

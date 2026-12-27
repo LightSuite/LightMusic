@@ -56,7 +56,7 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
-enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
+enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, SmartList, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
 enum class YouTubeSearchKind { Songs, Playlists };
 enum class PlaylistChoiceSource { Local, YouTube, Radio };
 
@@ -82,7 +82,7 @@ inline bool view_mode_is_smart(ViewMode mode)
 // Views whose main pane is the Explorer folder browser when Explorer mode is on.
 inline bool view_mode_allows_explorer(ViewMode mode)
 {
-    return mode != ViewMode::Radio && mode != ViewMode::RadioSearch &&
+    return mode != ViewMode::Radio && mode != ViewMode::RadioSearch && mode != ViewMode::SmartList &&
            mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch;
 }
 
@@ -111,7 +111,8 @@ struct TrayPanelState;
 // Application controller: owns settings, the library index, the background
 // scanner, the playback queue/player, LightAPO status and the tray. The main
 // window asks it to perform actions and reads its state when painting.
-class App : public TrackRowModel, public QueueRowModel, public ExplorerRowModel {
+class App : public TrackRowModel, public QueueRowModel, public ExplorerRowModel,
+            public SmartListRowModel {
 public:
     App();
     ~App() override;
@@ -471,6 +472,11 @@ public:
     const std::wstring& smart_view_artist() const { return smart_artist_; }
     void open_smart_group(SmartGroupKind kind, const std::wstring& name,
                           const std::wstring& artist);
+    // Main-pane group list (one row per smart group of the kind).
+    void open_smart_list(SmartGroupKind kind);
+    size_t smart_list_count() const override { return smart_list_groups_.size(); }
+    const SmartGroup& smart_list_group(size_t row) const override;
+    SmartGroupKind smart_list_kind() const override { return smart_kind_; }
     void open_track_album(const Track& track);
     void open_track_artist(const Track& track);
     bool can_open_track_folder(const std::wstring& file_path) const;
@@ -754,6 +760,7 @@ private:
     SmartGroupKind smart_kind_ = SmartGroupKind::Artist;
     std::wstring smart_name_;
     std::wstring smart_artist_;
+    std::vector<SmartGroup> smart_list_groups_; // rows of the SmartList view
     std::vector<SmartGroup> smart_artists_;
     std::vector<SmartGroup> smart_albums_;
     std::vector<SmartGroup> smart_genres_;

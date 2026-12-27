@@ -80,3 +80,8 @@ std::vector<uint32_t> tracks_for_album(const std::vector<Track>& tracks, const s
                                        const SmartViewOptions& options = {});
 std::vector<uint32_t> tracks_for_genre(const std::vector<Track>& tracks, const std::wstring& genre,
                                        const SmartViewOptions& options = {});
+
+// Display name for a genre string: a leading ID3v1 numeric code such as
+// "(17)" maps to its genre name ("Rock"); anything else (already a name,
+// unknown code) returns the input unchanged.
+std::wstring genre_display_name(const std::wstring& genre);

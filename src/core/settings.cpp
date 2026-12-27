@@ -510,21 +510,84 @@ int find_last_search(const std::vector<std::wstring>& list, const std::wstring& 
     return -1;
 }
 
+namespace {
+
+struct ParsedLastSearch {
+    std::wstring label;
+    std::wstring query;
+    long long ts = 0;
+};
+
+bool parse_ts_part(const std::wstring& part, long long& out_ts)
+{
+    // Unix seconds (10 digits from 2001 on). Shorter digit runs stay
+    // query text, so numeric legacy queries are never misread.
+    if (part.size() < 10)
+        return false;
+    long long value = 0;
+    for (wchar_t ch : part) {
+        if (ch < L'0' || ch > L'9')
+            return false;
+        value = value * 10 + (ch - L'0');
+    }
+    if (value < 1000000000LL)
+        return false;
+    out_ts = value;
+    return true;
+}
+
+ParsedLastSearch parse_last_search_entry(const std::wstring& entry)
+{
+    std::vector<std::wstring> parts;
+    size_t begin = 0;
+    while (true) {
+        const size_t tab = entry.find(L'\t', begin);
+        if (tab == std::wstring::npos) {
+            parts.push_back(entry.substr(begin));
+            break;
+        }
+        parts.push_back(entry.substr(begin, tab - begin));
+        begin = tab + 1;
+    }
+    ParsedLastSearch parsed;
+    if (parts.size() >= 2 && parse_ts_part(parts.back(), parsed.ts))
+        parts.pop_back();
+    if (parts.size() == 1) {
+        parsed.query = parts[0];
+        parsed.label = parts[0];
+    } else if (parts.size() >= 2) {
+        parsed.query = parts[1];
+        parsed.label = parts[0].empty() ? parts[1] : parts[0];
+    }
+    return parsed;
+}
+
+std::wstring format_last_search_entry(const std::wstring& label,
+                                      const std::wstring& query, long long ts)
+{
+    std::wstring entry = to_lower_ascii(label) == to_lower_ascii(query)
+                             ? query
+                             : label + L'\t' + query;
+    if (ts > 0)
+        entry += L'\t' + std::to_wstring(ts);
+    return entry;
+}
+
+} // namespace
+
 std::wstring last_search_query_of(const std::wstring& entry)
 {
-    const size_t tab = entry.find(L'\t');
-    if (tab == std::wstring::npos)
-        return entry;
-    return entry.substr(tab + 1);
+    return parse_last_search_entry(entry).query;
 }
 
 std::wstring last_search_label_of(const std::wstring& entry)
 {
-    const size_t tab = entry.find(L'\t');
-    if (tab == std::wstring::npos)
-        return entry;
-    const std::wstring label = entry.substr(0, tab);
-    return label.empty() ? last_search_query_of(entry) : label;
+    return parse_last_search_entry(entry).label;
+}
+
+long long last_search_ts_of(const std::wstring& entry)
+{
+    return parse_last_search_entry(entry).ts;
 }
 
 bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index,
@@ -532,13 +595,11 @@ bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index,
 {
     if (index >= list.size())
         return false;
-    const std::wstring query = last_search_query_of(list[index]);
+    const ParsedLastSearch parsed = parse_last_search_entry(list[index]);
     const std::wstring cleaned = clean_last_search_query(label);
-    if (cleaned.empty() || query.empty())
+    if (cleaned.empty() || parsed.query.empty())
         return false;
-    list[index] = to_lower_ascii(cleaned) == to_lower_ascii(query)
-                      ? query
-                      : cleaned + L'\t' + query;
+    list[index] = format_last_search_entry(cleaned, parsed.query, parsed.ts);
     return true;
 }
 
@@ -550,23 +611,71 @@ bool remove_last_search_entry(std::vector<std::wstring>& list, size_t index)
     return true;
 }
 
-void push_last_search(std::vector<std::wstring>& list, const std::wstring& query)
+void push_last_search(std::vector<std::wstring>& list, const std::wstring& query,
+                      long long ts)
 {
     const std::wstring cleaned = clean_last_search_query(query);
     if (cleaned.empty())
         return;
     const int existing = find_last_search(list, cleaned);
-    std::wstring label;
+    std::wstring label = cleaned;
+    long long entry_ts = ts;
     if (existing >= 0) {
-        // A fresh search for a renamed entry keeps its custom label.
-        label = last_search_label_of(list[static_cast<size_t>(existing)]);
+        // A fresh search for a renamed entry keeps its custom label
+        // (and its stamp when the caller passes none).
+        const ParsedLastSearch parsed =
+            parse_last_search_entry(list[static_cast<size_t>(existing)]);
+        label = parsed.label;
+        if (entry_ts <= 0)
+            entry_ts = parsed.ts;
         list.erase(list.begin() + existing);
     }
-    const std::wstring entry =
-        !label.empty() && to_lower_ascii(label) != to_lower_ascii(cleaned)
-            ? label + L'\t' + cleaned
-            : cleaned;
-    list.insert(list.begin(), entry);
+    list.insert(list.begin(), format_last_search_entry(label, cleaned, entry_ts));
     if (list.size() > kLastSearchLimit)
         list.resize(kLastSearchLimit);
+}
+
+std::vector<RecentSearchItem> merge_recent_searches(
+    const std::vector<std::wstring>& list_a, int source_a,
+    const std::vector<std::wstring>& list_b, int source_b, size_t limit)
+{
+    struct Stamped {
+        RecentSearchItem item;
+        size_t order = 0; // global collection order, stable tie-break
+    };
+    std::vector<Stamped> stamped;
+    std::vector<RecentSearchItem> legacy;
+    size_t order = 0;
+    const auto collect = [&](const std::vector<std::wstring>& list, int source) {
+        for (size_t i = 0; i < list.size(); ++i) {
+            RecentSearchItem item;
+            item.source = source;
+            item.index = i;
+            item.ts = last_search_ts_of(list[i]);
+            if (item.ts > 0)
+                stamped.push_back({ item, order });
+            else
+                legacy.push_back(item);
+            ++order;
+        }
+    };
+    collect(list_a, source_a);
+    collect(list_b, source_b);
+    std::stable_sort(stamped.begin(), stamped.end(),
+                     [](const Stamped& left, const Stamped& right) {
+                         return left.item.ts > right.item.ts;
+                     });
+    std::vector<RecentSearchItem> merged;
+    merged.reserve(std::min(limit, stamped.size() + legacy.size()));
+    for (const Stamped& entry : stamped) {
+        if (merged.size() >= limit)
+            break;
+        merged.push_back(entry.item);
+    }
+    for (const RecentSearchItem& item : legacy) {
+        if (merged.size() >= limit)
+            break;
+        merged.push_back(item);
+    }
+    return merged;
 }

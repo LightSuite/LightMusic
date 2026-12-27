@@ -10,26 +10,6 @@
 
 namespace {
 
-const wchar_t* smart_section_label(SmartGroupKind kind)
-{
-    switch (kind) {
-    case SmartGroupKind::Artist: return L"ARTISTS";
-    case SmartGroupKind::Album: return L"ALBUMS";
-    case SmartGroupKind::Genre: return L"GENRES";
-    }
-    return L"";
-}
-
-const wchar_t* smart_empty_label(SmartGroupKind kind)
-{
-    switch (kind) {
-    case SmartGroupKind::Artist: return L"No artists";
-    case SmartGroupKind::Album: return L"No albums";
-    case SmartGroupKind::Genre: return L"No genres";
-    }
-    return L"";
-}
-
 const wchar_t* smart_group_icon(SmartGroupKind kind)
 {
     switch (kind) {
@@ -41,25 +21,6 @@ const wchar_t* smart_group_icon(SmartGroupKind kind)
 }
 
 } // namespace
-
-int SourceSidebar::smart_slot(SmartGroupKind kind)
-{
-    switch (kind) {
-    case SmartGroupKind::Artist: return 0;
-    case SmartGroupKind::Album: return 1;
-    case SmartGroupKind::Genre: return 2;
-    }
-    return 0;
-}
-
-SmartGroupKind SourceSidebar::smart_slot_kind(int slot)
-{
-    if (slot == 1)
-        return SmartGroupKind::Album;
-    if (slot == 2)
-        return SmartGroupKind::Genre;
-    return SmartGroupKind::Artist;
-}
 
 void SourceSidebar::set_dpi(int dpi)
 {
@@ -314,44 +275,6 @@ void SourceSidebar::set_artwork_ready_callback(std::function<void()> callback)
     artwork_.set_on_ready(std::move(callback));
 }
 
-void SourceSidebar::set_smart_groups(const std::vector<SmartGroup>& artists,
-                                     const std::vector<SmartGroup>& albums,
-                                     const std::vector<SmartGroup>& genres)
-{
-    // Called from every sidebar sync; skip the rebuild when nothing changed.
-    const std::vector<SmartGroup>* lists[3] = { &artists, &albums, &genres };
-    bool same = true;
-    for (int slot = 0; slot < 3 && same; ++slot) {
-        const std::vector<SmartGroup>& src = *lists[slot];
-        if (src.size() != smart_items_[slot].size()) {
-            same = false;
-            break;
-        }
-        for (size_t i = 0; i < src.size(); ++i) {
-            const SmartItem& item = smart_items_[slot][i];
-            if (item.name != src[i].name || item.artist != src[i].artist ||
-                item.count != src[i].track_count) {
-                same = false;
-                break;
-            }
-        }
-    }
-    if (same)
-        return;
-    for (int slot = 0; slot < 3; ++slot) {
-        smart_items_[slot].clear();
-        smart_items_[slot].reserve(lists[slot]->size());
-        for (const SmartGroup& group : *lists[slot]) {
-            SmartItem item;
-            item.name = group.name;
-            item.artist = group.artist;
-            item.count = group.track_count;
-            smart_items_[slot].push_back(std::move(item));
-        }
-    }
-    rebuild();
-}
-
 std::vector<size_t> SourceSidebar::visible_playlist_indices(bool youtube) const
 {
     std::vector<size_t> out;
@@ -403,68 +326,41 @@ void SourceSidebar::toggle_radio_group(int group)
     restore_anchor(anchor);
 }
 
-bool SourceSidebar::any_section_expanded() const
-{
-    switch (tab_) {
-    case SidebarTab::Local:
-        if (library_expanded_ || smart_views_expanded_ || playlists_expanded_ ||
-            folders_expanded_)
-            return true;
-        for (const bool slot : smart_expanded_) {
-            if (slot)
-                return true;
-        }
-        return false;
-    case SidebarTab::Radio:
-        if (radio_mother_expanded_ || radio_favs_expanded_)
-            return true;
-        for (const char group : radio_group_expanded_) {
-            if (group)
-                return true;
-        }
-        return false;
-    case SidebarTab::YouTube:
-        if (youtube_mother_expanded_ || favs_expanded_ || youtube_expanded_)
-            return true;
-        return favs_mtv_expanded_ || favs_tatw_expanded_ || favs_numetal_expanded_ ||
-               favs_pop_expanded_ || favs_dnb_expanded_ || favs_liquid_expanded_;
-    }
-    return false;
-}
-
-void SourceSidebar::toggle_all_sections()
-{
-    set_all_sections(!any_section_expanded());
-}
-
-void SourceSidebar::set_all_sections(bool expand)
+void SourceSidebar::set_tree_expanded(SidebarTree tree, bool expand)
 {
     const RowAnchor anchor = capture_anchor();
-    switch (tab_) {
-    case SidebarTab::Local:
-        library_expanded_ = expand;
-        smart_views_expanded_ = expand;
-        for (bool& slot : smart_expanded_)
-            slot = expand;
-        playlists_expanded_ = expand;
+    switch (tree) {
+    case SidebarTree::Folders:
         folders_expanded_ = expand;
-        if (!expand) {
-            // Collapsing all also folds the folder roots; expanding all
-            // leaves roots untouched (no mass child loading).
+        if (expand) {
+            for (size_t r = 0; r < roots_.size(); ++r) {
+                if (!roots_[r].loaded)
+                    load_children(r);
+                roots_[r].expanded = true;
+            }
+        } else {
             for (Root& root : roots_)
                 root.expanded = false;
         }
         break;
-    case SidebarTab::Radio:
-        radio_mother_expanded_ = expand;
-        radio_favs_expanded_ = expand;
-        for (char& group : radio_group_expanded_)
-            group = expand ? 1 : 0;
+    case SidebarTree::Countries:
+    case SidebarTree::Categories: {
+        const int count = static_cast<int>(radio_group_names_.size());
+        const int split = std::clamp(radio_separator_after_, 0, count);
+        if (tree == SidebarTree::Countries)
+            countries_expanded_ = expand;
+        else
+            categories_expanded_ = expand;
+        const int begin = tree == SidebarTree::Countries ? 0 : split;
+        const int end = tree == SidebarTree::Countries ? split : count;
+        for (int g = begin; g < end; ++g) {
+            if (static_cast<size_t>(g) < radio_group_expanded_.size())
+                radio_group_expanded_[static_cast<size_t>(g)] = expand ? 1 : 0;
+        }
         break;
-    case SidebarTab::YouTube:
-        youtube_mother_expanded_ = expand;
+    }
+    case SidebarTree::Favs:
         favs_expanded_ = expand;
-        youtube_expanded_ = expand;
         favs_mtv_expanded_ = expand;
         favs_tatw_expanded_ = expand;
         favs_numetal_expanded_ = expand;
@@ -475,7 +371,7 @@ void SourceSidebar::set_all_sections(bool expand)
     }
     rebuild();
     restore_anchor(anchor);
-    if (!expand && tab_ == SidebarTab::Local)
+    if (!expand && tree == SidebarTree::Folders)
         prune_folder_multi_to(folder_paths_in_order(), false);
 }
 
@@ -499,14 +395,16 @@ void SourceSidebar::expand_youtube_favs_group(int group)
 void SourceSidebar::expand_radio_favs()
 {
     tab_ = SidebarTab::Radio;
-    radio_favs_expanded_ = true;
+    countries_expanded_ = true;
+    categories_expanded_ = true;
     rebuild();
 }
 
 void SourceSidebar::expand_radio_group(const std::wstring& name)
 {
     tab_ = SidebarTab::Radio;
-    radio_favs_expanded_ = true;
+    countries_expanded_ = true;
+    categories_expanded_ = true;
     int group = -1;
     for (size_t i = 0; i < radio_group_names_.size(); ++i) {
         if (radio_group_names_[i] == name)
@@ -599,17 +497,26 @@ void SourceSidebar::set_youtube_playlists(const std::vector<std::wstring>& names
     rebuild();
 }
 
-void SourceSidebar::set_last_searches(const std::vector<std::wstring>& youtube_songs,
-                                      const std::vector<std::wstring>& youtube_playlists,
-                                      const std::vector<std::wstring>& radio)
+void SourceSidebar::set_recent_searches(std::vector<SidebarRecentEntry> youtube,
+                                        std::vector<SidebarRecentEntry> radio)
 {
     // Called from every sidebar sync; skip the rebuild when nothing changed.
-    if (youtube_songs == last_yt_song_searches_ &&
-        youtube_playlists == last_yt_playlist_searches_ && radio == last_radio_searches_)
+    const auto same_entries = [](const std::vector<SidebarRecentEntry>& a,
+                                 const std::vector<SidebarRecentEntry>& b) {
+        if (a.size() != b.size())
+            return false;
+        for (size_t i = 0; i < a.size(); ++i) {
+            if (a[i].source != b[i].source || a[i].index != b[i].index ||
+                a[i].label != b[i].label)
+                return false;
+        }
+        return true;
+    };
+    if (same_entries(youtube, recent_yt_searches_) &&
+        same_entries(radio, recent_radio_searches_))
         return;
-    last_yt_song_searches_ = youtube_songs;
-    last_yt_playlist_searches_ = youtube_playlists;
-    last_radio_searches_ = radio;
+    recent_yt_searches_ = std::move(youtube);
+    recent_radio_searches_ = std::move(radio);
     rebuild();
 }
 
@@ -646,9 +553,9 @@ bool SourceSidebar::set_playing_source(const SidebarSelection& playing)
 bool SourceSidebar::is_section_expanded(SidebarSection section) const
 {
     switch (section) {
-    case SidebarSection::Library: return library_expanded_;
-    case SidebarSection::Radio: return radio_favs_expanded_;
-    case SidebarSection::YouTube: return youtube_expanded_;
+    case SidebarSection::MyYouTube: return youtube_expanded_;
+    case SidebarSection::Countries: return countries_expanded_;
+    case SidebarSection::Categories: return categories_expanded_;
     case SidebarSection::Favs: return favs_expanded_;
     case SidebarSection::FavsMtv: return favs_mtv_expanded_;
     case SidebarSection::FavsTatw: return favs_tatw_expanded_;
@@ -656,14 +563,8 @@ bool SourceSidebar::is_section_expanded(SidebarSection section) const
     case SidebarSection::FavsPop: return favs_pop_expanded_;
     case SidebarSection::FavsDnb: return favs_dnb_expanded_;
     case SidebarSection::FavsLiquid: return favs_liquid_expanded_;
-    case SidebarSection::RadioMother: return radio_mother_expanded_;
-    case SidebarSection::YouTubeMother: return youtube_mother_expanded_;
-    case SidebarSection::Artists: return smart_expanded_[0];
-    case SidebarSection::Albums: return smart_expanded_[1];
-    case SidebarSection::Genres: return smart_expanded_[2];
     case SidebarSection::Playlists: return playlists_expanded_;
     case SidebarSection::Folders: return folders_expanded_;
-    case SidebarSection::SmartViews: return smart_views_expanded_;
     }
     return false;
 }
@@ -672,14 +573,14 @@ void SourceSidebar::toggle_section(SidebarSection section)
 {
     const RowAnchor anchor = capture_anchor();
     switch (section) {
-    case SidebarSection::Library:
-        library_expanded_ = !library_expanded_;
-        break;
-    case SidebarSection::Radio:
-        radio_favs_expanded_ = !radio_favs_expanded_;
-        break;
-    case SidebarSection::YouTube:
+    case SidebarSection::MyYouTube:
         youtube_expanded_ = !youtube_expanded_;
+        break;
+    case SidebarSection::Countries:
+        countries_expanded_ = !countries_expanded_;
+        break;
+    case SidebarSection::Categories:
+        categories_expanded_ = !categories_expanded_;
         break;
     case SidebarSection::Favs:
         favs_expanded_ = !favs_expanded_;
@@ -702,38 +603,15 @@ void SourceSidebar::toggle_section(SidebarSection section)
     case SidebarSection::FavsLiquid:
         favs_liquid_expanded_ = !favs_liquid_expanded_;
         break;
-    case SidebarSection::RadioMother:
-        radio_mother_expanded_ = !radio_mother_expanded_;
-        break;
-    case SidebarSection::YouTubeMother:
-        youtube_mother_expanded_ = !youtube_mother_expanded_;
-        break;
-    case SidebarSection::Artists:
-        smart_expanded_[0] = !smart_expanded_[0];
-        break;
-    case SidebarSection::Albums:
-        smart_expanded_[1] = !smart_expanded_[1];
-        break;
-    case SidebarSection::Genres:
-        smart_expanded_[2] = !smart_expanded_[2];
-        break;
     case SidebarSection::Playlists:
         playlists_expanded_ = !playlists_expanded_;
         break;
     case SidebarSection::Folders:
         folders_expanded_ = !folders_expanded_;
         break;
-    case SidebarSection::SmartViews:
-        smart_views_expanded_ = !smart_views_expanded_;
-        break;
     }
     rebuild();
     restore_anchor(anchor);
-}
-
-bool SourceSidebar::is_smart_expanded(SmartGroupKind kind) const
-{
-    return smart_expanded_[smart_slot(kind)];
 }
 
 SourceSidebar::RowAnchor SourceSidebar::capture_anchor() const
@@ -784,14 +662,7 @@ void SourceSidebar::restore_anchor(const RowAnchor& anchor)
         case Row::SectionRadioGroup:
             match = row.fav_group == anchor.fav_group;
             break;
-        case Row::SmartGroupRow:
-            match = static_cast<int>(row.smart_kind) == anchor.smart_kind &&
-                    row.smart_index == anchor.smart_index;
-            break;
-        case Row::SectionSmart:
-        case Row::SmartEmpty:
-            // Three of each (one per slot) — the singleton default below
-            // restored the viewport to the FIRST smart section instead.
+        case Row::SmartListRow:
             match = static_cast<int>(row.smart_kind) == anchor.smart_kind;
             break;
         default:
@@ -804,51 +675,6 @@ void SourceSidebar::restore_anchor(const RowAnchor& anchor)
             return;
         }
     }
-}
-
-void SourceSidebar::toggle_smart_expanded(SmartGroupKind kind)
-{
-    const RowAnchor anchor = capture_anchor();
-    const int slot = smart_slot(kind);
-    smart_expanded_[slot] = !smart_expanded_[slot];
-    rebuild();
-    restore_anchor(anchor);
-}
-
-void SourceSidebar::set_smart_expanded(SmartGroupKind kind, bool expanded)
-{
-    const int slot = smart_slot(kind);
-    if (smart_expanded_[slot] == expanded)
-        return;
-    const RowAnchor anchor = capture_anchor();
-    smart_expanded_[slot] = expanded;
-    rebuild();
-    restore_anchor(anchor);
-}
-
-size_t SourceSidebar::smart_group_count(SmartGroupKind kind) const
-{
-    return smart_items_[smart_slot(kind)].size();
-}
-
-const std::wstring& SourceSidebar::smart_group_name(SmartGroupKind kind, size_t index) const
-{
-    static const std::wstring empty;
-    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
-    return index < items.size() ? items[index].name : empty;
-}
-
-const std::wstring& SourceSidebar::smart_group_artist(SmartGroupKind kind, size_t index) const
-{
-    static const std::wstring empty;
-    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
-    return index < items.size() ? items[index].artist : empty;
-}
-
-size_t SourceSidebar::smart_group_track_count(SmartGroupKind kind, size_t index) const
-{
-    const std::vector<SmartItem>& items = smart_items_[smart_slot(kind)];
-    return index < items.size() ? items[index].count : 0;
 }
 
 bool SourceSidebar::is_expanded(size_t root) const
@@ -995,62 +821,42 @@ void SourceSidebar::rebuild()
         rows_.push_back(row);
         y += height;
     };
+    const int RH = H(40); // uniform sidebar row height
     if (tab_ == SidebarTab::Local) {
-    push_section(Row::SectionLibrary, H(28));
-    if (library_expanded_) {
-        y += H(4); // breathing room between the mother header and its first row
+    // LIBRARY is a plain section (no chevron): All Tracks, Liked
+    // Songs, then Artists/Albums/Genres rows opening their group
+    // list in main.
+    push_section(Row::SectionLibrary, RH);
+    {
         Row row;
         row.type = Row::AllTracks;
-        row.rect = { row_left, y, row_right, y + H(30) };
+        row.rect = { row_left, y, row_right, y + RH };
         rows_.push_back(row);
-        y += H(30);
+        y += RH;
         // Liked Songs lives in LIBRARY (not the PLAYLISTS group below).
         if (liked_playlist_index_ >= 0 &&
             static_cast<size_t>(liked_playlist_index_) < playlists_.size()) {
             Row liked;
             liked.type = Row::PlaylistRow;
             liked.playlist = static_cast<size_t>(liked_playlist_index_);
-            liked.rect = { row_left, y, row_right, y + H(30) };
+            liked.rect = { row_left, y, row_right, y + RH };
             rows_.push_back(liked);
-            y += H(30);
+            y += RH;
+        }
+        for (int slot = 0; slot < 3; ++slot) {
+            Row smart;
+            smart.type = Row::SmartListRow;
+            smart.smart_kind = slot == 0   ? SmartGroupKind::Artist
+                               : slot == 1 ? SmartGroupKind::Album
+                                           : SmartGroupKind::Genre;
+            smart.rect = { row_left, y, row_right, y + RH };
+            rows_.push_back(smart);
+            y += RH;
         }
     }
 
     y += H(16);
-    push_section(Row::SectionSmartViews, H(32));
-    if (smart_views_expanded_)
-    for (int slot = 0; slot < 3; ++slot) {
-        const SmartGroupKind kind = smart_slot_kind(slot);
-        Row section;
-        section.type = Row::SectionSmart;
-        section.smart_kind = kind;
-        section.rect = { row_left, y, row_right, y + H(32) };
-        rows_.push_back(section);
-        y += H(32);
-        if (!smart_expanded_[slot])
-            continue;
-        if (smart_items_[slot].empty()) {
-            Row empty;
-            empty.type = Row::SmartEmpty;
-            empty.smart_kind = kind;
-            empty.rect = { row_left, y, row_right, y + H(28) };
-            rows_.push_back(empty);
-            y += H(28);
-            continue;
-        }
-        for (size_t i = 0; i < smart_items_[slot].size(); ++i) {
-            Row row;
-            row.type = Row::SmartGroupRow;
-            row.smart_kind = kind;
-            row.smart_index = i;
-            row.rect = { row_left, y, row_right, y + H(30) };
-            rows_.push_back(row);
-            y += H(30);
-        }
-    }
-
-    y += H(16);
-    push_section(Row::SectionPlaylists, H(32));
+    push_section(Row::SectionPlaylists, RH);
 
     if (playlists_expanded_) {
         size_t shown = 0;
@@ -1060,31 +866,31 @@ void SourceSidebar::rebuild()
             Row row;
             row.type = Row::PlaylistRow;
             row.playlist = p;
-            row.rect = { row_left, y, row_right, y + H(30) };
+            row.rect = { row_left, y, row_right, y + RH };
             rows_.push_back(row);
-            y += H(30);
+            y += RH;
             ++shown;
         }
         if (shown == 0 && playlists_.empty()) {
             Row row;
             row.type = Row::PlaylistsEmpty;
-            row.rect = { row_left, y, row_right, y + H(28) };
+            row.rect = { row_left, y, row_right, y + RH };
             rows_.push_back(row);
-            y += H(28);
+            y += RH;
         }
     }
 
     y += H(16);
-    push_section(Row::SectionFolders, H(32));
+    push_section(Row::SectionFolders, RH);
 
     if (folders_expanded_) {
         for (size_t r = 0; r < roots_.size(); ++r) {
             Row row;
             row.type = Row::RootRow;
             row.root = r;
-            row.rect = { row_left, y, row_right, y + H(30) };
+            row.rect = { row_left, y, row_right, y + RH };
             rows_.push_back(row);
-            y += H(30);
+            y += RH;
             if (!roots_[r].expanded)
                 continue;
             for (size_t c = 0; c < roots_[r].children.size(); ++c) {
@@ -1092,9 +898,9 @@ void SourceSidebar::rebuild()
                 child.type = Row::ChildRow;
                 child.root = r;
                 child.child = c;
-                child.rect = { row_left, y, row_right, y + H(28) };
+                child.rect = { row_left, y, row_right, y + RH };
                 rows_.push_back(child);
-                y += H(28);
+                y += RH;
             }
         }
     }
@@ -1102,108 +908,149 @@ void SourceSidebar::rebuild()
     } // SidebarTab::Local
 
     if (tab_ == SidebarTab::Radio) {
-        // RADIOS mother section: Liked Radios (the user's own list, outside
-        // the Favs subgroup) + LIGHTMUSIC RADIO FAVS + last searches.
-        push_section(Row::SectionRadioMother, H(32));
-        if (radio_mother_expanded_) {
-        y += H(4); // breathing room between the mother header and its first row
-        // Liked Radios is the user's own list: outside the Favs section,
-        // always visible at the top of the mother.
+        // MY RADIOS (Liked Radios, the user's own list) + RECENT +
+        // COUNTRIES / CATEGORIES catalog groups with station children.
+        push_section(Row::SectionMyRadios, RH);
         {
             Row user;
             user.type = Row::RadioUser;
-            user.rect = { row_left, y, row_right, y + H(30) };
+            user.rect = { row_left, y, row_right, y + RH };
             rows_.push_back(user);
-            y += H(30);
+            y += RH;
         }
-        y += H(16);
-        // Our curated catalog as a collapsible section (collapsed by
-        // default): one deployed row per station when expanded.
-        push_section(Row::SectionRadio, H(32));
-        if (radio_favs_expanded_) {
-            if (!radio_group_names_.empty()) {
-                // One collapsible subgroup per catalog group (countries
-                // first, then genres), deployed rows when expanded.
-                for (size_t g = 0; g < radio_group_names_.size(); ++g) {
-                    if (radio_separator_after_ > 0 &&
-                        static_cast<int>(g) == radio_separator_after_) {
-                        Row separator;
-                        separator.type = Row::SectionRadioSeparator;
-                        separator.rect = { row_left, y, row_right, y + H(28) };
-                        rows_.push_back(separator);
-                        y += H(28);
-                    }
-                    Row header;
-                    header.type = Row::SectionRadioGroup;
-                    header.fav_group = static_cast<int>(g);
-                    header.rect = { row_left, y, row_right, y + H(28) };
-                    rows_.push_back(header);
-                    y += H(28);
-                    const bool expanded =
-                        g < radio_group_expanded_.size() && radio_group_expanded_[g];
-                    if (!expanded)
-                        continue;
-                    const size_t begin = g < radio_group_starts_.size()
-                                             ? radio_group_starts_[g]
-                                             : 0;
-                    const size_t count = g < radio_group_counts_.size()
-                                             ? radio_group_counts_[g]
-                                             : 0;
-                    for (size_t i = begin; i < begin + count &&
-                                            i < radio_default_names_.size();
-                         ++i) {
-                        Row row;
-                        row.type = Row::RadioDefault;
-                        row.root = i;
-                        row.rect = { row_left, y, row_right, y + H(28) };
-                        rows_.push_back(row);
-                        y += H(28);
-                    }
-                }
-            } else if (radio_default_names_.empty()) {
+        if (!recent_radio_searches_.empty()) {
+            y += H(16);
+            Row header;
+            header.type = Row::SectionRecent;
+            header.last_source = 2;
+            header.rect = { row_left, y, row_right, y + RH };
+            rows_.push_back(header);
+            y += RH;
+            for (const SidebarRecentEntry& entry : recent_radio_searches_) {
                 Row row;
-                row.type = Row::RadioDefault;
-                row.rect = { row_left, y, row_right, y + H(30) };
+                row.type = Row::LastSearchRow;
+                row.last_source = entry.source;
+                row.last_index = entry.index;
+                row.label = entry.label;
+                row.rect = { row_left, y, row_right, y + RH };
                 rows_.push_back(row);
-                y += H(30);
-            } else {
-                for (size_t i = 0; i < radio_default_names_.size(); ++i) {
+                y += RH;
+            }
+        }
+        const int group_count = static_cast<int>(radio_group_names_.size());
+        const int split = std::clamp(radio_separator_after_, 0, group_count);
+        auto push_radio_groups = [&](int begin, int end) {
+            for (int g = begin; g < end; ++g) {
+                Row header;
+                header.type = Row::SectionRadioGroup;
+                header.fav_group = g;
+                header.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(header);
+                y += RH;
+                const bool expanded =
+                    static_cast<size_t>(g) < radio_group_expanded_.size() &&
+                    radio_group_expanded_[static_cast<size_t>(g)];
+                if (!expanded)
+                    continue;
+                const size_t flat_begin =
+                    static_cast<size_t>(g) < radio_group_starts_.size()
+                        ? radio_group_starts_[static_cast<size_t>(g)]
+                        : 0;
+                const size_t count =
+                    static_cast<size_t>(g) < radio_group_counts_.size()
+                        ? radio_group_counts_[static_cast<size_t>(g)]
+                        : 0;
+                for (size_t i = flat_begin; i < flat_begin + count &&
+                                            i < radio_default_names_.size();
+                     ++i) {
                     Row row;
                     row.type = Row::RadioDefault;
                     row.root = i;
-                    row.rect = { row_left, y, row_right, y + H(28) };
+                    row.rect = { row_left, y, row_right, y + RH };
                     rows_.push_back(row);
-                    y += H(28);
+                    y += RH;
                 }
             }
-        }
-        if (!last_radio_searches_.empty()) {
-                y += H(16);
-                Row header;
-                header.type = Row::SectionLastSearches;
-                header.last_source = 2;
-                header.rect = { row_left, y, row_right, y + H(24) };
-                rows_.push_back(header);
-                y += H(24);
-                for (size_t i = 0; i < last_radio_searches_.size(); ++i) {
-                    Row entry;
-                    entry.type = Row::LastSearchRow;
-                    entry.last_source = 2;
-                    entry.last_index = i;
-                    entry.rect = { row_left, y, row_right, y + H(28) };
-                    rows_.push_back(entry);
-                    y += H(28);
-                }
+        };
+        y += H(16);
+        push_section(Row::SectionCountries, RH);
+        if (countries_expanded_)
+            push_radio_groups(0, split);
+        y += H(16);
+        push_section(Row::SectionCategories, RH);
+        if (categories_expanded_)
+            push_radio_groups(split, group_count);
+        if (radio_group_names_.empty() && !radio_default_names_.empty()) {
+            // Catalog not synced yet: flat station rows under CATEGORIES.
+            for (size_t i = 0; i < radio_default_names_.size(); ++i) {
+                Row row;
+                row.type = Row::RadioDefault;
+                row.root = i;
+                row.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(row);
+                y += RH;
             }
         }
     }
 
     if (tab_ == SidebarTab::YouTube) {
-        // YOUTUBE mother section: contains the FAVS subgroup, then MY
-        // YOUTUBE (liked songs, recents, liked playlists).
-        push_section(Row::SectionYouTubeMother, H(32));
-        if (youtube_mother_expanded_) {
-        // LIGHTMUSIC YOUTUBE FAVS subgroup inside the mother.
+        // MY YOUTUBE (Liked Songs + saved playlists) on top, then
+        // RECENT (merged song/playlist searches), then the curated
+        // LIGHTMUSIC YOUTUBE FAVS catalog.
+        push_section(Row::SectionYouTube, RH);
+        if (youtube_expanded_) {
+            // Liked Songs always sits at the top of the section.
+            if (liked_youtube_index_ >= 0 &&
+                static_cast<size_t>(liked_youtube_index_) < youtube_playlists_.size()) {
+                Row liked;
+                liked.type = Row::YouTubePlaylistRow;
+                liked.youtube = static_cast<size_t>(liked_youtube_index_);
+                liked.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(liked);
+                y += RH;
+            }
+            auto is_fav = [this](size_t i) {
+                auto contains = [](const std::vector<size_t>& v, size_t needle) {
+                    return std::find(v.begin(), v.end(), needle) != v.end();
+                };
+                return contains(youtube_mtv_indices_, i) ||
+                       contains(youtube_tatw_indices_, i) ||
+                       contains(youtube_numetal_indices_, i) ||
+                       contains(youtube_pop_indices_, i) ||
+                       contains(youtube_dnb_indices_, i) ||
+                       contains(youtube_liquid_indices_, i);
+            };
+            for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+                if (static_cast<int>(i) == liked_youtube_index_ ||
+                    static_cast<int>(i) == youtube_hidden_index_ || is_fav(i))
+                    continue; // shown at the section top / Favs section / hidden
+                Row row;
+                row.type = Row::YouTubePlaylistRow;
+                row.youtube = i;
+                row.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(row);
+                y += RH;
+            }
+        }
+        if (!recent_yt_searches_.empty()) {
+            y += H(16);
+            Row header;
+            header.type = Row::SectionRecent;
+            header.last_source = 3; // merged YouTube histories
+            header.rect = { row_left, y, row_right, y + RH };
+            rows_.push_back(header);
+            y += RH;
+            for (const SidebarRecentEntry& entry : recent_yt_searches_) {
+                Row row;
+                row.type = Row::LastSearchRow;
+                row.last_source = entry.source;
+                row.last_index = entry.index;
+                row.label = entry.label;
+                row.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(row);
+                y += RH;
+            }
+        }
         {
             auto any_valid = [this](const std::vector<size_t>& indices) {
                 for (const size_t fav : indices) {
@@ -1221,7 +1068,7 @@ void SourceSidebar::rebuild()
             const bool has_liquid = any_valid(youtube_liquid_indices_);
             if (has_mtv || has_tatw || has_numetal || has_pop || has_dnb || has_liquid) {
                 y += H(16);
-                push_section(Row::SectionFavs, H(32));
+                push_section(Row::SectionFavs, RH);
                 if (favs_expanded_) {
                     struct GroupDef {
                         const std::vector<size_t>* indices;
@@ -1242,9 +1089,9 @@ void SourceSidebar::rebuild()
                         Row header;
                         header.type = Row::SectionFavsGroup;
                         header.fav_group = group.id;
-                        header.rect = { row_left, y, row_right, y + H(28) };
+                        header.rect = { row_left, y, row_right, y + RH };
                         rows_.push_back(header);
-                        y += H(28);
+                        y += RH;
                         if (!group.expanded)
                             continue;
                         for (const size_t fav : *group.indices) {
@@ -1253,107 +1100,15 @@ void SourceSidebar::rebuild()
                                 continue;
                             Row row;
                             row.type = Row::YouTubePlaylistRow;
-                            row.indent = 1; // nested under a FAVS group header
+                            row.indent = 1; // child of the chevron group row
                             row.youtube = fav;
-                            row.rect = { row_left, y, row_right, y + H(30) };
+                            row.rect = { row_left, y, row_right, y + RH };
                             rows_.push_back(row);
-                            y += H(30);
+                            y += RH;
                         }
                     }
                 }
             }
-        }
-        y += H(16);
-        push_section(Row::SectionYouTube, H(32));
-        if (youtube_expanded_) {
-            // Liked Songs always sits at the top of the tab.
-            if (liked_youtube_index_ >= 0 &&
-                static_cast<size_t>(liked_youtube_index_) < youtube_playlists_.size()) {
-                Row liked;
-                liked.type = Row::YouTubePlaylistRow;
-                liked.youtube = static_cast<size_t>(liked_youtube_index_);
-                liked.rect = { row_left, y, row_right, y + H(30) };
-                rows_.push_back(liked);
-                y += H(30);
-            }
-            // Last searches: songs and playlists are separate histories,
-            // each capped at 10, most recent first. The same query can
-            // appear in both lists (searched as songs, then as playlists).
-            if (!last_yt_song_searches_.empty() || !last_yt_playlist_searches_.empty()) {
-                y += H(16);
-                // Explicit kind labels: neither list is a bare "searches".
-                if (!last_yt_song_searches_.empty()) {
-                    Row header;
-                    header.type = Row::SectionLastSearches;
-                    header.last_source = 0;
-                    header.rect = { row_left, y, row_right, y + H(24) };
-                    rows_.push_back(header);
-                    y += H(24);
-                }
-                for (size_t i = 0; i < last_yt_song_searches_.size(); ++i) {
-                    Row entry;
-                    entry.type = Row::LastSearchRow;
-                    entry.last_source = 0;
-                    entry.last_index = i;
-                    entry.rect = { row_left, y, row_right, y + H(28) };
-                    rows_.push_back(entry);
-                    y += H(28);
-                }
-                if (!last_yt_playlist_searches_.empty()) {
-                    Row header;
-                    header.type = Row::LastSearchPlaylistsHeader;
-                    header.last_source = 1;
-                    header.rect = { row_left, y, row_right, y + H(22) };
-                    rows_.push_back(header);
-                    y += H(22);
-                    for (size_t i = 0; i < last_yt_playlist_searches_.size(); ++i) {
-                        Row entry;
-                        entry.type = Row::LastSearchRow;
-                        entry.last_source = 1;
-                        entry.last_index = i;
-                        entry.rect = { row_left, y, row_right, y + H(28) };
-                        rows_.push_back(entry);
-                        y += H(28);
-                    }
-                }
-            }
-            {
-                auto is_fav = [this](size_t i) {
-                    auto contains = [](const std::vector<size_t>& v, size_t needle) {
-                        return std::find(v.begin(), v.end(), needle) != v.end();
-                    };
-                    return contains(youtube_mtv_indices_, i) ||
-                           contains(youtube_tatw_indices_, i) ||
-                           contains(youtube_numetal_indices_, i) ||
-                           contains(youtube_pop_indices_, i) ||
-                           contains(youtube_dnb_indices_, i) ||
-                           contains(youtube_liquid_indices_, i);
-                };
-                bool has_saved = false;
-                for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
-                    if (static_cast<int>(i) == liked_youtube_index_ ||
-                        static_cast<int>(i) == youtube_hidden_index_ || is_fav(i))
-                        continue;
-                    has_saved = true;
-                    break;
-                }
-                if (has_saved) {
-                    y += H(16);
-                    push_section(Row::SectionSavedPlaylists, H(24));
-                }
-                for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
-                    if (static_cast<int>(i) == liked_youtube_index_ ||
-                        static_cast<int>(i) == youtube_hidden_index_ || is_fav(i))
-                        continue; // shown at the tab top / Favs section / hidden
-                    Row row;
-                    row.type = Row::YouTubePlaylistRow;
-                    row.youtube = i;
-                    row.rect = { row_left, y, row_right, y + H(30) };
-                    rows_.push_back(row);
-                    y += H(30);
-                }
-            }
-        }
         }
     }
 
@@ -1483,14 +1238,7 @@ void SourceSidebar::set_scrollbar_active(bool hot, bool dragging)
 
 int SourceSidebar::selected_row_index() const
 {
-    const std::wstring wanted_name =
-        selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_name)
-                                                         : std::wstring();
-    const std::wstring wanted_artist =
-        selection_.kind == SidebarSelection::SmartGroup ? smart_view_fold_key(selection_.smart_artist)
-                                                         : std::wstring();
     int child_root_fallback = -1;
-    int smart_section_fallback = -1;
     int radio_header_fallback = -1;
     for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
         const Row& row = rows_[i];
@@ -1506,7 +1254,8 @@ int SourceSidebar::selected_row_index() const
             // ensure_visible() bounce the viewport to the top of the list
             // on every station click. The section header stands in when
             // the section is collapsed (no station rows exist).
-            if (row.type == Row::SectionRadio)
+            if (radio_header_fallback < 0 &&
+                (row.type == Row::SectionCountries || row.type == Row::SectionCategories))
                 radio_header_fallback = i;
             if (row.type == Row::RadioDefault && row.root == selection_.root)
                 return i;
@@ -1549,33 +1298,16 @@ int SourceSidebar::selected_row_index() const
         case SidebarSelection::YouTubeSearch:
             break; // search view without a history entry: no row stands in
         case SidebarSelection::SmartGroup:
-            // Section header stands in when collapsed/renamed so programmatic
-            // navigation at least scrolls the right section into view. The
-            // SMART VIEWS container stands in when the whole group is shut.
-            if (row.type == Row::SectionSmartViews)
-                smart_section_fallback = i;
-            if (row.type == Row::SectionSmart && row.smart_kind == selection_.smart_kind)
-                smart_section_fallback = i;
-            if (row.type != Row::SmartGroupRow || row.smart_kind != selection_.smart_kind)
-                break;
-            {
-                const std::vector<SmartItem>& items = smart_items_[smart_slot(row.smart_kind)];
-                if (row.smart_index >= items.size())
-                    break;
-                const SmartItem& item = items[row.smart_index];
-                if (smart_view_fold_key(item.name) != wanted_name)
-                    break;
-                if (selection_.smart_kind == SmartGroupKind::Album &&
-                    smart_view_fold_key(item.artist) != wanted_artist)
-                    break;
+        case SidebarSelection::SmartList:
+            // The kind's LIBRARY entry row stands in for both the list
+            // view and any group view of that kind.
+            if (row.type == Row::SmartListRow && row.smart_kind == selection_.smart_kind)
                 return i;
-            }
+            break;
         }
     }
     if (child_root_fallback >= 0)
         return child_root_fallback;
-    if (smart_section_fallback >= 0)
-        return smart_section_fallback;
     return radio_header_fallback;
 }
 
@@ -1624,11 +1356,15 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
         return hit;
     }
     auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
+    // 24px action button (+ / ×) vertically centered in the 40px row.
+    auto action_rect = [&](const RECT& r) {
+        const int mid = (r.top + r.bottom) / 2;
+        return RECT{ r.right - S(28), mid - S(12), r.right - S(4), mid + S(12) };
+    };
     for (const Row& row : visible_rows_) {
         switch (row.type) {
         case Row::SectionFolders: {
-            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
-                      row.rect.top + S(28) };
+            const RECT add = action_rect(row.rect);
             if (point_in(add, pt)) {
                 hit.kind = SidebarHit::AddFolder;
                 hit.rect = add;
@@ -1636,15 +1372,14 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
             }
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::FoldersHeader;
-                hit.chevron = pt.x < row.rect.left + S(42);
+                hit.chevron = pt.x < row.rect.left + S(26);
                 hit.rect = row.rect;
                 return hit;
             }
             break;
         }
         case Row::SectionPlaylists: {
-            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
-                      row.rect.top + S(28) };
+            const RECT add = action_rect(row.rect);
             if (point_in(add, pt)) {
                 hit.kind = SidebarHit::PlaylistsAdd;
                 hit.rect = add;
@@ -1652,39 +1387,43 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
             }
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::PlaylistsHeader;
-                hit.chevron = pt.x < row.rect.left + S(42);
-                hit.rect = row.rect;
-                return hit;
-            }
-            break;
-        }
-        case Row::SectionLibrary:
-        case Row::SectionRadioMother:
-        case Row::SectionYouTubeMother: {
-            if (point_in(row.rect, pt)) {
-                hit.kind = row.type == Row::SectionLibrary      ? SidebarHit::LibraryHeader
-                           : row.type == Row::SectionRadioMother ? SidebarHit::RadioMotherHeader
-                                                                 : SidebarHit::YouTubeMotherHeader;
                 hit.chevron = pt.x < row.rect.left + S(26);
                 hit.rect = row.rect;
                 return hit;
             }
             break;
         }
-        case Row::SectionSmartViews:
+        case Row::SectionLibrary:
+            break; // plain section header: no action
+        case Row::SectionMyRadios: {
+            const RECT add = action_rect(row.rect);
+            if (point_in(add, pt)) {
+                hit.kind = SidebarHit::RadioAdd;
+                hit.rect = add;
+                return hit;
+            }
+            break; // header itself: no action
+        }
+        case Row::SectionCountries:
             if (point_in(row.rect, pt)) {
-                hit.kind = SidebarHit::SmartViewsHeader;
-                hit.chevron = pt.x < row.rect.left + S(42);
+                hit.kind = SidebarHit::CountriesHeader;
+                hit.chevron = pt.x < row.rect.left + S(26);
                 hit.rect = row.rect;
                 return hit;
             }
             break;
-        case Row::SectionSavedPlaylists:
-            break; // subheader only: no action
+        case Row::SectionCategories:
+            if (point_in(row.rect, pt)) {
+                hit.kind = SidebarHit::CategoriesHeader;
+                hit.chevron = pt.x < row.rect.left + S(26);
+                hit.rect = row.rect;
+                return hit;
+            }
+            break;
         case Row::SectionFavs: {
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::FavsHeader;
-                hit.chevron = pt.x < row.rect.left + S(42);
+                hit.chevron = pt.x < row.rect.left + S(26);
                 hit.rect = row.rect;
                 return hit;
             }
@@ -1694,34 +1433,16 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::FavsGroupHeader;
                 hit.fav_group = row.fav_group;
-                hit.chevron = pt.x < row.rect.left + S(58);
+                hit.chevron = pt.x < row.rect.left + S(42);
                 hit.rect = row.rect;
                 return hit;
             }
             break;
         }
-        case Row::SectionRadioSeparator:
-            break; // divider only: no action
         case Row::SectionRadioGroup: {
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::RadioGroupHeader;
                 hit.fav_group = row.fav_group;
-                hit.chevron = pt.x < row.rect.left + S(58);
-                hit.rect = row.rect;
-                return hit;
-            }
-            break;
-        }
-        case Row::SectionRadio: {
-            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
-                      row.rect.top + S(28) };
-            if (point_in(add, pt)) {
-                hit.kind = SidebarHit::RadioAdd;
-                hit.rect = add;
-                return hit;
-            }
-            if (point_in(row.rect, pt)) {
-                hit.kind = SidebarHit::RadioHeader;
                 hit.chevron = pt.x < row.rect.left + S(42);
                 hit.rect = row.rect;
                 return hit;
@@ -1729,8 +1450,7 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
             break;
         }
         case Row::SectionYouTube: {
-            RECT add{ row.rect.right - S(28), row.rect.top + S(4), row.rect.right - S(4),
-                      row.rect.top + S(28) };
+            const RECT add = action_rect(row.rect);
             if (point_in(add, pt)) {
                 hit.kind = SidebarHit::YouTubeAdd;
                 hit.rect = add;
@@ -1738,23 +1458,21 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
             }
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::YouTubeHeader;
-                hit.chevron = pt.x < row.rect.left + S(42);
+                hit.chevron = pt.x < row.rect.left + S(26);
                 hit.rect = row.rect;
                 return hit;
             }
             break;
         }
-        case Row::SectionLastSearches:
-        case Row::LastSearchPlaylistsHeader: {
-            RECT clear{ row.rect.right - S(28), row.rect.top + S(2),
-                        row.rect.right - S(4), row.rect.bottom - S(2) };
+        case Row::SectionRecent: {
+            const RECT clear = action_rect(row.rect);
             if (point_in(clear, pt)) {
                 hit.kind = SidebarHit::LastSearchClear;
                 hit.last_source = row.last_source;
                 hit.rect = clear;
                 return hit;
             }
-            break; // history subheaders: no other action
+            break; // RECENT header itself: no other action
         }
         case Row::LastSearchRow:
             if (point_in(row.rect, pt)) {
@@ -1806,31 +1524,19 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
                 return hit;
             }
             break;
-        case Row::SectionSmart:
+        case Row::SmartListRow:
             if (point_in(row.rect, pt)) {
-                hit.kind = SidebarHit::SmartHeader;
+                hit.kind = SidebarHit::SmartList;
                 hit.smart_kind = row.smart_kind;
-                hit.chevron = pt.x < row.rect.left + S(58);
                 hit.rect = row.rect;
                 return hit;
             }
-            break;
-        case Row::SmartGroupRow:
-            if (point_in(row.rect, pt)) {
-                hit.kind = SidebarHit::SmartGroup;
-                hit.smart_kind = row.smart_kind;
-                hit.smart_index = row.smart_index;
-                hit.rect = row.rect;
-                return hit;
-            }
-            break;
-        case Row::SmartEmpty:
             break;
         case Row::RootRow:
             if (point_in(row.rect, pt)) {
                 hit.kind = SidebarHit::Root;
                 hit.root = row.root;
-                hit.chevron = pt.x < row.rect.left + S(28);
+                hit.chevron = pt.x < row.rect.left + S(42);
                 hit.rect = row.rect;
                 return hit;
             }
@@ -1903,78 +1609,63 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     const std::wstring radio_default_text = format_number(radio_default_count_);
     const std::wstring radio_user_text = format_number(radio_user_count_);
 
+    // One section-header style for every tab: optional chevron at +4,
+    // uppercase label at +28, optional 24px action button at the right
+    // edge, vertically centered in the 40px row.
+    auto paint_section = [&](const RECT& r, const wchar_t* label, bool hot, bool has_chevron,
+                             bool expanded, const wchar_t* right_glyph, bool right_hot,
+                             const UiFont& right_font) {
+        if (hot)
+            canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
+                              style_hover_fill(theme));
+        if (has_chevron) {
+            RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
+            canvas.text(fonts.icons_small,
+                        expanded ? glyph::kChevronDown : glyph::kChevronRight, ch, DT_CENTER,
+                        hot ? theme.text : theme.text2);
+        }
+        RECT tr{ r.left + S(28), r.top, r.right - S(32), r.bottom };
+        canvas.text(fonts.section, label, tr, DT_LEFT, hot ? theme.text : theme.text2);
+        if (right_glyph) {
+            const int mid = (r.top + r.bottom) / 2;
+            RECT btn{ r.right - S(28), mid - S(12), r.right - S(4), mid + S(12) };
+            if (right_hot)
+                canvas.round_fill(btn.left, btn.top, btn.right, btn.bottom, S(6),
+                                  style_hover_fill(theme));
+            canvas.text(right_font, right_glyph, btn, DT_CENTER,
+                        right_hot ? theme.text : theme.text2);
+        }
+    };
+
+    // 32x32 tile slot for final rows: level-1 rows at +22, children of
+    // a chevron row one 16px step further right (indent 1).
+    auto tile_rect = [&](const RECT& r, int indent) {
+        const int sz = std::min(S(32), static_cast<int>(r.bottom - r.top) - S(8));
+        const int left = r.left + S(22) + S(indent * 16);
+        const int top = (r.top + r.bottom) / 2 - sz / 2;
+        return RECT{ left, top, left + sz, top + sz };
+    };
+
     for (const Row& row : visible_rows_) {
         const RECT r = row.rect;
         switch (row.type) {
-        case Row::SectionLibrary: {
-            const bool hot = hover.kind == SidebarHit::LibraryHeader;
-            if (hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
-            canvas.text(fonts.icons_small,
-                        library_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, theme.text);
-            RECT tr{ r.left + S(28), r.top, r.right - S(32), r.bottom };
-            canvas.text(fonts.button, L"LIBRARY", tr, DT_LEFT, theme.text);
+        case Row::SectionLibrary:
+            paint_section(r, L"LIBRARY", false, false, false, nullptr, false, fonts.icons);
             break;
-        }
-        case Row::SectionRadioMother: {
-            const bool hot = hover.kind == SidebarHit::RadioMotherHeader;
-            if (hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        radio_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
-                        ch, DT_CENTER, theme.text);
-            RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.button, L"RADIOS", tr, DT_LEFT, theme.text);
+        case Row::SectionMyRadios:
+            paint_section(r, L"MY RADIOS", false, false, false, glyph::kAdd,
+                          hover.kind == SidebarHit::RadioAdd, fonts.icons);
             break;
-        }
-        case Row::SectionYouTubeMother: {
-            const bool hot = hover.kind == SidebarHit::YouTubeMotherHeader;
-            if (hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(4), r.top + S(4), r.left + S(24), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        youtube_mother_expanded_ ? glyph::kChevronDown : glyph::kChevronRight,
-                        ch, DT_CENTER, theme.text);
-            RECT tr{ r.left + S(28), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.button, L"YOUTUBE", tr, DT_LEFT, theme.text);
+        case Row::SectionCountries:
+            paint_section(r, L"COUNTRIES",
+                          hover.kind == SidebarHit::CountriesHeader, true,
+                          countries_expanded_, nullptr, false, fonts.icons);
             break;
-        }
-        case Row::SectionRadio: {
-            const bool header_hot = hover.kind == SidebarHit::RadioHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        radio_favs_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"LIGHTMUSIC RADIO FAVS", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
-            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
-            const bool hot = hover.kind == SidebarHit::RadioAdd;
-            if (hot)
-                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
-                                  style_hover_fill(theme));
-            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
-                        hot ? theme.text : theme.text2);
+        case Row::SectionCategories:
+            paint_section(r, L"CATEGORIES",
+                          hover.kind == SidebarHit::CategoriesHeader, true,
+                          categories_expanded_, nullptr, false, fonts.icons);
             break;
-        }
-        case Row::SectionRadioSeparator: {
-            // Pure visual divider between the country subgroups and the
-            // pre-existing genre catalog list (no label, no action).
-            const int mid = (r.top + r.bottom) / 2;
-            const int line_h = std::max(1, S(1));
-            canvas.fill_rect(r.left + S(10), mid, r.right - S(10), mid + line_h,
-                             theme.border);
-            break;
-        }
         case Row::SectionRadioGroup: {
             const bool header_hot = hover.kind == SidebarHit::RadioGroupHeader &&
                                     hover.fav_group == row.fav_group;
@@ -1985,17 +1676,17 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (header_hot)
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
-            RECT ch{ r.left + S(36), r.top + S(2), r.left + S(56), r.bottom - S(2) };
+            RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,
                         DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(60), r.top, r.right - S(8), r.bottom };
+            RECT tr{ r.left + S(44), r.top, r.right - S(8), r.bottom };
             const wchar_t* group_name =
                 row.fav_group >= 0 &&
                         static_cast<size_t>(row.fav_group) < radio_group_names_.size()
                     ? radio_group_names_[static_cast<size_t>(row.fav_group)].c_str()
                     : L"";
-            canvas.text(fonts.small, group_name, tr, DT_LEFT,
+            canvas.text(fonts.body, group_name, tr, DT_LEFT,
                         header_hot ? theme.text : theme.text2);
             break;
         }
@@ -2011,12 +1702,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (header_hot)
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
-            RECT ch{ r.left + S(36), r.top + S(2), r.left + S(56), r.bottom - S(2) };
+            RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,
                         DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(60), r.top, r.right - S(8), r.bottom };
-            canvas.text(fonts.small,
+            RECT tr{ r.left + S(44), r.top, r.right - S(8), r.bottom };
+            canvas.text(fonts.body,
                         row.fav_group == 0   ? L"MTV"
                         : row.fav_group == 1 ? L"TATW"
                         : row.fav_group == 2 ? L"NU METAL"
@@ -2026,55 +1717,18 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         tr, DT_LEFT, header_hot ? theme.text : theme.text2);
             break;
         }
-        case Row::SectionFavs: {
-            const bool header_hot = hover.kind == SidebarHit::FavsHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        favs_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(8), r.top + S(28) };
-            canvas.text(fonts.section, L"LIGHTMUSIC YOUTUBE FAVS", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
+        case Row::SectionFavs:
+            paint_section(r, L"LIGHTMUSIC FAVS",
+                          hover.kind == SidebarHit::FavsHeader, true, favs_expanded_,
+                          nullptr, false, fonts.icons);
             break;
-        }
-        case Row::SectionLastSearches:
-        case Row::LastSearchPlaylistsHeader:
-        case Row::SectionSavedPlaylists: {
-            const int text_h = S(20);
-            const int slack = static_cast<int>(r.bottom - r.top) - text_h;
-            const int text_t = r.top + std::max(0, slack) / 2;
-            RECT tr{ r.left + S(10), text_t, r.right - S(10), text_t + text_h };
-            const wchar_t* label =
-                row.type == Row::SectionSavedPlaylists ? L"LIKED PLAYLISTS"
-                : row.last_source == 1                 ? L"LAST SEARCHES (PLAYLISTS)"
-                : row.last_source == 2                 ? L"LAST SEARCHES"
-                                                       : L"LAST SEARCHES (SONGS)";
-            canvas.text(fonts.small, label, tr, DT_LEFT, theme.text2);
-            if (row.type == Row::SectionLastSearches ||
-                row.type == Row::LastSearchPlaylistsHeader) {
-                // Clear-recents button (x at the header's right edge).
-                RECT clear{ r.right - S(28), r.top + S(2), r.right - S(4),
-                            r.bottom - S(2) };
-                const bool hot = hover.kind == SidebarHit::LastSearchClear &&
-                                 hover.last_source == row.last_source;
-                if (hot)
-                    canvas.round_fill(clear.left, clear.top, clear.right, clear.bottom,
-                                      S(6), style_hover_fill(theme));
-                canvas.text(fonts.icons_small, glyph::kCancel, clear, DT_CENTER,
-                            hot ? theme.text : theme.text2);
-            }
+        case Row::SectionRecent:
+            paint_section(r, L"RECENT", false, false, false, glyph::kCancel,
+                          hover.kind == SidebarHit::LastSearchClear &&
+                              hover.last_source == row.last_source,
+                          fonts.icons_small);
             break;
-        }
         case Row::LastSearchRow: {
-            const std::vector<std::wstring>& history =
-                row.last_source == 2 ? last_radio_searches_
-                : row.last_source == 1 ? last_yt_playlist_searches_
-                                       : last_yt_song_searches_;
-            if (row.last_index >= history.size())
-                break;
             const bool selected = selection_.kind == SidebarSelection::LastSearch &&
                                   selection_.last_source == row.last_source &&
                                   selection_.last_index == row.last_index;
@@ -2094,15 +1748,15 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            const RECT gr = tile_rect(r, 0);
             const wchar_t* icon = row.last_source == 1 ? glyph::kQueue
                                   : row.last_source == 2 ? glyph::kSearch
                                                          : glyph::kMusicNote;
             canvas.text(fonts.icons, icon, gr, DT_CENTER,
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
-            RECT lr{ r.left + S(38), r.top, r.right - S(12), r.bottom };
+            RECT lr{ r.left + S(62), r.top, r.right - S(12), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        history[row.last_index], lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                        row.label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
             break;
         }
         case Row::RadioUser: {
@@ -2118,10 +1772,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
-            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
                         L"Liked Radios", lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
@@ -2143,10 +1797,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(22), r.top, r.left + S(48), r.bottom };
+            const RECT gr = tile_rect(r, 1);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
                         playing ? theme.accent : (selected ? theme.text : theme.text2));
-            RECT lr{ r.left + S(54), r.top, r.right - S(52), r.bottom };
+            RECT lr{ r.left + S(78), r.top, r.right - S(52), r.bottom };
             const wchar_t* station_name =
                 row.root < radio_default_names_.size()
                     ? radio_default_names_[row.root].c_str()
@@ -2161,27 +1815,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             canvas.text(fonts.small, station_format, cr, DT_RIGHT, theme.text2);
             break;
         }
-        case Row::SectionYouTube: {
-            const bool header_hot = hover.kind == SidebarHit::YouTubeHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        youtube_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"MY YOUTUBE", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
-            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
-            const bool hot = hover.kind == SidebarHit::YouTubeAdd;
-            if (hot)
-                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
-                                  style_hover_fill(theme));
-            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
-                        hot ? theme.text : theme.text2);
+        case Row::SectionYouTube:
+            paint_section(r, L"MY YOUTUBE", hover.kind == SidebarHit::YouTubeHeader, true,
+                          youtube_expanded_, glyph::kAdd,
+                          hover.kind == SidebarHit::YouTubeAdd, fonts.icons);
             break;
-        }
         case Row::YouTubePlaylistRow: {
             if (row.youtube >= youtube_playlists_.size())
                 break;
@@ -2208,7 +1846,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                   style_hover_fill(theme));
             }
             const int indent_extra = S(row.indent * 16);
-            RECT gr{ r.left + S(6) + indent_extra, r.top, r.left + S(32) + indent_extra, r.bottom };
+            const RECT gr = tile_rect(r, row.indent);
             // Playlist cover takes the icon slot while the row is not the
             // playing source (the accent glyph stays the playing marker);
             // the neutral glyph shows until the thumbnail is decoded.
@@ -2216,7 +1854,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (!playing && !item.art_path.empty()) {
                 const int avail =
                     static_cast<int>(std::min(gr.right - gr.left, (r.bottom - r.top) - S(4)));
-                const int art_sz = std::min(S(20), avail);
+                const int art_sz = std::min(S(32), avail);
                 if (art_sz > 0) {
                     const int art_l = gr.left + ((gr.right - gr.left) - art_sz) / 2;
                     const int art_t = (r.top + r.bottom) / 2 - art_sz / 2;
@@ -2227,7 +1865,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (!drew_art)
                 canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
                             playing ? theme.accent : (selected ? theme.text : theme.text2));
-            RECT lr{ r.left + S(38) + indent_extra, r.top, r.right - S(66), r.bottom };
+            RECT lr{ r.left + S(62) + indent_extra, r.top, r.right - S(66), r.bottom };
             canvas.text((selected || playing) ? fonts.body_strong : fonts.body, item.name, lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
@@ -2245,43 +1883,15 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             }
             break;
         }
-        case Row::SectionSmart: {
-            const bool hot =
-                hover.kind == SidebarHit::SmartHeader && hover.smart_kind == row.smart_kind;
-            const bool expanded = smart_expanded_[smart_slot(row.smart_kind)];
-            if (hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(36), r.top, r.left + S(56), r.bottom };
-            canvas.text(fonts.icons_small, expanded ? glyph::kChevronDown : glyph::kChevronRight,
-                        ch, DT_CENTER, hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(60), r.top, r.right - S(8), r.bottom };
-            canvas.text(fonts.small, smart_section_label(row.smart_kind), tr, DT_LEFT,
-                        hot ? theme.text : theme.text2);
-            break;
-        }
-        case Row::SmartEmpty: {
-            RECT tr{ r.left + S(30), r.top, r.right - S(10), r.bottom };
-            canvas.text(fonts.small, smart_empty_label(row.smart_kind), tr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-            break;
-        }
-        case Row::SmartGroupRow: {
-            const std::vector<SmartItem>& items = smart_items_[smart_slot(row.smart_kind)];
-            if (row.smart_index >= items.size())
-                break;
-            const SmartItem& item = items[row.smart_index];
-            bool selected = false;
-            if (selection_.kind == SidebarSelection::SmartGroup &&
-                selection_.smart_kind == row.smart_kind &&
-                smart_view_fold_key(selection_.smart_name) == smart_view_fold_key(item.name)) {
-                selected = selection_.smart_kind != SmartGroupKind::Album ||
-                           smart_view_fold_key(selection_.smart_artist) ==
-                               smart_view_fold_key(item.artist);
-            }
-            const bool hot = hover.kind == SidebarHit::SmartGroup &&
-                             hover.smart_kind == row.smart_kind &&
-                             hover.smart_index == row.smart_index;
+        case Row::SmartListRow: {
+            // Artists/Albums/Genres entry into the main group list;
+            // highlighted in both the list and a group view of its kind.
+            const bool selected =
+                (selection_.kind == SidebarSelection::SmartList ||
+                 selection_.kind == SidebarSelection::SmartGroup) &&
+                selection_.smart_kind == row.smart_kind;
+            const bool hot = hover.kind == SidebarHit::SmartList &&
+                             hover.smart_kind == row.smart_kind;
             if (selected) {
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_selected_side(theme));
@@ -2291,53 +1901,24 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(26), r.top, r.left + S(50), r.bottom };
+            const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, smart_group_icon(row.smart_kind), gr, DT_CENTER,
                         selected ? theme.text : theme.text2);
-            RECT lr{ r.left + S(56), r.top, r.right - S(56), r.bottom };
-            canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
+            const wchar_t* label = row.smart_kind == SmartGroupKind::Artist  ? L"Artists"
+                                   : row.smart_kind == SmartGroupKind::Album ? L"Albums"
+                                                                             : L"Genres";
+            RECT lr{ r.left + S(62), r.top, r.right - S(12), r.bottom };
+            canvas.text(selected ? fonts.body_strong : fonts.body, label, lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
-            RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
-            canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
             break;
         }
-        case Row::SectionSmartViews: {
-            const bool header_hot = hover.kind == SidebarHit::SmartViewsHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        smart_views_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(10), r.top + S(28) };
-            canvas.text(fonts.section, L"SMART VIEWS", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
+        case Row::SectionPlaylists:
+            paint_section(r, L"PLAYLISTS", hover.kind == SidebarHit::PlaylistsHeader, true,
+                          playlists_expanded_, glyph::kAdd,
+                          hover.kind == SidebarHit::PlaylistsAdd, fonts.icons);
             break;
-        }
-        case Row::SectionPlaylists: {
-            const bool header_hot = hover.kind == SidebarHit::PlaylistsHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        playlists_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"PLAYLISTS", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
-            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
-            const bool hot = hover.kind == SidebarHit::PlaylistsAdd;
-            if (hot)
-                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
-                                  style_hover_fill(theme));
-            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
-                        hot ? theme.text : theme.text2);
-            break;
-        }
         case Row::PlaylistsEmpty: {
-            RECT tr{ r.left + S(10), r.top, r.right - S(10), r.bottom };
+            RECT tr{ r.left + S(22), r.top, r.right - S(10), r.bottom };
             canvas.text(fonts.small, L"No playlists yet", tr, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text2);
             break;
@@ -2362,12 +1943,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            const RECT gr = tile_rect(r, 0);
             bool drew_art = false;
             if (!item.art_path.empty()) {
                 const int avail =
                     static_cast<int>(std::min(gr.right - gr.left, (r.bottom - r.top) - S(4)));
-                const int art_sz = std::min(S(20), avail);
+                const int art_sz = std::min(S(32), avail);
                 if (art_sz > 0) {
                     const int art_l = gr.left + ((gr.right - gr.left) - art_sz) / 2;
                     const int art_t = (r.top + r.bottom) / 2 - art_sz / 2;
@@ -2378,7 +1959,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             if (!drew_art)
                 canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
                             selected ? theme.text : theme.text2);
-            RECT lr{ r.left + S(38), r.top, r.right - S(66), r.bottom };
+            RECT lr{ r.left + S(62), r.top, r.right - S(66), r.bottom };
             canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
@@ -2396,27 +1977,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             }
             break;
         }
-        case Row::SectionFolders: {
-            const bool header_hot = hover.kind == SidebarHit::FoldersHeader;
-            if (header_hot)
-                canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            RECT ch{ r.left + S(20), r.top + S(4), r.left + S(40), r.top + S(28) };
-            canvas.text(fonts.icons_small,
-                        folders_expanded_ ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
-            RECT tr{ r.left + S(44), r.top + S(4), r.right - S(32), r.top + S(28) };
-            canvas.text(fonts.section, L"MUSIC FOLDERS", tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
-            RECT add{ r.right - S(28), r.top + S(4), r.right - S(4), r.top + S(28) };
-            const bool hot = hover.kind == SidebarHit::AddFolder;
-            if (hot)
-                canvas.round_fill(add.left, add.top, add.right, add.bottom, S(6),
-                                  style_hover_fill(theme));
-            canvas.text(fonts.icons, glyph::kAdd, add, DT_CENTER,
-                        hot ? theme.text : theme.text2);
+        case Row::SectionFolders:
+            paint_section(r, L"MUSIC FOLDERS", hover.kind == SidebarHit::FoldersHeader, true,
+                          folders_expanded_, glyph::kAdd,
+                          hover.kind == SidebarHit::AddFolder, fonts.icons);
             break;
-        }
         case Row::AllTracks: {
             const bool selected = selection_.kind == SidebarSelection::AllTracks;
             const bool hot = hover.kind == SidebarHit::AllTracks;
@@ -2429,10 +1994,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 canvas.round_fill(r.left, r.top, r.right, r.bottom, S(6),
                                   style_hover_fill(theme));
             }
-            RECT gr{ r.left + S(6), r.top, r.left + S(32), r.bottom };
+            const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
                         selected ? theme.text : theme.text2);
-            RECT lr{ r.left + S(38), r.top, r.right - S(52), r.bottom };
+            RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
             canvas.text(selected ? fonts.body_strong : fonts.body, L"All Tracks", lr,
                         DT_LEFT | DT_END_ELLIPSIS, theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(12), r.bottom };
@@ -2480,22 +2045,24 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
 
             if (is_root) {
                 const bool expanded = row.root < roots_.size() && roots_[row.root].expanded;
-                RECT chev{ r.left + S(4), r.top, r.left + S(24), r.bottom };
+                RECT chev{ r.left + S(20), r.top, r.left + S(40), r.bottom };
                 canvas.text(fonts.icons_small, expanded ? glyph::kChevronDown : glyph::kChevronRight,
                             chev, DT_CENTER, theme.text2);
-                RECT fg{ r.left + S(26), r.top, r.left + S(48), r.bottom };
+                RECT fg{ r.left + S(48), (r.top + r.bottom) / 2 - S(16), r.left + S(80),
+                         (r.top + r.bottom) / 2 + S(16) };
                 canvas.text(fonts.icons, expanded ? glyph::kFolderOpen : glyph::kFolder, fg,
                             DT_CENTER,
                             playing ? theme.accent : (selected ? theme.text : theme.text2));
-                RECT lr{ r.left + S(54), r.top, r.right - S(10), r.bottom };
+                RECT lr{ r.left + S(88), r.top, r.right - S(10), r.bottom };
                 canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
                             roots_[row.root].name, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
             } else {
-                RECT fg{ r.left + S(36), r.top, r.left + S(58), r.bottom };
+                RECT fg{ r.left + S(64), (r.top + r.bottom) / 2 - S(16), r.left + S(96),
+                         (r.top + r.bottom) / 2 + S(16) };
                 canvas.text(fonts.icons, glyph::kFolder, fg, DT_CENTER,
                             playing ? theme.accent : (selected ? theme.text : theme.text2));
                 const std::wstring& name = roots_[row.root].children[row.child].name;
-                RECT lr{ r.left + S(64), r.top, r.right - S(10), r.bottom };
+                RECT lr{ r.left + S(104), r.top, r.right - S(10), r.bottom };
                 canvas.text((selected || playing) ? fonts.body_strong : fonts.body, name, lr,
                             DT_LEFT | DT_END_ELLIPSIS, theme.text);
             }

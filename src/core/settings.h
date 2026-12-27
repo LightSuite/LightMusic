@@ -111,8 +111,27 @@ inline constexpr size_t kLastSearchLimit = 10;
 
 // Records a completed search at the front of a history list: tabs/newlines
 // stripped, empty queries ignored, case-insensitive duplicates moved to
-// the front (latest casing wins), list capped at kLastSearchLimit.
-void push_last_search(std::vector<std::wstring>& list, const std::wstring& query);
+// the front (latest casing wins), list capped at kLastSearchLimit. When
+// ts > 0 the entry is stamped with it (unix seconds) as a trailing
+// tab-separated field; re-pushing a renamed entry keeps its label.
+void push_last_search(std::vector<std::wstring>& list, const std::wstring& query,
+                      long long ts = 0);
+// Unix timestamp stamped on a stored entry, or 0 for legacy entries.
+long long last_search_ts_of(const std::wstring& entry);
+
+// One entry of a merged recent-search display list.
+struct RecentSearchItem {
+    int source = 0; // passed through to the caller (0/1 YouTube kinds, 2 radio)
+    size_t index = 0; // index inside that source's history list
+    long long ts = 0; // 0 = legacy unstamped entry
+};
+
+// Merges two history lists newest-first: stamped entries sorted by ts
+// descending (source A wins ties), then legacy unstamped entries in
+// stored order (list A first, then list B). Capped at limit.
+std::vector<RecentSearchItem> merge_recent_searches(
+    const std::vector<std::wstring>& list_a, int source_a,
+    const std::vector<std::wstring>& list_b, int source_b, size_t limit);
 // Index of query in a history list (case-insensitive trimmed match), or -1.
 int find_last_search(const std::vector<std::wstring>& list, const std::wstring& query);
 // Stored history entries are the query, or "<label>\t<query>" after a

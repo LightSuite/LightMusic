@@ -16,6 +16,27 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-27 (sidebar single scheme, local uncommitted on
+  feat/menu-standardization, after 3faf64e) —
+  All three tabs now share one flat scheme: plain section headers
+  over uniform 40px rows with 32x32 cover/icon tiles (16px indent,
+  children +16, 16px gaps only between sections, no lines). Mothers
+  and SMART VIEWS are gone; LIBRARY gains Artists/Albums/Genres rows
+  opening a new main group-list view (name + count, mapped genre
+  names via a new ID3v1 table; breadcrumb Library > Artists >
+  group); Radio splits into MY RADIOS / RECENT / COUNTRIES /
+  CATEGORIES; YouTube becomes MY YOUTUBE / merged RECENT (optional
+  unix timestamp per stored entry, legacy entries last) /
+  LIGHTMUSIC FAVS. Expand/Collapse All lives on the MUSIC FOLDERS,
+  COUNTRIES, CATEGORIES and LIGHTMUSIC FAVS header menus;
+  Go to/Share labels dropped their duplicate submenu arrow. Files:
+  `plan-sidebar.md` (checklist), `src/app.cpp/.h`,
+  `src/core/settings.cpp/.h`, `src/core/smart_views.cpp/.h`,
+  `src/tests/test_core.cpp`, `src/tests/test_smart_views.cpp`,
+  `src/ui/main_window.cpp/.h`, `src/ui/source_sidebar.cpp/.h`,
+  `src/ui/track_list.cpp/.h`, `AGENTS.md`. Build gate passed;
+  visual/live matrix left to the user.
+
 - 2026-12-27 (menu standardization + radio pending queue, local
   uncommitted on top of 34a27fc) —
   Executed `plan.md` end to end: shared menu order/groups (hide not

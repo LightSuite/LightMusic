@@ -13,7 +13,7 @@
 #include "ui_style.h"
 
 struct SidebarSelection {
-    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch, LastSearch };
+    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, SmartList, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch, LastSearch };
     Kind kind = AllTracks;
     size_t root = 0;
     size_t child = 0;
@@ -27,7 +27,9 @@ struct SidebarSelection {
     size_t last_index = 0;
 };
 
-enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid, RadioMother, YouTubeMother };
+enum class SidebarSection { Playlists, Folders, MyYouTube, Countries, Categories, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
+// Section subtrees with a right-click Expand/Collapse All menu.
+enum class SidebarTree { Folders, Countries, Categories, Favs };
 enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
@@ -37,17 +39,13 @@ struct SidebarHit {
         AddFolder,
         Root,
         Child,
-        LibraryHeader,
-        RadioHeader,
-        RadioMotherHeader,
-        YouTubeMotherHeader,
+        CountriesHeader,
+        CategoriesHeader,
         PlaylistsAdd,
         PlaylistsHeader,
         FoldersHeader,
         Playlist,
-        SmartHeader,
-        SmartViewsHeader,
-        SmartGroup,
+        SmartList,
         RadioDefault,
         RadioUser,
         RadioGroupHeader,
@@ -79,12 +77,18 @@ struct SidebarHit {
     int fav_group = 0;
 };
 
-// Left source list: LIBRARY section (All Tracks with count), RADIO section
-// (LightMusic Radios defaults and My Radios custom stations, with a + action
-// to add a station), collapsible ARTISTS / ALBUMS / GENRES smart view sections,
-// PLAYLISTS section (saved playlists with track counts and a + action), and
-// MUSIC FOLDERS section with lazily expanded immediate subfolders. The play
-// queue lives in the right playlist sidebar, not here.
+// One recent-search display entry (merged, newest first).
+struct SidebarRecentEntry {
+    int source = 0; // 0 = YouTube songs, 1 = YouTube playlists, 2 = radio
+    size_t index = 0; // index inside that source's history list
+    std::wstring label; // display label (renamed text or the query)
+};
+
+// Left source list, one flat scheme for every tab: plain section
+// headers (LIBRARY / PLAYLISTS / MUSIC FOLDERS; MY RADIOS / RECENT /
+// COUNTRIES / CATEGORIES; MY YOUTUBE / RECENT / LIGHTMUSIC FAVS) over
+// uniform 40px rows. The play queue lives in the right playlist
+// sidebar, not here.
 class SourceSidebar {
 public:
     void set_dpi(int dpi);
@@ -95,9 +99,7 @@ public:
                        const std::vector<size_t>& counts,
                        const std::vector<std::wstring>& art_paths = {},
                        int liked_index = -1);
-    void set_smart_groups(const std::vector<SmartGroup>& artists,
-                          const std::vector<SmartGroup>& albums,
-                          const std::vector<SmartGroup>& genres);
+
     void set_radio_counts(size_t default_count, size_t user_count,
                           const std::vector<std::wstring>& default_names = {},
                           const std::vector<std::wstring>& default_formats = {},
@@ -106,11 +108,9 @@ public:
                           const std::vector<size_t>& group_counts = {},
                           int separator_after = -1);
     void toggle_radio_group(int group);
-    // Collapse/expand all for the current tab's sections (mother
-    // header right-click menu; intentionally no visible icon).
-    void set_all_sections(bool expand);
-    void toggle_all_sections();
-    bool any_section_expanded() const;
+    // Expand/collapse one section subtree (the four section headers
+    // with a right-click menu; intentionally no visible icon).
+    void set_tree_expanded(SidebarTree tree, bool expand);
     // Breadcrumb reveals: switch to the tab and expand the path.
     void expand_youtube_favs_group(int group);
     void expand_radio_favs();
@@ -126,11 +126,10 @@ public:
                                const std::vector<int>& dnb_indices = {},
                                const std::vector<int>& liquid_indices = {},
                                int hidden_index = -1);
-    // Search history shown as LAST SEARCHES in the Radio/YouTube tabs
-    // (most recent first; YouTube songs and playlists are separate lists).
-    void set_last_searches(const std::vector<std::wstring>& youtube_songs,
-                           const std::vector<std::wstring>& youtube_playlists,
-                           const std::vector<std::wstring>& radio);
+    // Recent searches shown as RECENT in the Radio/YouTube tabs
+    // (merged newest-first entries, capped by the caller).
+    void set_recent_searches(std::vector<SidebarRecentEntry> youtube,
+                             std::vector<SidebarRecentEntry> radio);
     // Row-artwork ready callback (thumbnail decoded in background).
     void set_artwork_ready_callback(std::function<void()> callback);
     void set_counts(size_t all_tracks);
@@ -187,13 +186,6 @@ public:
 
     bool is_section_expanded(SidebarSection section) const;
     void toggle_section(SidebarSection section);
-    bool is_smart_expanded(SmartGroupKind kind) const;
-    void toggle_smart_expanded(SmartGroupKind kind);
-    void set_smart_expanded(SmartGroupKind kind, bool expanded);
-    size_t smart_group_count(SmartGroupKind kind) const;
-    const std::wstring& smart_group_name(SmartGroupKind kind, size_t index) const;
-    const std::wstring& smart_group_artist(SmartGroupKind kind, size_t index) const;
-    size_t smart_group_track_count(SmartGroupKind kind, size_t index) const;
 
     bool is_expanded(size_t root) const;
     void toggle_expanded(size_t root);
@@ -236,41 +228,29 @@ private:
         std::wstring art_path; // first-track/album artwork key, empty = glyph
     };
 
-    struct SmartItem {
-        std::wstring name;
-        std::wstring artist;
-        size_t count = 0;
-    };
-
     struct Row {
         enum Type {
             SectionLibrary,
             AllTracks,
-            SectionRadioMother,
-            SectionYouTubeMother,
-            SectionRadio,
-            SectionRadioGroup,
-            SectionRadioSeparator,
-            SectionLastSearches,
-            LastSearchPlaylistsHeader,
-            LastSearchRow,
-            RadioDefault,
-            RadioUser,
-            SectionFavs,
-            SectionFavsGroup,
-            SectionYouTube,
-            YouTubePlaylistRow,
-            SectionSmartViews,
-            SectionSavedPlaylists,
-            SectionSmart,
-            SmartEmpty,
-            SmartGroupRow,
+            SmartListRow,
             SectionPlaylists,
             PlaylistsEmpty,
             PlaylistRow,
             SectionFolders,
             RootRow,
-            ChildRow
+            ChildRow,
+            SectionMyRadios,
+            RadioUser,
+            SectionRecent,
+            LastSearchRow,
+            SectionCountries,
+            SectionCategories,
+            SectionRadioGroup,
+            RadioDefault,
+            SectionYouTube,
+            YouTubePlaylistRow,
+            SectionFavs,
+            SectionFavsGroup
         };
         Type type = SectionLibrary;
         size_t root = 0;
@@ -285,13 +265,12 @@ private:
         size_t last_index = 0;
         // SectionFavsGroup only: 0 = MTV, 1 = TATW.
         int fav_group = 0;
-        // Final rows nested under a sub-sub header (YouTube FAVS groups)
-        // shift right by this many 16px steps in paint.
+        // Child rows under a chevron row (YouTube FAVS groups) shift
+        // right by this many 16px steps in paint.
         int indent = 0;
+        std::wstring label; // LastSearchRow display text
     };
 
-    static int smart_slot(SmartGroupKind kind);
-    static SmartGroupKind smart_slot_kind(int slot);
     void rebuild();
 
     // First-visible-row identity, restored across expand/collapse so the
@@ -337,9 +316,8 @@ private:
     int radio_separator_after_ = -1; // group index before the CUSTOM separator
     std::vector<PlaylistItem> youtube_playlists_;
     std::vector<size_t> youtube_multi_;
-    std::vector<std::wstring> last_yt_song_searches_;
-    std::vector<std::wstring> last_yt_playlist_searches_;
-    std::vector<std::wstring> last_radio_searches_;
+    std::vector<SidebarRecentEntry> recent_yt_searches_;
+    std::vector<SidebarRecentEntry> recent_radio_searches_;
     int liked_playlist_index_ = -1; // local Liked Songs row (Library section)
     int liked_youtube_index_ = -1;  // YouTube Liked Songs row (tab top)
     // Curated default playlists shown in the LIGHTMUSIC YOUTUBE FAVS
@@ -353,13 +331,9 @@ private:
     // Stored playlist with no sidebar row (legacy "LightMusic Favs" list,
     // replaced by the section above); its data stays in the store.
     int youtube_hidden_index_ = -1;
-    bool smart_views_expanded_ = false; // contains Artists/Albums/Genres
-    std::vector<SmartItem> smart_items_[3];
-    bool library_expanded_ = true;
-    bool radio_favs_expanded_ = false; // LIGHTMUSIC RADIO FAVS section
-    bool radio_mother_expanded_ = true; // RADIOS mother section
-    bool youtube_mother_expanded_ = true; // YOUTUBE mother section
-    bool youtube_expanded_ = true;
+    bool countries_expanded_ = false; // COUNTRIES section (collapsed by default)
+    bool categories_expanded_ = false; // CATEGORIES section (collapsed by default)
+    bool youtube_expanded_ = true; // MY YOUTUBE section
     bool favs_expanded_ = false; // LIGHTMUSIC YOUTUBE FAVS section (collapsed by default)
     bool favs_mtv_expanded_ = false; // MTV group inside it (collapsed by default)
     bool favs_tatw_expanded_ = false; // TATW group inside it (collapsed by default)
@@ -369,7 +343,6 @@ private:
     bool favs_liquid_expanded_ = false; // LIQUID DRUM AND BASS group inside it (collapsed by default)
     bool playlists_expanded_ = true;
     bool folders_expanded_ = true;
-    bool smart_expanded_[3] = { false, false, false };
     std::vector<Row> rows_;
     std::vector<Row> visible_rows_;
     int tabs_total_height() const;

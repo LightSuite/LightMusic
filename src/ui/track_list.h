@@ -7,6 +7,7 @@
 
 #include "explorer.h"
 #include "gfx.h"
+#include "smart_views.h"
 #include "row_artwork.h"
 #include "theme.h"
 #include "track.h"
@@ -36,6 +37,16 @@ public:
     virtual const Track* explorer_track_at(size_t row) const = 0;
     virtual bool explorer_row_is_current(size_t row) const = 0;
     virtual bool explorer_top_level() const = 0; // showing the configured roots
+};
+
+// Row data provider for the smart group-list view (Artists/Albums/Genres
+// in main): one row per smart group, no tracks of its own.
+class SmartListRowModel {
+public:
+    virtual ~SmartListRowModel() = default;
+    virtual size_t smart_list_count() const = 0;
+    virtual const SmartGroup& smart_list_group(size_t row) const = 0;
+    virtual SmartGroupKind smart_list_kind() const = 0;
 };
 
 enum TrackListColumn {
@@ -107,7 +118,10 @@ public:
     void begin_column_resize(int column);
     void resize_column_to_px(int column, int pixel_width);
     std::vector<int> auto_fit_widths(const TrackRowModel& model,
-                                     const ExplorerRowModel* explorer) const;
+                                     const ExplorerRowModel* explorer,
+                                     const SmartListRowModel* smart_list = nullptr) const;
+    void set_smart_list_mode(bool on);
+    bool smart_list_mode() const { return smart_list_mode_; }
     void set_explorer_mode(bool on);
     bool explorer_mode() const { return explorer_mode_; }
     void set_radio_mode(bool on);
@@ -171,7 +185,8 @@ public:
 
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TrackRowModel& model,
                int sort_column, bool sort_desc, int hover_column, bool playing,
-               const TrackListEmptyState& empty, const ExplorerRowModel* explorer = nullptr) const;
+               const TrackListEmptyState& empty, const ExplorerRowModel* explorer = nullptr,
+               const SmartListRowModel* smart_list = nullptr) const;
 
 private:
     struct DisplayRow {
@@ -201,6 +216,7 @@ private:
     std::vector<int> row_to_display_;
     size_t mapped_rows_ = 0;
     bool explorer_mode_ = false;
+    bool smart_list_mode_ = false;
     bool radio_mode_ = false;
     int youtube_mode_ = 0;
     int playing_phase_ = 0;

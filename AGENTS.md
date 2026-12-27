@@ -123,10 +123,11 @@ This repo is self-contained: these rules apply in any clone, on any machine, wit
   - `main_window.*` - Songbird/iTunes-style window shell, commands, dialogs.
   - `track_list.*` - virtual owner-data list view with custom draw,
     multi-select + marquee, column visibility, optional Explorer mode.
-  - `source_sidebar.*` - All Tracks + Liked Songs, one collapsible
-    SMART VIEWS container (Artists/Albums/Genres inside), saved playlists,
-    MUSIC FOLDERS tree; Radio/YouTube tabs lead with their Liked row, then
-    LAST SEARCHES, then the source lists.
+  - `source_sidebar.*` - one flat scheme for all tabs: plain section
+    headers over uniform 40px rows (LIBRARY with All Tracks, Liked
+    Songs and Artists/Albums/Genres list rows; PLAYLISTS; MUSIC
+    FOLDERS tree; MY RADIOS / RECENT / COUNTRIES / CATEGORIES;
+    MY YOUTUBE / RECENT / LIGHTMUSIC FAVS).
   - `playlist_sidebar.*` - right-hand PLAYLIST queue sidebar and full-width
     primary queue table in the Player workspace (`player_mode`).
   - `transport.*` - centered transport bar, hover glow, seek/volume
@@ -431,16 +432,19 @@ the external skills — treat them as accelerators, never as dependencies.
   Add to Queue, Add to Playlist ▸, Share ▸ Reveal, Rescan,
   Remove from Library), stations/Liked Radios, All Tracks and smart
   groups, plus recent searches (Play, Add to Queue — YouTube only,
-  Refresh, Rename, Remove; entries store an optional display label as
-  `label<TAB>query`, legacy plain queries stay valid). Play/Add to
+  Refresh, Rename, Remove; entries store an optional display label and
+  unix timestamp as `[label<TAB>]query[<TAB>unix]`, legacy plain
+  queries stay valid). Play/Add to
   Queue on a recent search without cached results defer until the
   search lands, cancelled when the user plays something else
   meanwhile (`play_last_search`/`queue_last_search`). Right-click
   never navigates, plays, or collapses/expands by itself — section
-  headers have no menu (mother headers excepted, above), Smart
-  included.
-  The `YOUTUBE` sidebar order is a collapsible `LIGHTMUSIC YOUTUBE FAVS` section (collapsed by default)
-  at the very top holding the curated default playlists in six
+  headers have no menu (the four Expand/Collapse All headers
+  excepted, above), Smart included.
+  The `YOUTUBE` sidebar order is `MY YOUTUBE` (Liked Songs, then the
+  remaining saved playlists), a merged `RECENT` section, and last a
+  collapsible `LIGHTMUSIC FAVS` section (collapsed by default)
+  holding the curated default playlists in six
   collapsible subgroups (also collapsed by default): `MTV` (the seeded
   MTV year lists; membership by `is_default_youtube_playlist_id`),
   `TATW` (`is_tatw_playlist_id`, four episode-range playlists),
@@ -452,10 +456,11 @@ the external skills — treat them as accelerators, never as dependencies.
   (`is_liquid_playlist_id`, twenty liquid/funk/atmospheric playlists).
   Rows are excluded from the list below, and
   the legacy flat `local_favs` playlist's row hidden while its stored data
-  stays untouched), then Liked Songs, `LAST SEARCHES (SONGS)` list,
-  `LAST SEARCHES (PLAYLISTS)` list (each capped at 10 stored and shown, most recent first, each header carries an x button that clears that list after confirmation,
-  persisted in config.ini), then a `LIKED PLAYLISTS`
-  subheader + the remaining saved playlists. Clicking a history entry
+  stays untouched). The merged `RECENT` section shows song and playlist
+  searches together (max 5 shown, newest first by stored timestamp;
+  legacy unstamped entries follow in stored order; distinct icons per
+  kind; its x button clears both lists after confirmation, persisted
+  in config.ini). Clicking a history entry
   reopens its cached results instantly (per-query result cache in App);
   typing the same query in the search box always runs a fresh search, and
   the in-field refresh button (`ID_SEARCH_REFRESH`, online views only)
@@ -475,31 +480,29 @@ the external skills — treat them as accelerators, never as dependencies.
   The sidebar has a fixed top `Local | Radio | YouTube` tab switch
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
-  Right-clicking a mother header (LIBRARY / RADIOS / YOUTUBE) opens a
-  menu holding only Collapse All and Expand All
-  (`set_all_sections`): it
-  collapses every collapsible section of the current tab (Local also
-  folds folder roots and prunes the folder batch selection; expand-all
-  leaves roots untouched to avoid mass child loading) or expands them
-  all when none is expanded. There is intentionally no visible
-  collapse-all icon (a second arrow on the mother row read as a
-  duplicate of the header's own chevron and never centered cleanly);
-  this menu is the documented exception to "section headers have no
-  menu" in `show_sidebar_menu`. A mother keeps only 4 logical px before
-  its first content row (LIBRARY -> All Tracks, RADIOS -> Liked
-  Radios); the 16px gaps separate sections/sub-mothers, never a
-  mother from its own first child.
-  Sidebar hierarchy (paint indent = hit-test chevron threshold, one
-  source): mother headers (LIBRARY/RADIOS/YOUTUBE, 12px semibold in
-  `theme.text`, label at +28) > sub-mothers (SMART VIEWS / PLAYLISTS /
-  MUSIC FOLDERS, LIGHTMUSIC RADIO FAVS, LIGHTMUSIC YOUTUBE FAVS /
-  MY YOUTUBE, 11px semibold `text2`, label at +44) > sub-sub-mothers
-  (ARTISTS/ALBUMS/GENRES, radio groups, FAVS groups, 11px regular,
-  label at +60) > final rows (13px mixed case with icon/art; finals
-  under a sub-sub-mother shift +16 via `Row::indent`). Inter-section
-  gaps are 16 logical px (mother to first sub-mother included); the
-  `LAST SEARCHES` / `LIKED PLAYLISTS` subheaders paint in the lighter
-  regular style. Mothers stay neutral (no accent paint).
+  Right-clicking MUSIC FOLDERS, COUNTRIES, CATEGORIES or
+  LIGHTMUSIC FAVS opens a menu holding only Collapse All and Expand
+  All for that subtree (`set_tree_expanded`): folders fold/unfold
+  roots with their children (collapse prunes the folder batch
+  selection), countries/categories their groups, FAVS its six groups.
+  There is intentionally no visible collapse-all icon; these four
+  headers are the documented exception to "section headers have no
+  menu" in `show_sidebar_menu`, and right-click never folds by
+  itself anywhere.
+  Sidebar scheme (one source for paint indent and hit-test): two
+  styles only — section headers (11px semibold uppercase `text2`,
+  label at +28, optional chevron at +4 and 24px action button at the
+  right edge) and rows (13px mixed case). Every row is 40 logical
+  px; final rows carry a 32x32 cover/icon tile (square-cropped,
+  never stretched) at indent 16, children of a chevron row one
+  16px step deeper (child text always past its parent label).
+  Sections sit behind 16px gaps only; no divider lines. There are
+  no mother headers and no accent paint in the sidebar. Artists /
+  Albums / Genres are plain LIBRARY rows opening the main group
+  list (`ViewMode::SmartList`: name + track count rows, genre codes
+  displayed via `genre_display_name`); 1-click opens the group,
+  double-click plays it, and smart-group breadcrumbs read
+  `Library > Artists > <name>`.
   ReplayGain on-the-fly analysis resolves `youtube:` tracks to their cached
   file and keys results by the track path; the download worker pre-analyses so
   gain applies from the first sample. Radio streams never inherit a queue
@@ -538,16 +541,16 @@ the external skills — treat them as accelerators, never as dependencies.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab shows
-  the user's `Liked Radios` row outside/above our sections, then a
-  collapsible `LIGHTMUSIC RADIO FAVS` section (collapsed by default; the
-  `+` add-station action stays on its header) holding one collapsible
-  subgroup per `radio_catalog()` category (collapsed by default;
-  countries first — Argentina (top 30: 25 FM + 5 AM), USA, Germany,
-  Netherlands, Russia, England — then a visual separator row, then the
-  pre-existing genre categories), each
+  a `MY RADIOS` section (the `+` add-station action on its header)
+  holding the user's `Liked Radios` row, then a `RECENT` section
+  (recent radio searches, max 5 shown, stored cap 10, persisted),
+  then collapsible `COUNTRIES` and `CATEGORIES` sections (collapsed
+  by default) holding one chevron row per `radio_catalog()` category
+  (countries first — Argentina (top 30: 25 FM + 5 AM), USA, Germany,
+  Netherlands, Russia, England — then the genre categories), each
   deployed as one sidebar row per station (name + format; a click opens
   the catalog with that station marked, and the playing station keeps
-  the accent marker), then a `LAST SEARCHES` section (cap 10, persisted).
+  the accent marker).
   Radio columns
   (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
   Tags / Country / Format` (default `# / Station / Format`) and are resizable

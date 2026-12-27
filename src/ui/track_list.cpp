@@ -286,7 +286,8 @@ void TrackList::resize_column_to_px(int column, int pixel_width)
 }
 
 std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
-                                            const ExplorerRowModel* explorer) const
+                                            const ExplorerRowModel* explorer,
+                                            const SmartListRowModel* smart_list) const
 {
     const bool exp = explorer_mode_;
     const int ncols = COL_COUNT;
@@ -305,7 +306,9 @@ std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
     for (int c = 0; c < ncols; ++c) {
         const wchar_t* label =
             track_list_column_label_w(c, exp, radio_mode_, youtube_mode_).c_str();
-        const bool sortable = exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0;
+        const bool sortable =
+            smart_list_mode_ ? false
+                             : (exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0);
         grow_text(c, fonts_.column, label, header_extra + (sortable ? MulDiv(12, dpi_, 96) : 0));
     }
     const int art_extra = MulDiv(44, dpi_, 96);
@@ -315,6 +318,15 @@ std::vector<int> TrackList::auto_fit_widths(const TrackRowModel& model,
     size_t sampled = 0;
     wchar_t buf[64];
     for (size_t r = 0; r < count && sampled < max_samples; r += step, ++sampled) {
+        if (smart_list_mode_ && smart_list) {
+            const SmartGroup& group = smart_list->smart_list_group(r);
+            grow_text(COL_TITLE, fonts_.body_strong,
+                      smart_list->smart_list_kind() == SmartGroupKind::Genre
+                          ? genre_display_name(group.name)
+                          : group.name,
+                      art_extra);
+            continue;
+        }
         if (exp && explorer) {
             const ExplorerEntry& entry = explorer->explorer_entry(r);
             if (entry.is_folder) {
@@ -449,8 +461,22 @@ void TrackList::set_youtube_mode(int mode)
     relayout();
 }
 
+void TrackList::set_smart_list_mode(bool on)
+{
+    if (smart_list_mode_ == on)
+        return;
+    smart_list_mode_ = on;
+    sections_.clear();
+    display_rows_.clear();
+    row_to_display_.clear();
+    mapped_rows_ = 0;
+    relayout();
+}
+
 bool TrackList::column_visible(int column) const
 {
+    if (smart_list_mode_)
+        return column == COL_TITLE;
     if (youtube_mode_ == 1) {
         if (column < 0 || column > COL_DURATION)
             return false;
@@ -1054,7 +1080,8 @@ RECT TrackList::empty_action_rect() const
 void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                       const TrackRowModel& model, int sort_column, bool sort_desc,
                       int hover_column, bool playing, const TrackListEmptyState& empty,
-                      const ExplorerRowModel* explorer) const
+                      const ExplorerRowModel* explorer,
+                      const SmartListRowModel* smart_list) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
@@ -1079,7 +1106,9 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         const RECT col = columns_[c];
         if (col.right <= col.left)
             continue;
-        const bool sortable = exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0;
+        const bool sortable =
+            smart_list_mode_ ? false
+                             : (exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0);
         if (hover_column == c && sortable) {
             canvas.round_fill(col.left + canvas.s(2), header.top + canvas.s(3),
                               col.right - canvas.s(2), header.bottom - canvas.s(3), canvas.s(5),
@@ -1090,8 +1119,18 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             continue;
         const bool sorted = (c == sorted_ui);
         const COLORREF color = sorted ? theme.text : theme.text2;
+        const std::wstring smart_title =
+            smart_list_mode_ && smart_list && c == COL_TITLE
+                ? std::wstring(smart_list->smart_list_kind() == SmartGroupKind::Artist
+                                   ? L"Artists"
+                                   : smart_list->smart_list_kind() == SmartGroupKind::Album
+                                         ? L"Albums"
+                                         : L"Genres")
+                : std::wstring();
         const std::wstring& label =
-            track_list_column_label_w(c, exp, radio_mode_, youtube_mode_);
+            !smart_title.empty()
+                ? smart_title
+                : track_list_column_label_w(c, exp, radio_mode_, youtube_mode_);
         const bool right_aligned = kColumnRight[c];
         const SIZE label_size = canvas.text_size(fonts.column, label);
         const int chev_w = canvas.s(12);
@@ -1272,6 +1311,60 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                 }
                 continue;
             }
+        }
+
+        // Smart group-list rows share the folder-row layout: rounded
+        // kind tile, group name (mapped genre names), artist subtitle
+        // for albums, and the track count at the right edge.
+        if (smart_list_mode_ && smart_list) {
+            const SmartGroup& group = smart_list->smart_list_group(static_cast<size_t>(r));
+            if (column_visible(COL_TITLE)) {
+                const RECT col = columns_[COL_TITLE];
+                const RECT tr{ col.left + pad, y0, col.right - pad, y1 };
+                const int art_sz =
+                    std::min(canvas.s(32), std::max(canvas.s(16), (y1 - y0) - canvas.s(8)));
+                const int art_top = y0 + ((y1 - y0) - art_sz) / 2;
+                const RECT art_rect{ tr.left, art_top, tr.left + art_sz, art_top + art_sz };
+                if (tr.right - tr.left >= art_sz + canvas.s(16)) {
+                    const COLORREF tile_fill =
+                        blend_color(theme.card, theme.accent, theme.dark ? 0.22 : 0.14);
+                    const COLORREF tile_edge =
+                        blend_color(theme.card, theme.accent, theme.dark ? 0.40 : 0.30);
+                    canvas.round_fill(art_rect.left, art_rect.top, art_rect.right,
+                                      art_rect.bottom, canvas.s(4), tile_fill);
+                    canvas.ring(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom,
+                                canvas.s(4), std::max(1, canvas.s(1)), tile_edge, tile_fill);
+                    const wchar_t* kind_glyph =
+                        smart_list->smart_list_kind() == SmartGroupKind::Artist
+                            ? glyph::kArtist
+                            : smart_list->smart_list_kind() == SmartGroupKind::Album
+                                  ? glyph::kAlbum
+                                  : glyph::kGenre;
+                    canvas.text(fonts.icons, kind_glyph, art_rect, DT_CENTER, theme.accent);
+                    const int text_left = art_rect.right + canvas.s(8);
+                    const int count_w = canvas.s(64);
+                    const int mid = y0 + (y1 - y0) / 2;
+                    const std::wstring title =
+                        smart_list->smart_list_kind() == SmartGroupKind::Genre
+                            ? genre_display_name(group.name)
+                            : group.name;
+                    RECT title_rect{ text_left, y0 + canvas.s(5),
+                                     tr.right - count_w, mid + canvas.s(2) };
+                    canvas.text(fonts.body_strong, title, title_rect,
+                                DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                    if (smart_list->smart_list_kind() == SmartGroupKind::Album &&
+                        !group.artist.empty()) {
+                        RECT sub_rect{ text_left, mid - canvas.s(1), tr.right - count_w,
+                                       y1 - canvas.s(5) };
+                        canvas.text(fonts.small, group.artist, sub_rect,
+                                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                    }
+                    RECT count_rect{ tr.right - count_w, y0, tr.right, y1 };
+                    canvas.text(fonts.small, std::to_wstring(group.track_count), count_rect,
+                                DT_RIGHT, theme.text2);
+                }
+            }
+            continue;
         }
 
         const Track& track = model.row_track(static_cast<size_t>(r));

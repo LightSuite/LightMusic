@@ -257,7 +257,8 @@ private:
     void show_column_menu(POINT screen_pt);
     void show_playlist_column_menu(POINT screen_pt);
     void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
-    void show_smart_group_menu(POINT screen_pt, const SidebarHit& hit);
+    void show_smart_group_menu(POINT screen_pt, SmartGroupKind kind,
+                               const std::wstring& name, const std::wstring& artist);
     void show_playlists_header_menu(POINT screen_pt);
     void show_youtube_column_menu(POINT screen_pt);
     void show_radio_column_menu(POINT screen_pt);
