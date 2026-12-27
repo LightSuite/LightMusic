@@ -868,6 +868,16 @@ void PlaylistSidebar::set_scroll_row(int row, size_t count)
     first_row_ = std::clamp(row, 0, max_first);
 }
 
+void PlaylistSidebar::reveal_autoplay(size_t count)
+{
+    for (int i = 0; i < static_cast<int>(display_rows_.size()); ++i) {
+        if (display_rows_[static_cast<size_t>(i)].autoplay_header) {
+            set_scroll_row(i, count);
+            return;
+        }
+    }
+}
+
 void PlaylistSidebar::scroll_rows(int delta, size_t count)
 {
     set_scroll_row(first_row_ + delta, count);
@@ -1117,7 +1127,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
         if (autoplay_n > 0)
             count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
-                          L" autoplay";
+                          L" recommended";
         const int count_left = tr.right + S(6);
         const int count_right = meta_right - S(8);
         if (count_right - count_left > S(28)) {
@@ -1213,10 +1223,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 autoplay_switch_rect_ = RECT{ sw_right - sw_w, sw_cy - sw_h / 2, sw_right,
                                               sw_cy + sw_h / 2 };
                 autoplay_header_rect_ = RECT{ content_left, y0, content_right, y1 };
-                const std::wstring label =
-                    dr.label.empty()
-                        ? std::wstring(L"\u221E Autoplay")
-                        : L"\u221E Autoplay \u00B7 similar to \u201C" + dr.label + L"\u201D";
+                const std::wstring label = L"\u221E Recommended for you";
                 RECT lr{ content_left + canvas.s(14), y0,
                          autoplay_switch_rect_.left - S(8), y1 };
                 if (lr.right > lr.left)

@@ -138,6 +138,9 @@ public:
     int hover_autoplay() const { return hover_autoplay_; }
     void set_hover_autoplay(int index) { hover_autoplay_ = index; }
     void set_scroll_row(int row, size_t count);
+    // Scrolls the queue panel so the "Recommended for you" section header is
+    // at the top of the viewport (no-op when the section is absent).
+    void reveal_autoplay(size_t count);
     int scroll_row() const { return first_row_; }
     void scroll_rows(int delta, size_t count);
     void scroll_to_show(int row, size_t count);

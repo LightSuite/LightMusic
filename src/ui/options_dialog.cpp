@@ -474,8 +474,8 @@ void layout_dialog(OptionsState* state)
                    L"Finer volume control at low levels.");
         add_edit_row(card, left_x, y_left, RowKind::EditToggle, R_FADE_EN, L"Fade between tracks",
                      L"Fade out and in on track change.", L"sec", true, true);
-        add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Autoplay similar (YouTube)",
-                   L"Keep playing similar mixes when the queue ends.");
+        add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Recommended for you (YouTube)",
+                   L"Show recommendations and continue at queue end.");
         end_card(card, y_left);
     }
     {

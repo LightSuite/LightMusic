@@ -7424,7 +7424,7 @@ void App::advance_and_play(bool natural_end)
             autoplay_waiting_ = true;
             autoplay_generation_ = user_play_generation_;
             status_error_.clear();
-            status_note_ = L"Loading similar YouTube tracks...";
+            status_note_ = L"Loading recommendations...";
             main_window_.on_playback_changed();
             return;
         }
@@ -8794,7 +8794,8 @@ void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fa
         track.path);
     const std::wstring audio = format_audio_info(sample_rate, channels, track.bits_per_sample);
     // Format/frequency detail is for local files only; YouTube tracks leave
-    // the info line to the "Up next" label computed in transport_state().
+    // the info line to the "Recommended for you" label computed in
+    // transport_state() when no queued track follows.
     if (is_youtube_track_path(track.path))
         cached_transport_.info_line.clear();
     else if (!ext.empty() && !audio.empty())
@@ -8839,16 +8840,19 @@ const TransportState& App::transport_state() const
     state.volume = settings_.volume;
     state.error = status_error_;
     state.status = status_note_;
-    // Own "Up next" line for YouTube autoplay: first pending recommendation,
-    // or a loading placeholder while its mix is being fetched.
+    // "Recommended for you" line: only when the user's queue has no queued
+    // track after the current one, so a recommendation is never presented
+    // as next while playlist/queue tracks remain (the queue panel still
+    // shows the recommendations section as a manual source).
     state.up_next.clear();
     if (!radio_active_ && settings_.autoplay_youtube && current &&
-        is_youtube_track_path(current->path)) {
+        is_youtube_track_path(current->path) && queue_.repeat() == RepeatMode::Off &&
+        !queue_.has_next()) {
         if (!recommended_.empty()) {
-            state.up_next =
-                L"\u221E Up next: " + track_display_title(recommended_.front()) + L" \u203A";
+            state.up_next = L"\u221E Recommended for you: " +
+                            track_display_title(recommended_.front()) + L" \u203A";
         } else if (!autoplay_pending_for_.empty()) {
-            state.up_next = L"\u221E Up next: \u2026";
+            state.up_next = L"\u221E Recommended for you: \u2026";
         }
     }
     const uint64_t revision = queue_.revision();

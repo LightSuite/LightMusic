@@ -1672,6 +1672,7 @@ void test_queue_basic()
     CHECK(q.current() == nullptr);
     CHECK(!q.advance(true));
     CHECK(!q.advance(false));
+    CHECK(!q.has_next());
     CHECK(!q.previous());
     CHECK(!q.shuffle());
     CHECK(q.repeat() == RepeatMode::Off);
@@ -1686,10 +1687,12 @@ void test_queue_basic()
     CHECK(q.order() == std::vector<int>({0, 1, 2, 3, 4}));
 
     for (int expected = 1; expected <= 4; ++expected) {
+        CHECK(q.has_next());
         CHECK(q.advance(false));
         CHECK_EQ(q.current_index(), expected);
     }
     CHECK_EQ(q.current_index(), 4);
+    CHECK(!q.has_next());
     CHECK(!q.advance(false));
     CHECK_EQ(q.current_index(), 4);
     CHECK(!q.advance(true));
@@ -1697,6 +1700,7 @@ void test_queue_basic()
 
     q.set_repeat(RepeatMode::All);
     CHECK(q.repeat() == RepeatMode::All);
+    CHECK(q.has_next());
     CHECK(q.advance(true));
     CHECK_EQ(q.current_index(), 0);
     CHECK(q.previous());

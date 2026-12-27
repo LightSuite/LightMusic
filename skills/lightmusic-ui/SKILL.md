@@ -201,28 +201,33 @@ Destructive actions confirm once via `confirm_dialog`; renames use
   track is a YouTube track.
 - Playback errors call `skip_after_error()` (next row, queue-length
   guard against all-failing loops).
-- YouTube autoplay is a separate "Autoplay · similar to <seed>" section
-  below the user's queue (queue panel and Player), never rows inside
-  the user's queue: PlayQueue holds only user tracks, shuffle/repeat
-  act on them alone, and starting a fresh user queue clears the
-  section. Header count reads `N tracks` plus `· M autoplay` while
-  recommendations exist. The section header carries the ∞ marker and
-  the autoplay ON/OFF switch (same persisted `autoplay_youtube`
-  setting as Options; OFF drops pending recommendations without
-  interrupting playback). Generation: YouTube only (never radio or
-  local files), no Repeat mode, batches of 20 fetched when ≤5 remain,
-  excluding queued, already-listed, discarded (this session, max 200)
-  and recently played (last 50) tracks; a failed/empty fetch shows no
-  section and is not retried for the same seed track. Rows are
-  secondary text; the Liked `+`/✓ keeps its usual anchor and behavior,
-  and a hover-only Add-to-Queue icon sits immediately left of it:
-  `+` (or dragging the row onto my queue, or the row context menu)
-  promotes it to my queue, double-click promotes and plays it, and
-  Delete discards it for the session. At the natural/manual end of my
-  queue the first recommendation is promoted and plays. In the
-  transport bar a YouTube track's own `∞ Up next: <tema> ›` line
-  (click opens the queue) replaces the technical info; format and
-  sample-rate detail show only for local files.
+- YouTube recommendations ("Recommended for you") are a separate
+  section below the user's queue (queue panel and Player), never rows
+  inside the user's queue: PlayQueue holds only user tracks,
+  shuffle/repeat act on them alone, and starting a fresh user queue
+  clears the section. The section is also available while the queue
+  still has upcoming tracks so the user can play a recommendation on
+  demand (click promotes + plays; hover `+` / drag / context menu adds
+  it to the queue). Header count reads `N tracks` plus `· M
+  recommended` while recommendations exist. The section header is
+  `∞ Recommended for you` and carries the ON/OFF switch (same
+  persisted `autoplay_youtube` setting as Options; OFF drops pending
+  recommendations without interrupting playback). Generation: YouTube
+  only (never radio or local files), no Repeat mode, batches of 20
+  fetched when ≤5 remain, excluding queued, already-listed, discarded
+  (this session, max 200) and recently played (last 50) tracks; a
+  failed/empty fetch shows no section and is not retried for the same
+  seed track. Rows are secondary text; the Liked `+`/✓ keeps its usual
+  anchor and behavior, and a hover-only Add-to-Queue icon sits
+  immediately left of it: `+` (or dragging the row onto my queue, or
+  the row context menu) promotes it to my queue, double-click promotes
+  and plays it, and Delete discards it for the session. At the
+  natural/manual end of my queue the first recommendation is promoted
+  and plays. In the transport bar a YouTube track shows
+  `∞ Recommended for you: <tema> ›` only when no queued track follows
+  the current one (never while playlist/queue tracks remain); clicking
+  it opens the queue panel and scrolls to the Recommended for you
+  section. Format and sample-rate detail show only for local files.
 
 ## 7. Navigation
 

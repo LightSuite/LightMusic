@@ -3842,6 +3842,8 @@ void MainWindow::activate_transport(TransportControl control, POINT pt)
         break;
     case TransportControl::UpNext:
         app_->show_queue_sidebar();
+        playlist_.reveal_autoplay(app_->queue_count());
+        invalidate_playlist();
         break;
     default: break;
     }
@@ -7003,7 +7005,7 @@ void MainWindow::show_autoplay_menu(POINT screen_pt, int row)
     append_menu_group(specs, std::move(liked_group));
     append_menu_group(specs,
                       { make_submenu_spec(L"Share", { { L"Copy Link", CMD_COPY_LINK } }) });
-    append_menu_group(specs, { { L"Remove from Autoplay", CMD_DISCARD } });
+    append_menu_group(specs, { { L"Remove from Recommended", CMD_DISCARD } });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
     switch (cmd) {

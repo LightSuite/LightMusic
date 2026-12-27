@@ -418,6 +418,13 @@ bool PlayQueue::advance(bool track_finished)
     return false;
 }
 
+bool PlayQueue::has_next() const
+{
+    if (entries_.empty() || current_ < 0 || order_.empty() || order_pos_ < 0)
+        return false;
+    return order_pos_ + 1 < static_cast<int>(order_.size()) || repeat_ == RepeatMode::All;
+}
+
 bool PlayQueue::previous()
 {
     if (entries_.empty() || current_ < 0 || order_.empty() || order_pos_ < 0) {
