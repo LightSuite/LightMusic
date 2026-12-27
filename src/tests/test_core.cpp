@@ -36,6 +36,7 @@
 #include "core/text_fold.h"
 #include "core/track.h"
 #include "core/utf8.h"
+#include "platform/util.h"
 
 namespace {
 
@@ -904,6 +905,73 @@ void test_track_display()
     CHECK_EQ(track_path_stem(L""), std::wstring(L""));
 }
 
+void test_track_queue_display()
+{
+    // Local untagged: subtitle and album stay empty (never "Unknown ..."),
+    // so the queue row can center the title; duration formats normally.
+    Track local;
+    local.path = L"C:\\Music\\Clip.mp3";
+    local.duration_sec = 125.0;
+    CHECK_EQ(track_queue_subtitle(local), std::wstring(L""));
+    CHECK_EQ(track_queue_album(local), std::wstring(L""));
+    CHECK_EQ(track_queue_duration_text(local), std::wstring(L"2:05"));
+    CHECK(!track_path_is_stream(local.path));
+    CHECK(!track_path_is_radio(local.path));
+
+    local.artist = L"Real Artist";
+    local.album = L"Real Album";
+    CHECK_EQ(track_queue_subtitle(local), std::wstring(L"Real Artist"));
+    CHECK_EQ(track_queue_album(local), std::wstring(L"Real Album"));
+
+    // album_artist fills the subtitle when artist is missing.
+    Track va;
+    va.path = L"C:\\Music\\va.mp3";
+    va.album_artist = L"Various";
+    CHECK_EQ(track_queue_subtitle(va), std::wstring(L"Various"));
+
+    // Whitespace-only and literal fallback labels count as missing.
+    Track blank;
+    blank.path = L"C:\\Music\\b.mp3";
+    blank.artist = L"  ";
+    blank.album = L"Unknown Album";
+    CHECK_EQ(track_queue_subtitle(blank), std::wstring(L""));
+    CHECK_EQ(track_queue_album(blank), std::wstring(L""));
+    blank.artist = L"unknown artist";
+    CHECK_EQ(track_queue_subtitle(blank), std::wstring(L""));
+
+    // Radio: subtitle is the stream format (upper-case), else "Radio";
+    // the duration text is LIVE regardless of the zero duration.
+    Track radio;
+    radio.path = L"http://stream.example.com/live";
+    radio.title = L"Some Station";
+    radio.format_ext = L"aac";
+    CHECK(track_path_is_radio(radio.path));
+    CHECK(track_path_is_stream(radio.path));
+    CHECK_EQ(track_queue_subtitle(radio), std::wstring(L"AAC"));
+    CHECK_EQ(track_queue_album(radio), std::wstring(L""));
+    CHECK_EQ(track_queue_duration_text(radio), std::wstring(L"LIVE"));
+    radio.format_ext = L"";
+    CHECK_EQ(track_queue_subtitle(radio), std::wstring(L"Radio"));
+    radio.path = L"HTTPS://stream.example.com/live";
+    CHECK(track_path_is_radio(radio.path));
+
+    // YouTube: a stream (no group header rule applies in core/track), the
+    // channel is the subtitle, and the synthetic playlist album is kept
+    // as-is for the Player "From:" line. Missing channel stays empty.
+    Track yt;
+    yt.path = L"youtube:abc123";
+    yt.artist = L"Some Channel";
+    yt.album = L"Some Playlist";
+    yt.duration_sec = 200.0;
+    CHECK(track_path_is_stream(yt.path));
+    CHECK(!track_path_is_radio(yt.path));
+    CHECK_EQ(track_queue_subtitle(yt), std::wstring(L"Some Channel"));
+    CHECK_EQ(track_queue_album(yt), std::wstring(L"Some Playlist"));
+    CHECK_EQ(track_queue_duration_text(yt), std::wstring(L"3:20"));
+    yt.artist = L"";
+    CHECK_EQ(track_queue_subtitle(yt), std::wstring(L""));
+}
+
 void test_settings()
 {
     AppSettings def;
@@ -1054,6 +1122,10 @@ void test_settings()
     CHECK_EQ(settings_from_ini(L"font_scale=2\n").zoom_percent, 105);
     CHECK_EQ(settings_from_ini(L"font_scale=2\nzoom_percent=105\n").zoom_percent, 105);
     CHECK_EQ(AppSettings{}.zoom_percent, 100);
+    CHECK(!AppSettings{}.autoplay_youtube);
+    CHECK(settings_from_ini(L"autoplay_youtube=1\n").autoplay_youtube);
+    CHECK(!settings_from_ini(L"autoplay_youtube=0\n").autoplay_youtube);
+    CHECK(!settings_from_ini(L"autoplay_youtube=junk\n").autoplay_youtube);
 
     // Search history: push order, dedupe, cap and INI round-trip.
     {
@@ -1600,6 +1672,7 @@ void test_queue_basic()
     CHECK(q.current() == nullptr);
     CHECK(!q.advance(true));
     CHECK(!q.advance(false));
+    CHECK(!q.has_next());
     CHECK(!q.previous());
     CHECK(!q.shuffle());
     CHECK(q.repeat() == RepeatMode::Off);
@@ -1614,10 +1687,12 @@ void test_queue_basic()
     CHECK(q.order() == std::vector<int>({0, 1, 2, 3, 4}));
 
     for (int expected = 1; expected <= 4; ++expected) {
+        CHECK(q.has_next());
         CHECK(q.advance(false));
         CHECK_EQ(q.current_index(), expected);
     }
     CHECK_EQ(q.current_index(), 4);
+    CHECK(!q.has_next());
     CHECK(!q.advance(false));
     CHECK_EQ(q.current_index(), 4);
     CHECK(!q.advance(true));
@@ -1625,6 +1700,7 @@ void test_queue_basic()
 
     q.set_repeat(RepeatMode::All);
     CHECK(q.repeat() == RepeatMode::All);
+    CHECK(q.has_next());
     CHECK(q.advance(true));
     CHECK_EQ(q.current_index(), 0);
     CHECK(q.previous());
@@ -2774,6 +2850,45 @@ void test_sections()
         CHECK_EQ(spans[2].label, std::wstring(L"Artist X - Album A"));
     }
     CHECK(build_track_sections({}).empty());
+
+    // Queue group headers: only a local file with a real album tag shows
+    // one. Label is "Artist - Album" with an effective artist, else album.
+    const QueueGroup local_both = queue_group_for_track(both);
+    CHECK(local_both.show);
+    CHECK_EQ(local_both.label, std::wstring(L"Artist X - Album A"));
+    CHECK_EQ(local_both.key, std::wstring(L"a:artist x\x1f" L"album a"));
+    const QueueGroup local_album_only = queue_group_for_track(album_only);
+    CHECK(local_album_only.show);
+    CHECK_EQ(local_album_only.label, std::wstring(L"Album A"));
+    const QueueGroup local_va = queue_group_for_track(artist_fallback);
+    CHECK(local_va.show);
+    CHECK_EQ(local_va.label, std::wstring(L"Various - Album A"));
+
+    // Untagged local tracks (folder leaf or not) never show a header --
+    // and never an "Unknown album" one.
+    CHECK(!queue_group_for_track(folder_label).show);
+    CHECK(queue_group_for_track(folder_label).label.empty());
+    CHECK(!queue_group_for_track(no_parent).show);
+    CHECK(!queue_group_for_track(no_parent_artist).show);
+    Track blank_album = mk(L"C:\\Music\\AlbumA\\05.mp3", L"Artist X", L"  ", nullptr, -1);
+    CHECK(!queue_group_for_track(blank_album).show);
+    Track unknown_album = mk(L"C:\\Music\\AlbumA\\06.mp3", L"Artist X", L"Unknown Album", nullptr, -1);
+    CHECK(!queue_group_for_track(unknown_album).show);
+
+    // YouTube tracks carry a synthetic playlist title as their album:
+    // no header, for songs and playlist tracks alike.
+    Track yt_song = mk(L"youtube:abc123", L"Channel", L"", nullptr, -1);
+    CHECK(!queue_group_for_track(yt_song).show);
+    Track yt_playlist = mk(L"youtube:def456", L"Channel", L"Some Playlist", nullptr, -1);
+    CHECK(!queue_group_for_track(yt_playlist).show);
+    CHECK(queue_group_for_track(yt_playlist).label.empty());
+
+    // Radio stations: stream paths never show a header, even if an album
+    // field were populated; scheme matching is case-insensitive.
+    Track radio = mk(L"http://stream.example.com/live", L"", L"Some Group", nullptr, -1);
+    CHECK(!queue_group_for_track(radio).show);
+    Track radio_upper = mk(L"HTTPS://stream.example.com/live", L"", L"Some Group", nullptr, -1);
+    CHECK(!queue_group_for_track(radio_upper).show);
 }
 
 void test_library_sort()
@@ -2876,12 +2991,27 @@ void test_library_sort()
           std::vector<uint32_t>({2, 1, 0}));
 }
 
+// Dev-mode identity: without --dev / *-DEV the process must behave exactly
+// as the production build always did (prod folder leaf, dev flag off).
+void test_dev_identity()
+{
+    CHECK(!lm_dev_mode());
+    CHECK(std::wstring(lm_data_folder_name()) == L"LightMusic");
+    lm_set_dev_mode(true);
+    CHECK(lm_dev_mode());
+    CHECK(std::wstring(lm_data_folder_name()) == L"LightMusic-DEV");
+    lm_set_dev_mode(false);
+    CHECK(!lm_dev_mode());
+    CHECK(std::wstring(lm_data_folder_name()) == L"LightMusic");
+}
+
 } // namespace
 
 void run_core_tests()
 {
     test_formatting();
     test_track_display();
+    test_track_queue_display();
     test_settings();
     test_scan();
     test_library();
@@ -2895,4 +3025,5 @@ void run_core_tests()
     test_text_fold_and_paths();
     test_sections();
     test_library_sort();
+    test_dev_identity();
 }

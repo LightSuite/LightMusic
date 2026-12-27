@@ -162,8 +162,9 @@ public:
     // Marks the sidebar row that owns the current playback source; returns
     // true when the marker changed (caller repaints the sidebar).
     bool set_playing_source(const SidebarSelection& playing);
-    // Persistent "playing from" marker: the collection the loaded
-    // queue came from (independent of selection, survives pause).
+    // Queue-origin model (the collection the loaded queue came from): its row
+    // (or collapsed parent header) uses the same accent label + tinted
+    // background as the playing source (UI §2), never an icon glyph.
     void set_queue_origin(const SidebarSelection& origin, bool active);
 
     size_t root_count() const { return roots_.size(); }
@@ -200,6 +201,10 @@ public:
     void set_playlist_drag(bool active, bool youtube, int from_index, int drop_index);
     void scroll_rows(int delta);
     void ensure_visible();
+    // F5c: scrolls so the selected row is centered in the sidebar viewport
+    // (clamped to the scroll range; always fully visible). Returns true when
+    // the current selection maps to a sidebar row, false when it has none.
+    bool center_selected_row();
 
     // Scrollbar thumb interaction (hold-drag), mirroring track list behaviour.
     bool thumb_hit(POINT pt) const;
@@ -208,6 +213,8 @@ public:
     void scroll_from_thumb_top(int thumb_top);
     void set_scrollbar_active(bool hot, bool dragging);
 
+    // Playing/origin rows use accent text + subtle accent-tinted background
+    // like the main track list; selected rows use neutral gray (UI §2).
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                const SidebarHit& hover) const;
 

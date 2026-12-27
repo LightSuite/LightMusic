@@ -29,19 +29,9 @@ void paint_liked_check(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
 void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
 {
-    const int cx = (area.left + area.right) / 2;
-    const int cy = (area.top + area.bottom) / 2;
-    static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
-    const int bar = canvas.s(2);
-    const int gap = canvas.s(2);
-    const int total = bar * 3 + gap * 2;
-    const int x0 = cx - total / 2;
-    const int bottom = cy + canvas.s(6);
-    for (int i = 0; i < 3; ++i) {
-        const int h = canvas.s(kBarHeights[(phase + i * 3) % 8]);
-        canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom,
-                          canvas.s(1), theme.accent);
-    }
+    // Shared 3-bar indicator (row_paint.h): sidebar marker and queue rows
+    // use the exact same glyph.
+    paint_eq_bars(canvas, theme, area, phase);
 }
 
 } // namespace
@@ -108,6 +98,14 @@ void PlaylistSidebar::set_header_action(const std::wstring& label)
     relayout();
 }
 
+void PlaylistSidebar::set_header_trailing_reserve(int px)
+{
+    if (trailing_reserve_px_ == px)
+        return;
+    trailing_reserve_px_ = px;
+    relayout();
+}
+
 void PlaylistSidebar::relayout()
 {
     const double fs = font_scale_;
@@ -116,6 +114,7 @@ void PlaylistSidebar::relayout()
     };
     row_h_ = sy(full_mode_ ? kFullRowLogical : kRowLogical);
     header_h_ = sy(kHeaderLogical);
+    autoplay_header_h_ = sy(52); // Recommended for you header (2-line tile)
     columns_h_ = full_mode_ ? sy(kColumnsLogical) : 0;
     gutter_ = MulDiv(kGutterLogical, dpi_, 96);
     clear_rect_ = RECT{};
@@ -130,8 +129,9 @@ void PlaylistSidebar::relayout()
     const int cy = bounds_.top + header_h_ / 2;
     const int bw = std::max(MulDiv(54, dpi_, 96), sy(54));
     const int bh = sy(26);
-    clear_rect_ = { bounds_.right - margin - bw, cy - bh / 2,
-                    bounds_.right - margin, cy + bh / 2 };
+    const int reserve = full_mode_ ? trailing_reserve_px_ : 0;
+    clear_rect_ = { bounds_.right - margin - reserve - bw, cy - bh / 2,
+                    bounds_.right - margin - reserve, cy + bh / 2 };
     if (!header_action_label_.empty()) {
         const int gap = MulDiv(8, dpi_, 96);
         const int max_left = bounds_.left + margin;
@@ -321,14 +321,29 @@ int PlaylistSidebar::drop_index_at_y(int y, size_t count) const
         return 0;
     if (y >= rows.bottom)
         return n;
-    const int display = first_row_ + (y - rows.top) / row_h_;
-    const int offset = (y - rows.top) % row_h_;
-    const bool after = offset > row_h_ / 2;
-    if (display_rows_.empty())
+    if (display_rows_.empty()) {
+        const int display = first_row_ + (y - rows.top) / row_h_;
+        const int offset = (y - rows.top) % row_h_;
+        const bool after = offset > row_h_ / 2;
         return std::clamp(display + (after ? 1 : 0), 0, n);
+    }
     const int total = static_cast<int>(display_rows_.size());
-    if (display >= total)
+    int display = -1;
+    int offset = 0;
+    int row_h = row_h_;
+    int top = static_cast<int>(rows.top);
+    for (int d = first_row_; d < total; ++d) {
+        row_h = row_height_at(d);
+        if (y < top + row_h) {
+            display = d;
+            offset = y - top;
+            break;
+        }
+        top += row_h;
+    }
+    if (display < 0)
         return n;
+    const bool after = offset > row_h / 2;
     auto first_track_at_or_after = [&](int index) -> int {
         for (int i = std::max(0, index); i < total; ++i) {
             const DisplayRow& row = display_rows_[static_cast<size_t>(i)];
@@ -488,10 +503,9 @@ std::vector<int> PlaylistSidebar::auto_fit_widths(const QueueRowModel& model) co
         grow_text(FCOL_NUMBER, fonts_.small, buf, 0);
         const std::wstring title = track_display_title(*track);
         grow_text(FCOL_TITLE, fonts_.body_strong, title, 0);
-        grow_text(FCOL_ARTIST, fonts_.small, track_display_artist(*track), 0);
-        grow_text(FCOL_ALBUM, fonts_.small, track_display_album(*track), 0);
-        format_duration_buf(track->duration_sec, buf, 64);
-        grow_text(FCOL_DURATION, fonts_.small, buf, 0);
+        grow_text(FCOL_ARTIST, fonts_.small, track_queue_subtitle(*track), 0);
+        grow_text(FCOL_ALBUM, fonts_.small, track_queue_album(*track), 0);
+        grow_text(FCOL_DURATION, fonts_.small, track_queue_duration_text(*track), 0);
         format_extension_upper_buf(track->format_ext, track->path, buf, 64);
         grow_text(FCOL_FORMAT, fonts_.small, buf, 0);
     }
@@ -533,78 +547,135 @@ RECT PlaylistSidebar::queue_row_rect(int queue_row) const
     const int di = display_rows_.empty() ? queue_row : display_index_for_queue(queue_row);
     if (di < 0)
         return RECT{};
-    const int vis = visible_rows();
-    if (vis <= 0)
-        return RECT{};
     const int total = total_rows(synced_count_);
-    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
-    if (di < first || di >= first + vis)
+    const int first = std::clamp(first_row_, 0, max_first_row(synced_count_));
+    if (di < first || di >= total)
         return RECT{};
-    const int y0 = rows.top + (di - first) * row_h_;
-    return RECT{ rows.left, y0, rows.right, y0 + row_h_ };
+    const int y0 = row_top_at(di);
+    const int h = row_height_at(di);
+    if (y0 < rows.top || y0 + h > rows.bottom)
+        return RECT{};
+    return RECT{ rows.left, y0, rows.right, y0 + h };
 }
 
 RECT PlaylistSidebar::full_like_rect(int queue_row, const QueueRowModel& model) const
 {
     if (!full_mode_ || queue_row < 0)
         return RECT{};
-    const RECT rows = rows_rect();
     const int di = display_rows_.empty() ? queue_row : display_index_for_queue(queue_row);
-    const int vis = visible_rows();
-    if (di < 0 || vis <= 0 || row_h_ <= 0)
+    if (di < 0)
         return RECT{};
-    const int total = total_rows(model.queue_size());
-    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
-    if (di < first || di >= first + vis)
-        return RECT{};
-    const int y0 = rows.top + (di - first) * row_h_;
-    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
-    const int size = std::max(1, static_cast<int>(std::lround(20.0 * scale)));
-    // Fixed anchor, same rule as TrackList: 8px (scaled) left of the
-    // Duration column (else Format); no anchor -> right-edge fallback.
-    const int anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
-                       : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
-                                                                       : -1;
-    int right;
-    if (anchor >= 0 && full_cols_[anchor].right > full_cols_[anchor].left) {
-        right = full_cols_[anchor].left -
-                std::max(1, static_cast<int>(std::lround(8.0 * scale)));
-    } else {
-        const int gutter_left = bounds_.right - gutter_;
-        right = gutter_left - MulDiv(14, dpi_, 96);
-    }
-    const int left = right - size;
-    const int top = y0 + (row_h_ - size) / 2;
-    return RECT{ left, top, right, top + size };
+    return display_like_rect(di, model);
 }
 
 RECT PlaylistSidebar::compact_like_rect(int queue_row, const QueueRowModel& model) const
 {
     if (full_mode_ || queue_row < 0)
         return RECT{};
-    const RECT rows = rows_rect();
     const int di = display_rows_.empty() ? queue_row : display_index_for_queue(queue_row);
-    const int vis = visible_rows();
-    if (di < 0 || vis <= 0 || row_h_ <= 0)
+    if (di < 0)
+        return RECT{};
+    return display_like_rect(di, model);
+}
+
+// Single geometry source for the Liked anchor of any display row (queue or
+// autoplay): paint and hit-testing both go through here.
+RECT PlaylistSidebar::display_like_rect(int display_row, const QueueRowModel& model) const
+{
+    const RECT rows = rows_rect();
+    if (display_row < 0 || row_h_ <= 0)
         return RECT{};
     const int total = total_rows(model.queue_size());
-    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
-    if (di < first || di >= first + vis)
+    const int first = std::clamp(first_row_, 0, max_first_row(model.queue_size()));
+    if (display_row < first || display_row >= total)
         return RECT{};
-    const int y0 = rows.top + (di - first) * row_h_;
-    // Same geometry as the compact paint path (canvas.s == MulDiv units):
-    // box right edge 6px left of the duration rect, 16px glyph centered.
+    const int y0 = row_top_at(display_row);
+    const int row_h = row_height_at(display_row);
+    if (y0 < rows.top || y0 + row_h > rows.bottom)
+        return RECT{};
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
     auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
-    const int content_right = rows.right - gutter_ - S(4);
-    const int dur_right = content_right - S(8);
-    const int dur_left = dur_right - S(40);
-    const int size = S(16);
-    if (size <= 0)
-        return RECT{};
-    const int right = dur_left - S(6);
+    int right;
+    int size;
+    if (full_mode_) {
+        size = std::max(1, static_cast<int>(std::lround(20.0 * scale)));
+        // Fixed anchor, same rule as TrackList: 8px (scaled) left of the
+        // Duration column (else Format); no anchor -> right-edge fallback.
+        const int anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
+                           : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
+                                                                           : -1;
+        if (anchor >= 0 && full_cols_[anchor].right > full_cols_[anchor].left) {
+            right = full_cols_[anchor].left -
+                    std::max(1, static_cast<int>(std::lround(8.0 * scale)));
+        } else {
+            const int gutter_left = bounds_.right - gutter_;
+            right = gutter_left - MulDiv(14, dpi_, 96);
+        }
+    } else {
+        // Same geometry as the compact paint path (canvas.s == MulDiv units):
+        // box right edge 6px left of the duration rect, 16px glyph centered.
+        const int content_right = rows.right - gutter_ - S(4);
+        const int dur_right = content_right - S(8);
+        const int dur_left = dur_right - S(40);
+        size = S(16);
+        if (size <= 0)
+            return RECT{};
+        right = dur_left - S(6);
+    }
     const int left = right - size;
-    const int top = y0 + (row_h_ - size) / 2;
+    const int top = y0 + (row_h - size) / 2;
     return RECT{ left, top, right, top + size };
+}
+
+RECT PlaylistSidebar::display_add_rect(int display_row, const QueueRowModel& model) const
+{
+    const RECT like = display_like_rect(display_row, model);
+    if (like.right <= like.left)
+        return RECT{};
+    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    const int gap = full_mode_ ? std::max(1, static_cast<int>(std::lround(8.0 * scale)))
+                               : MulDiv(6, dpi_, 96);
+    const int size = like.bottom - like.top;
+    const int right = like.left - gap;
+    return RECT{ right - size, like.top, right, like.bottom };
+}
+
+int PlaylistSidebar::autoplay_like_button_at(POINT pt, const QueueRowModel& model) const
+{
+    const RECT rows = rows_rect();
+    if (pt.y < rows.top || pt.y >= rows.bottom || pt.x < bounds_.left ||
+        pt.x >= bounds_.right - gutter_ || row_h_ <= 0 || display_rows_.empty())
+        return -1;
+    const int display_row = display_row_at_y(static_cast<int>(pt.y), model.queue_size());
+    if (display_row < 0 || display_row >= static_cast<int>(display_rows_.size()))
+        return -1;
+    const DisplayRow& dr = display_rows_[static_cast<size_t>(display_row)];
+    if (dr.header || dr.autoplay_index < 0)
+        return -1;
+    const RECT b = display_like_rect(display_row, model);
+    if (b.right > b.left && pt.x >= b.left && pt.x < b.right && pt.y >= b.top &&
+        pt.y < b.bottom)
+        return dr.autoplay_index;
+    return -1;
+}
+
+int PlaylistSidebar::autoplay_add_button_at(POINT pt, const QueueRowModel& model) const
+{
+    const RECT rows = rows_rect();
+    if (pt.y < rows.top || pt.y >= rows.bottom || pt.x < bounds_.left ||
+        pt.x >= bounds_.right - gutter_ || row_h_ <= 0 || display_rows_.empty())
+        return -1;
+    const int display_row = display_row_at_y(static_cast<int>(pt.y), model.queue_size());
+    if (display_row < 0 || display_row >= static_cast<int>(display_rows_.size()))
+        return -1;
+    const DisplayRow& dr = display_rows_[static_cast<size_t>(display_row)];
+    if (dr.header || dr.autoplay_index < 0)
+        return -1;
+    const RECT b = display_add_rect(display_row, model);
+    if (b.right > b.left && pt.x >= b.left && pt.x < b.right && pt.y >= b.top &&
+        pt.y < b.bottom)
+        return dr.autoplay_index;
+    return -1;
 }
 
 RECT PlaylistSidebar::like_rect(int queue_row, const QueueRowModel& model) const
@@ -620,7 +691,7 @@ int PlaylistSidebar::like_button_row_at(POINT pt, const QueueRowModel& model, si
         pt.x >= bounds_.right - gutter_ || row_h_ <= 0) {
         return -1;
     }
-    const int display_row = first_row_ + (pt.y - rows.top) / row_h_;
+    const int display_row = display_row_at_y(static_cast<int>(pt.y), count);
     int queue_row = -1;
     if (!display_rows_.empty()) {
         if (display_row < 0 || display_row >= static_cast<int>(display_rows_.size()))
@@ -646,16 +717,25 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
 {
     const size_t n = model.queue_size();
     const size_t pending_n = model.pending_queue_size();
+    const size_t autoplay_n = model.autoplay_size();
+    const std::wstring autoplay_seed = model.autoplay_seed_title();
     if (synced_ && revision == synced_revision_ && n == synced_count_ &&
-        pending_n == synced_pending_count_)
+        pending_n == synced_pending_count_ && autoplay_n == synced_autoplay_count_ &&
+        autoplay_seed == synced_autoplay_seed_)
         return;
     synced_ = true;
     synced_revision_ = revision;
     synced_count_ = n;
     synced_pending_count_ = pending_n;
+    synced_autoplay_count_ = autoplay_n;
+    synced_autoplay_seed_ = autoplay_seed;
     display_rows_.clear();
     queue_to_display_.assign(n, -1);
-    if (n == 0 && pending_n == 0) {
+    if (selected_autoplay_ >= static_cast<int>(autoplay_n))
+        selected_autoplay_ = -1;
+    if (hover_autoplay_ >= static_cast<int>(autoplay_n))
+        hover_autoplay_ = -1;
+    if (n == 0 && pending_n == 0 && autoplay_n == 0) {
         first_row_ = 0;
         return;
     }
@@ -663,40 +743,52 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     struct Group {
         std::wstring key;
         std::wstring label;
+        bool show = false;
         int start = 0;
         int count = 0;
     };
     std::vector<Group> groups;
+    size_t header_groups = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
         const Track* track = model.queue_track(static_cast<size_t>(i));
         if (!track)
             continue;
-        const TrackSection section = track_section_for_track(*track);
-        if (groups.empty() || groups.back().key != section.key) {
+        // Queue group headers: only a local track with a real album tag
+        // shows one (see queue_group_for_track in core/sections). YouTube,
+        // radio and untagged tracks merge into headerless runs.
+        const QueueGroup qgroup = queue_group_for_track(*track);
+        const std::wstring key = qgroup.show ? qgroup.key : std::wstring(L"\x1fnone");
+        if (groups.empty() || groups.back().key != key || groups.back().show != qgroup.show) {
             Group g;
-            g.key = section.key;
-            g.label = section.label;
+            g.key = key;
+            g.label = qgroup.label;
+            g.show = qgroup.show;
             g.start = i;
             g.count = 1;
+            if (g.show)
+                ++header_groups;
             groups.push_back(std::move(g));
         } else {
             groups.back().count++;
         }
     }
-    // Show section headers for album/folder-like queues (dragging folders, saved
-    // albums) but not for a mixed "all tracks by title" queue where nearly every
-    // track would start a new section.
+    // Show section headers for album-like queues (saved albums) but not for a
+    // mixed "all tracks by title" queue where nearly every track would start
+    // a new section. Only header-eligible groups count toward the heuristic;
+    // a queue with none (all YouTube/radio/untagged) shows no headers at all.
     const bool show_headers =
-        groups.size() == 1 ||
-        (groups.size() >= 2 && (groups.size() * 2 <= n || groups.size() <= 8));
-    display_rows_.reserve(n + pending_n + (show_headers ? groups.size() : 0) + 1);
+        header_groups == 1 ||
+        (header_groups >= 2 && (header_groups * 2 <= n || header_groups <= 8));
+    display_rows_.reserve(n + pending_n + autoplay_n + (show_headers ? groups.size() : 0) + 2);
     size_t next_group = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
-        if (show_headers && next_group < groups.size() && groups[next_group].start == i) {
-            DisplayRow header;
-            header.header = true;
-            header.label = groups[next_group].label;
-            display_rows_.push_back(std::move(header));
+        while (next_group < groups.size() && groups[next_group].start == i) {
+            if (show_headers && groups[next_group].show) {
+                DisplayRow header;
+                header.header = true;
+                header.label = groups[next_group].label;
+                display_rows_.push_back(std::move(header));
+            }
             ++next_group;
         }
         DisplayRow row;
@@ -717,9 +809,21 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
             display_rows_.push_back(std::move(row));
         }
     }
-    const int total = static_cast<int>(display_rows_.size());
-    const int max_first = std::max(0, total - visible_rows());
-    first_row_ = std::clamp(first_row_, 0, max_first);
+    if (autoplay_n > 0) {
+        // Autoplay recommendations: their own section below the user's
+        // queue (not the radio pending-theme "Up Next" list above).
+        DisplayRow autoplay_header;
+        autoplay_header.header = true;
+        autoplay_header.autoplay_header = true;
+        autoplay_header.label = autoplay_seed;
+        display_rows_.push_back(std::move(autoplay_header));
+        for (size_t i = 0; i < autoplay_n; ++i) {
+            DisplayRow row;
+            row.autoplay_index = static_cast<int>(i);
+            display_rows_.push_back(std::move(row));
+        }
+    }
+    first_row_ = std::clamp(first_row_, 0, max_first_row(n));
 }
 
 int PlaylistSidebar::total_rows(size_t count) const
@@ -739,6 +843,69 @@ int PlaylistSidebar::display_index_for_queue(int queue_row) const
     return queue_row;
 }
 
+int PlaylistSidebar::row_height_at(int display_row) const
+{
+    if (!display_rows_.empty() && display_row >= 0 &&
+        display_row < static_cast<int>(display_rows_.size()) &&
+        display_rows_[static_cast<size_t>(display_row)].autoplay_header)
+        return autoplay_header_h_ > 0 ? autoplay_header_h_ : row_h_;
+    return row_h_;
+}
+
+int PlaylistSidebar::row_top_at(int display_row) const
+{
+    const RECT rows = rows_rect();
+    int y = static_cast<int>(rows.top);
+    for (int i = first_row_; i < display_row; ++i)
+        y += row_height_at(i);
+    return y;
+}
+
+int PlaylistSidebar::display_row_at_y(int y, size_t count) const
+{
+    const RECT rows = rows_rect();
+    if (y < rows.top || y >= rows.bottom || row_h_ <= 0)
+        return -1;
+    const int total = total_rows(count);
+    int top = static_cast<int>(rows.top);
+    for (int d = first_row_; d < total; ++d) {
+        const int h = row_height_at(d);
+        if (y < top + h)
+            return d;
+        top += h;
+    }
+    return -1;
+}
+
+int PlaylistSidebar::max_first_row(size_t count) const
+{
+    const RECT rows = rows_rect();
+    const int view_h = std::max(1, static_cast<int>(rows.bottom - rows.top));
+    const int total = total_rows(count);
+    if (total <= 0)
+        return 0;
+    int first = total - 1;
+    int sum = 0;
+    for (int d = total - 1; d >= 0; --d) {
+        const int h = row_height_at(d);
+        if (sum > 0 && sum + h > view_h)
+            break;
+        sum += h;
+        first = d;
+    }
+    return std::clamp(first, 0, std::max(0, total - 1));
+}
+
+bool PlaylistSidebar::row_fully_visible(int display_row) const
+{
+    const RECT rows = rows_rect();
+    if (rows.bottom <= rows.top || display_row < first_row_)
+        return false;
+    const int top = row_top_at(display_row);
+    const int h = row_height_at(display_row);
+    return top >= rows.top && top + h <= rows.bottom;
+}
+
 int PlaylistSidebar::visible_rows() const
 {
     const RECT rows = rows_rect();
@@ -756,8 +923,16 @@ void PlaylistSidebar::set_selected(int row, size_t count, bool ensure_visible)
         return;
     }
     selected_ = std::clamp(row, 0, n - 1);
+    selected_autoplay_ = -1; // one selection across both zones
     if (ensure_visible)
         scroll_to_show(selected_, count);
+}
+
+void PlaylistSidebar::set_selected_autoplay(int index)
+{
+    selected_autoplay_ = index;
+    if (index >= 0)
+        selected_ = -1; // one selection across both zones
 }
 
 void PlaylistSidebar::set_hover(int row)
@@ -767,9 +942,60 @@ void PlaylistSidebar::set_hover(int row)
 
 void PlaylistSidebar::set_scroll_row(int row, size_t count)
 {
-    const int total = total_rows(count);
-    const int max_first = std::max(0, total - visible_rows());
-    first_row_ = std::clamp(row, 0, max_first);
+    first_row_ = std::clamp(row, 0, max_first_row(count));
+}
+
+RECT PlaylistSidebar::autoplay_row_rect(int index) const
+{
+    if (index < 0 || display_rows_.empty())
+        return RECT{};
+    for (int i = 0; i < static_cast<int>(display_rows_.size()); ++i) {
+        const DisplayRow& dr = display_rows_[static_cast<size_t>(i)];
+        if (!dr.autoplay_header && dr.autoplay_index == index) {
+            if (!row_fully_visible(i))
+                return RECT{};
+            const RECT rows = rows_rect();
+            const int top = row_top_at(i);
+            const int h = row_height_at(i);
+            return RECT{ rows.left, top, rows.right, top + h };
+        }
+    }
+    return RECT{};
+}
+
+void PlaylistSidebar::reveal_autoplay(size_t count, int current_queue_row)
+{
+    if (display_rows_.empty())
+        return;
+    int header = -1;
+    int first_rec = -1;
+    for (int i = 0; i < static_cast<int>(display_rows_.size()); ++i) {
+        const DisplayRow& dr = display_rows_[static_cast<size_t>(i)];
+        if (dr.autoplay_header) {
+            header = i;
+        } else if (header >= 0 && dr.autoplay_index >= 0) {
+            first_rec = i;
+            break;
+        }
+    }
+    if (header < 0 || first_rec < 0)
+        return;
+    if (row_fully_visible(first_rec))
+        return; // recommended row already visible: do not scroll
+    const int current_disp =
+        current_queue_row >= 0 ? display_index_for_queue(current_queue_row) : -1;
+    if (current_disp >= 0 && current_disp < first_rec) {
+        const RECT rows = rows_rect();
+        const int view_h = rows.bottom - rows.top;
+        int span = 0;
+        for (int d = current_disp; d <= first_rec; ++d)
+            span += row_height_at(d);
+        if (span <= view_h) {
+            set_scroll_row(current_disp, count); // current visible at top, recommended below
+            return;
+        }
+    }
+    set_scroll_row(header, count); // long queue: go to recommended header
 }
 
 void PlaylistSidebar::scroll_rows(int delta, size_t count)
@@ -780,14 +1006,25 @@ void PlaylistSidebar::scroll_rows(int delta, size_t count)
 void PlaylistSidebar::scroll_to_show(int row, size_t count)
 {
     const int display_row = display_index_for_queue(row);
-    const int vis = visible_rows();
-    if (vis <= 0)
+    const RECT rows = rows_rect();
+    const int view_h = rows.bottom - rows.top;
+    if (view_h <= 0 || row_h_ <= 0)
         return;
-    if (display_row < first_row_)
-        first_row_ = display_row;
-    else if (display_row >= first_row_ + vis)
-        first_row_ = display_row - vis + 1;
-    set_scroll_row(first_row_, count);
+    if (row_fully_visible(display_row))
+        return;
+    const int top = row_top_at(display_row);
+    if (top < rows.top) {
+        set_scroll_row(display_row, count);
+        return;
+    }
+    const int h = row_height_at(display_row);
+    int first = display_row;
+    int sum = h;
+    while (first > 0 && sum + row_height_at(first - 1) <= view_h) {
+        sum += row_height_at(first - 1);
+        --first;
+    }
+    set_scroll_row(first, count);
 }
 
 void PlaylistSidebar::reveal_queue_row(int queue_row, size_t count)
@@ -801,26 +1038,35 @@ void PlaylistSidebar::reveal_queue_row(int queue_row, size_t count)
         display_rows_[static_cast<size_t>(display_row - 1)].header) {
         anchor = display_row - 1; // keep the album/folder section header in view
     }
-    const int vis = visible_rows();
-    if (vis <= 0) {
+    const RECT rows = rows_rect();
+    if (rows.bottom <= rows.top) {
         first_row_ = 0;
         return;
     }
-    if (anchor < first_row_)
-        first_row_ = anchor;
-    else if (display_row >= first_row_ + vis)
-        first_row_ = display_row - vis + 1;
-    set_scroll_row(first_row_, count);
+    if (row_fully_visible(display_row) && row_fully_visible(anchor))
+        return;
+    const int top = row_top_at(display_row);
+    if (top < rows.top) {
+        set_scroll_row(anchor, count);
+        return;
+    }
+    const int view_h = rows.bottom - rows.top;
+    const int h = row_height_at(display_row);
+    int first = display_row;
+    int sum = h;
+    while (first > 0 && sum + row_height_at(first - 1) <= view_h) {
+        sum += row_height_at(first - 1);
+        --first;
+    }
+    set_scroll_row(std::min(first, anchor), count);
 }
 
 void PlaylistSidebar::clamp(size_t count, bool reset_scroll)
 {
     const int n = static_cast<int>(count);
-    const int total = total_rows(count);
     if (reset_scroll)
         first_row_ = 0;
-    const int max_first = std::max(0, total - visible_rows());
-    first_row_ = std::clamp(first_row_, 0, max_first);
+    first_row_ = std::clamp(first_row_, 0, max_first_row(count));
     if (n == 0)
         selected_ = -1;
     else if (selected_ >= n)
@@ -876,14 +1122,22 @@ PlaylistHit PlaylistSidebar::hit_test(POINT pt, size_t count) const
         }
         return hit;
     }
+    if (autoplay_switch_rect_.right > autoplay_switch_rect_.left &&
+        point_in(autoplay_switch_rect_, pt)) {
+        hit.kind = PlaylistHit::AutoplaySwitch;
+        return hit;
+    }
     if (row_h_ <= 0)
         return hit;
-    const int display_row = first_row_ + (pt.y - rows.top) / row_h_;
+    const int display_row = display_row_at_y(static_cast<int>(pt.y), count);
     const int total = total_rows(count);
     if (display_row >= 0 && display_row < total) {
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(display_row)];
-            if (!dr.header && dr.queue_index >= 0) {
+            if (!dr.header && dr.autoplay_index >= 0) {
+                hit.kind = PlaylistHit::AutoplayRow;
+                hit.row = dr.autoplay_index;
+            } else if (!dr.header && dr.queue_index >= 0) {
                 hit.kind = PlaylistHit::Row;
                 hit.row = dr.queue_index;
             }
@@ -928,7 +1182,8 @@ void PlaylistSidebar::set_scrollbar_active(bool hot, bool dragging)
 void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                             const QueueRowModel& model, bool clear_hover, bool clear_pressed,
                             bool /*playing*/, int playing_phase, bool action_hover,
-                            bool action_pressed) const
+                            bool action_pressed, int autoplay_flash_index,
+                            double autoplay_flash_strength) const
 {
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
@@ -988,6 +1243,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     }
 
     const int count = static_cast<int>(model.queue_size());
+    const int autoplay_n = static_cast<int>(model.autoplay_size());
     const int current = model.queue_current_index();
 
     // Header: small uppercase title, count, Clear text button.
@@ -1008,8 +1264,11 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         title_rect_ = tr;
         canvas.text(fonts.section, header_label, tr, DT_LEFT | DT_END_ELLIPSIS, theme.accent);
 
-        const std::wstring count_text =
+        std::wstring count_text =
             format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
+        if (autoplay_n > 0)
+            count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
+                          L" recommended";
         const int count_left = tr.right + S(6);
         const int count_right = meta_right - S(8);
         if (count_right - count_left > S(28)) {
@@ -1022,7 +1281,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                                  header_action_label_, action_hover, action_pressed, S(8));
         }
 
-        const bool enabled = count > 0;
+        const bool enabled = count > 0 || autoplay_n > 0;
         const COLORREF fill = !enabled ? theme.bg
                               : clear_pressed ? style_press_fill(theme)
                               : clear_hover ? style_hover_fill(theme)
@@ -1035,7 +1294,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                     enabled ? (clear_hover ? theme.text : theme.accent) : style_disabled(theme));
     }
 
-    if (count == 0) {
+    if (count == 0 && autoplay_n == 0 && model.pending_queue_size() == 0) {
         if (full_mode_) {
             const int cx = (rows.left + rows.right) / 2;
             const int cy = (rows.top + rows.bottom) / 2;
@@ -1065,9 +1324,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         return;
     }
 
-    const int vis = visible_rows();
     const int total = total_rows(static_cast<size_t>(count));
-    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
+    const int first = std::clamp(first_row_, 0, max_first_row(static_cast<size_t>(count)));
     // Full-width queue matches the library row rail inset (4 px) so the
     // section-header/current-row accent bars sit outside the # cell instead of
     // colliding with the equalizer bars.
@@ -1076,13 +1334,14 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     const int pad = S(8);
 
     std::wstring scratch_title;
-    wchar_t buf_duration[32];
     wchar_t buf_number[24];
     wchar_t buf_ext[16];
 
-    for (int d = first; d < total && d - first < vis; ++d) {
-        const int y0 = rows.top + (d - first) * row_h_;
-        const int y1 = y0 + row_h_;
+    int y = static_cast<int>(rows.top);
+    for (int d = first; d < total && y < rows.bottom; ++d) {
+        const int y0 = y;
+        const int y1 = y0 + row_height_at(d);
+        y = y1;
         // Partial repaints (playing-row timer) dirty one row; skip rows
         // outside the canvas clip instead of paying per-row work for them.
         if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
@@ -1090,8 +1349,48 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         int r = d;
         bool pending_row = false;
         int pending_index = -1;
+        bool autoplay_row = false;
+        int autoplay_index = -1;
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
+            if (dr.autoplay_header) {
+                const bool on = model.autoplay_enabled();
+                canvas.fill_rect(content_left, y0 + canvas.s(1), content_right,
+                                 y1 - canvas.s(1), style_header_bg(theme));
+                canvas.fill_rect(content_left, y0 + canvas.s(1), content_right,
+                                 y0 + canvas.s(2), theme.border);
+                const int sw_w = S(40);
+                const int sw_h = S(20);
+                const int sw_right = content_right - S(8);
+                const int sw_cy = (y0 + y1) / 2;
+                autoplay_switch_rect_ = RECT{ sw_right - sw_w, sw_cy - sw_h / 2, sw_right,
+                                              sw_cy + sw_h / 2 };
+                autoplay_header_rect_ = RECT{ content_left, y0, content_right, y1 };
+                // 32x32 accent-soft tile with a large accent infinity; gray
+                // when autoplay is off.
+                const int box_sz = S(32);
+                const int box_left = content_left + S(8);
+                const int box_top = y0 + (static_cast<int>(y1 - y0) - box_sz) / 2;
+                const RECT box{ box_left, box_top, box_left + box_sz, box_top + box_sz };
+                canvas.round_fill(box.left, box.top, box.right, box.bottom, S(8),
+                                  on ? style_chip_bg(theme) : style_selected_card(theme));
+                canvas.text(fonts.hero, L"\u221E", box, DT_CENTER,
+                            on ? theme.accent : theme.text2);
+                const int text_left = box.right + S(8);
+                const int text_right = autoplay_switch_rect_.left - S(4);
+                const int mid = (y0 + y1) / 2;
+                RECT tr{ text_left, y0 + S(8), text_right, mid + S(3) };
+                RECT sr{ text_left, mid - S(1), text_right, y1 - S(7) };
+                if (tr.right > tr.left) {
+                    canvas.text(fonts.body_strong, L"Recommended for you", tr,
+                                DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
+                    canvas.text(fonts.small,
+                                on ? L"Plays when your queue ends" : L"Autoplay is off", sr,
+                                DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text2);
+                }
+                paint_switch(canvas, theme, autoplay_switch_rect_, on, true);
+                continue;
+            }
             if (dr.header) {
                 paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
                                      dr.label);
@@ -1100,32 +1399,53 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             r = dr.queue_index;
             pending_row = dr.pending_index >= 0;
             pending_index = dr.pending_index;
+            autoplay_row = dr.autoplay_index >= 0;
+            autoplay_index = dr.autoplay_index;
         }
         const Track* track =
-            pending_row
-                ? model.pending_queue_track(static_cast<size_t>(pending_index))
-                : model.queue_track(static_cast<size_t>(r));
+            autoplay_row
+                ? model.autoplay_track(static_cast<size_t>(autoplay_index))
+                : pending_row
+                      ? model.pending_queue_track(static_cast<size_t>(pending_index))
+                      : model.queue_track(static_cast<size_t>(r));
         if (!track)
             continue;
-        const bool is_sel = !pending_row && (r == selected_);
-        const bool is_current = !pending_row && (r == current);
-        const bool is_hover = !pending_row && (r == hover_);
-        // Pending rows continue the numbering after the live queue.
+        const bool is_sel = autoplay_row ? (autoplay_index == selected_autoplay_)
+                                         : (!pending_row && (r == selected_));
+        const bool is_current = !autoplay_row && !pending_row && (r == current);
+        const bool is_hover = autoplay_row ? (autoplay_index == hover_autoplay_)
+                                           : (!pending_row && (r == hover_));
+        // Pending rows continue the numbering after the live queue;
+        // autoplay rows carry the infinity marker instead of a number.
         const int display_number =
-            pending_row ? static_cast<int>(model.queue_size()) + pending_index + 1 : r + 1;
+            autoplay_row
+                ? -1
+                : pending_row ? static_cast<int>(model.queue_size()) + pending_index + 1
+                              : r + 1;
+        const COLORREF title_color =
+            is_current ? theme.accent : (autoplay_row ? theme.text2 : theme.text);
 
         RowPaintState row_state;
         row_state.selected = is_sel;
         row_state.current = is_current;
         row_state.hover = is_hover;
-        row_state.alternate = pending_row ? ((d & 1) != 0) : ((r & 1) != 0);
+        row_state.alternate =
+            autoplay_row ? false : (pending_row ? ((d & 1) != 0) : ((r & 1) != 0));
         paint_row_background(canvas, theme, content_left, y0, content_right, y1, row_state,
                              full_mode_);
+        if (autoplay_row && autoplay_flash_index == autoplay_index &&
+            autoplay_flash_strength > 0.0) {
+            const double k = std::clamp(autoplay_flash_strength, 0.0, 1.0);
+            const COLORREF glow = blend_color(theme.card, theme.accent, 0.30 * k);
+            canvas.round_fill(content_left, y0 + canvas.s(1), content_right,
+                              y1 - canvas.s(1), canvas.s(6), glow);
+        }
 
         scratch_title = track_display_title(*track);
         const std::wstring* title = &scratch_title;
-        const std::wstring display_artist = track_display_artist(*track);
-        const std::wstring display_album = track_display_album(*track);
+        const std::wstring display_artist = track_queue_subtitle(*track);
+        const std::wstring display_album = track_queue_album(*track);
+        const std::wstring display_duration = track_queue_duration_text(*track);
 
         auto col_rect = [&](int column) {
             RECT rr = full_cols_[column];
@@ -1139,7 +1459,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 const RECT rr = col_rect(c);
                 return rr.right - rr.left > S(4);
             };
-            if (col_visible(FCOL_NUMBER)) {
+            if (col_visible(FCOL_NUMBER) && !autoplay_row) {
                 RECT nr = col_rect(FCOL_NUMBER);
                 swprintf(buf_number, 24, L"%d", display_number);
                 if (is_current) { // bars also in pause (phase frozen: static)
@@ -1165,14 +1485,23 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 tr.left += S(8);
                 tr.right -= S(8);
                 if (tr.right > tr.left) {
-                    const int mid = y0 + (y1 - y0) / 2;
-                    RECT title_rect{ tr.left, y0 + S(5), tr.right, mid + S(2) };
-                    RECT artist_rect{ tr.left, mid - S(1), tr.right, y1 - S(5) };
-                    canvas.text(fonts.body_strong, *title, title_rect,
-                                DT_LEFT | DT_END_ELLIPSIS,
-                                is_current ? theme.accent : theme.text);
-                    canvas.text(fonts.small, display_artist, artist_rect,
-                                DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                    if (display_artist.empty()) {
+                        // No subtitle: the title takes the full row height,
+                        // vertically centered.
+                        RECT title_rect{ tr.left, y0 + S(5), tr.right, y1 - S(5) };
+                        canvas.text(fonts.body_strong, *title, title_rect,
+                                    DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
+                                    title_color);
+                    } else {
+                        const int mid = y0 + (y1 - y0) / 2;
+                        RECT title_rect{ tr.left, y0 + S(5), tr.right, mid + S(2) };
+                        RECT artist_rect{ tr.left, mid - S(1), tr.right, y1 - S(5) };
+                        canvas.text(fonts.body_strong, *title, title_rect,
+                                    DT_LEFT | DT_END_ELLIPSIS,
+                                    title_color);
+                        canvas.text(fonts.small, display_artist, artist_rect,
+                                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                    }
                 }
             }
             if (col_visible(FCOL_ARTIST)) {
@@ -1194,15 +1523,17 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 canvas.text(fonts.small, buf_ext, fr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
             }
             if (col_visible(FCOL_DURATION)) {
-                format_duration_buf(track->duration_sec, buf_duration, 32);
                 RECT dr = col_rect(FCOL_DURATION);
                 dr.right -= S(8);
-                canvas.text(fonts.small, buf_duration, dr, DT_RIGHT, theme.text2);
+                canvas.text(fonts.small, display_duration, dr, DT_RIGHT, theme.text2);
             }
             const bool liked =
-                !pending_row && model.queue_row_is_liked(static_cast<size_t>(r));
+                autoplay_row
+                    ? model.autoplay_row_is_liked(static_cast<size_t>(autoplay_index))
+                    : (!pending_row && model.queue_row_is_liked(static_cast<size_t>(r)));
             if (liked || is_hover) {
-                const RECT b = full_like_rect(r, model);
+                const RECT b =
+                    autoplay_row ? display_like_rect(d, model) : full_like_rect(r, model);
                 if (b.right > b.left) {
                     const int radius = static_cast<int>(b.bottom - b.top) / 2;
                     if (liked) {
@@ -1225,6 +1556,22 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                     }
                 }
             }
+            if (autoplay_row && is_hover) {
+                // Hover-only Add-to-Queue icon, left of the Liked anchor.
+                const RECT b = display_add_rect(d, model);
+                if (b.right > b.left) {
+                    const int radius = static_cast<int>(b.bottom - b.top) / 2;
+                    const COLORREF edge =
+                        blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
+                    const COLORREF fill =
+                        blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
+                    canvas.ring(b.left, b.top, b.right, b.bottom, radius,
+                                std::max(1, canvas.s(1)), edge, fill);
+                    RECT ir = b;
+                    ir.top += canvas.s(1);
+                    canvas.text(fonts.icons_small, glyph::kQueue, ir, DT_CENTER, theme.text2);
+                }
+            }
             continue;
         }
 
@@ -1232,35 +1579,40 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const int num_left = content_left + pad;
         const int num_w = S(42);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
-        swprintf(buf_number, 24, L"%d", display_number);
-        if (is_current) { // bars also in pause (phase frozen: static)
-            // Bars in a fixed left strip; number start clamped past the bars
-            // so alignment can never push it back into them.
-            RECT bar_area{ num_left, y0, num_left + S(18), y1 };
-            paint_queue_bars(canvas, theme, bar_area, playing_phase);
-            const int num_w = text_measure(fonts.small, buf_number).cx;
-            nr.left = std::max<LONG>(bar_area.right + S(4),
-                                     std::min<LONG>(nr.right, nr.right - num_w));
-            canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
-        } else {
-            canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+        if (!autoplay_row) {
+            swprintf(buf_number, 24, L"%d", display_number);
+            if (is_current) { // bars also in pause (phase frozen: static)
+                // Bars in a fixed left strip; number start clamped past the bars
+                // so alignment can never push it back into them.
+                RECT bar_area{ num_left, y0, num_left + S(18), y1 };
+                paint_queue_bars(canvas, theme, bar_area, playing_phase);
+                const int num_w = text_measure(fonts.small, buf_number).cx;
+                nr.left = std::max<LONG>(bar_area.right + S(4),
+                                         std::min<LONG>(nr.right, nr.right - num_w));
+                canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
+            } else {
+                canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+            }
         }
 
         const int dur_w = S(40);
         const int dur_right = content_right - pad;
         RECT dr{ dur_right - dur_w, y0, dur_right, y1 };
-        format_duration_buf(track->duration_sec, buf_duration, 32);
-        canvas.text(fonts.small, buf_duration, dr, DT_RIGHT, theme.text2);
+        canvas.text(fonts.small, display_duration, dr, DT_RIGHT, theme.text2);
 
         const int mid_left = num_left + num_w + S(6);
         const bool liked =
-            !pending_row && model.queue_row_is_liked(static_cast<size_t>(r));
+            autoplay_row
+                ? model.autoplay_row_is_liked(static_cast<size_t>(autoplay_index))
+                : (!pending_row && model.queue_row_is_liked(static_cast<size_t>(r)));
         const int check_sz = S(16);
         // Fixed anchor before the duration text: the box is reserved on
         // every row (titles end before it); check when liked, hover "+"
         // otherwise. Same geometry as compact_like_rect hit-testing.
         const RECT like_box{ dr.left - S(6) - check_sz, y0, dr.left - S(6), y1 };
-        int mid_right = like_box.left - S(4);
+        // Autoplay rows reserve the hover Add-to-Queue box left of Liked.
+        const RECT add_box{ like_box.left - S(6) - check_sz, y0, like_box.left - S(6), y1 };
+        int mid_right = (autoplay_row ? add_box.left : like_box.left) - S(4);
         if (liked) {
             paint_liked_check(canvas, theme, fonts, like_box);
         } else if (is_hover) {
@@ -1280,17 +1632,43 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
             }
         }
+        if (autoplay_row && is_hover) {
+            // Hover-only Add-to-Queue icon, left of the Liked anchor.
+            const int size = std::min(check_sz, y1 - y0);
+            if (size > 0) {
+                const int l = (add_box.left + add_box.right - size) / 2;
+                const int t = (add_box.top + add_box.bottom - size) / 2;
+                const RECT b{ l, t, l + size, t + size };
+                const COLORREF edge =
+                    blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
+                const COLORREF fill =
+                    blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
+                canvas.ring(b.left, b.top, b.right, b.bottom, size / 2,
+                            std::max(1, canvas.s(1)), edge, fill);
+                RECT ir = b;
+                ir.top += canvas.s(1);
+                canvas.text(fonts.icons_small, glyph::kQueue, ir, DT_CENTER, theme.text2);
+            }
+        }
         const int mid_w = mid_right - mid_left;
         if (mid_w < S(24))
             continue;
 
-        const int mid = y0 + (y1 - y0) / 2;
-        RECT title_rect{ mid_left, y0 + S(4), mid_right, mid + S(2) };
-        canvas.text(fonts.body_strong, *title, title_rect, DT_LEFT | DT_END_ELLIPSIS,
-                    is_current ? theme.accent : theme.text);
-        RECT artist_rect{ mid_left, mid - S(1), mid_right, y1 - S(4) };
-        canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
-                    theme.text2);
+        if (display_artist.empty()) {
+            // No subtitle: the title is vertically centered in the row.
+            RECT title_rect{ mid_left, y0 + S(4), mid_right, y1 - S(4) };
+            canvas.text(fonts.body_strong, *title, title_rect,
+                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
+                        title_color);
+        } else {
+            const int mid = y0 + (y1 - y0) / 2;
+            RECT title_rect{ mid_left, y0 + S(4), mid_right, mid + S(2) };
+            canvas.text(fonts.body_strong, *title, title_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        title_color);
+            RECT artist_rect{ mid_left, mid - S(1), mid_right, y1 - S(4) };
+            canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text2);
+        }
     }
 
     // Drag-reorder insertion line.
@@ -1303,7 +1681,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         } else {
             display_pos = drag_drop_index_;
         }
-        const int line_y = rows.top + (display_pos - first) * row_h_;
+        const int line_y = row_top_at(display_pos);
         if (line_y >= rows.top && line_y <= rows.bottom) {
             const int lo = static_cast<int>(rows.top) + 1;
             const int hi = std::max(lo, static_cast<int>(rows.bottom) - 1);

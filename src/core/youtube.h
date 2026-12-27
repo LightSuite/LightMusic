@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "track.h"
@@ -41,6 +42,17 @@ bool is_youtube_track_path(const std::wstring& path);
 std::wstring youtube_track_path(const std::wstring& video_id);
 std::wstring youtube_video_id_from_path(const std::wstring& path);
 std::wstring youtube_watch_url(const std::wstring& video_id);
+
+// YouTube's auto-generated similar-tracks mix for a video ("RD<id>" playlist).
+// Empty when the id is not a valid video id.
+std::wstring youtube_mix_url(const std::wstring& video_id);
+
+// Filters a mix listing down to the autoplay continuation: entries whose
+// video id is not excluded (already queued/playing/discarded), de-duplicated
+// in order and capped at limit entries.
+std::vector<YouTubeEntry> autoplay_continuation_entries(
+    const std::vector<YouTubeEntry>& entries,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20);
 
 // Synthetic artwork-cache key for a YouTube Music album/playlist cover
 // (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single

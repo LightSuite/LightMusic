@@ -49,6 +49,9 @@ public:
     // false is a manual Next (always advances).
     // Returns false when playback should stop (end of queue without Repeat All).
     bool advance(bool track_finished);
+    // True when advance() would find a next row (another order entry or
+    // Repeat All); false at the natural end with Repeat Off.
+    bool has_next() const;
 
     // Manual Previous. Returns false when there is no previous track.
     bool previous();

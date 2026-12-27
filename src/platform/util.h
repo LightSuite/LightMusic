@@ -7,7 +7,13 @@ uint64_t qpc_now_ms();
 int64_t unix_now();
 
 std::wstring exe_dir();
-// %APPDATA%\LightMusic (created on demand).
+// DEV mode: parallel instance with isolated data folders and identity
+// (set once from main() before anything reads a data path).
+void lm_set_dev_mode(bool dev);
+bool lm_dev_mode();
+// Data folder leaf name for the current mode (pure; used by both dirs).
+const wchar_t* lm_data_folder_name();
+// %APPDATA%\LightMusic (created on demand); LightMusic-DEV in dev mode.
 std::wstring app_data_dir();
 // %LOCALAPPDATA%\LightMusic (created on demand); for download caches/tools.
 std::wstring local_app_data_dir();

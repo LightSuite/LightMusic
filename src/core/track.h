@@ -66,3 +66,15 @@ std::wstring track_display_title(const Track& track);
 std::wstring track_display_artist(const Track& track);
 std::wstring track_display_album(const Track& track);
 std::wstring track_path_stem(const std::wstring& path);
+
+// Queue / now-playing display values (queue rows, Player queue, transport,
+// tray panel). Unlike the canonical labels above, missing tags stay empty
+// there: an untagged local or YouTube track has no subtitle (the caller
+// vertically centers the title), and no album is ever invented. Radio
+// stations (http/https paths) use the stream format as the subtitle, or
+// "Radio" when the format is unknown, and "LIVE" as the duration text.
+bool track_path_is_stream(const std::wstring& path);      // http/https/youtube:
+bool track_path_is_radio(const std::wstring& path);       // http/https only
+std::wstring track_queue_subtitle(const Track& track);    // artist, else "" (empty)
+std::wstring track_queue_album(const Track& track);       // raw album tag, else ""
+std::wstring track_queue_duration_text(const Track& track); // "LIVE" for radio

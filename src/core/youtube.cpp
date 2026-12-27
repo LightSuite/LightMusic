@@ -335,6 +335,37 @@ std::wstring youtube_watch_url(const std::wstring& video_id)
     return L"https://www.youtube.com/watch?v=" + video_id;
 }
 
+std::wstring youtube_mix_url(const std::wstring& video_id)
+{
+    if (!valid_video_id(video_id))
+        return std::wstring();
+    // Watch URL carrying the RD mix: the playlist-only RD URL is rejected by
+    // yt-dlp ("This playlist type is unviewable"), this form resolves.
+    return L"https://www.youtube.com/watch?v=" + video_id + L"&list=RD" + video_id;
+}
+
+std::vector<YouTubeEntry> autoplay_continuation_entries(
+    const std::vector<YouTubeEntry>& entries,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit)
+{
+    std::vector<YouTubeEntry> result;
+    if (limit == 0)
+        return result;
+    std::unordered_set<std::wstring> seen;
+    result.reserve(entries.size());
+    for (const YouTubeEntry& entry : entries) {
+        if (entry.id.empty() || excluded_video_ids.count(entry.id) ||
+            !seen.insert(entry.id).second)
+            continue;
+        result.push_back(entry);
+        // RD mixes can enumerate hundreds of entries; take one batch and
+        // let the chain continue from the last track of that batch.
+        if (result.size() >= limit)
+            break;
+    }
+    return result;
+}
+
 bool is_youtube_playlist_thumb_path(const std::wstring& path)
 {
     return starts_with(path, kYouTubePlaylistThumbPrefix);

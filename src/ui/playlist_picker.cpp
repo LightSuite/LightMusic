@@ -5,6 +5,7 @@
 #include <utility>
 #include <vector>
 
+#include "dialog_component.h"
 #include "gfx.h"
 #include "text.h"
 #include "ui_style.h"
@@ -27,6 +28,7 @@ struct PickerState {
     HWND owner = nullptr;
     Theme theme;
     UiFonts fonts;
+    UiFont title_font;
     int dpi = 96;
     std::wstring title;
     std::vector<PlaylistPickerItem> items;
@@ -41,13 +43,17 @@ struct PickerState {
     HWND prev_focus = nullptr;
     PlaylistPickerResult result;
     RECT rc_title{};
+    RECT rc_close{};
     RECT rc_search{};
     RECT rc_new{};
     RECT rc_cancel{};
     RECT rc_done{};
     std::vector<PickerRow> rows;
-    int hover_id = 0;   // 1 new, 2 cancel, 3 done, 4 search, >100 item row index+100
+    int hover_id = 0;   // 1 new, 2 cancel, 3 done, 4 search, 5 close, >100 item row index+100
     int pressed_id = 0;
+    int focus_id = 4;   // 4 search (first field), 3 done, 2 cancel (Tab cycle)
+    int preview_w = 0;
+    int preview_h = 0;
     int content_top = 0;
     int content_bottom = 0;
 };
@@ -78,8 +84,8 @@ void build_visual_rows(PickerState* state)
         RECT cr{};
         GetClientRect(state->hwnd, &cr);
         return static_cast<int>(cr.right - cr.left);
-    }() : S(state, kPickerWidthLogical);
-    const int pad = S(state, 12);
+    }() : (state->preview_w > 0 ? state->preview_w : S(state, kPickerWidthLogical));
+    const int pad = dialogui::px(state->dpi, dialogui::kPaddingLogical);
     const int row_h = S(state, 48);
     const int label_h = S(state, 22);
     int y = state->content_top;
@@ -194,16 +200,26 @@ void clamp_scroll(PickerState* state)
 
 void layout_picker(PickerState* state)
 {
-    if (!state || !state->hwnd)
+    if (!state)
         return;
-    RECT cr{};
-    GetClientRect(state->hwnd, &cr);
-    const int w = cr.right - cr.left;
-    const int h = cr.bottom - cr.top;
-    const int pad = S(state, 16);
-    int y = S(state, 14);
-    state->rc_title = { pad, y, std::max(pad, w - pad), y + S(state, 22) };
-    y += S(state, 22) + S(state, 8);
+    int w = state->preview_w;
+    int h = state->preview_h;
+    if (state->hwnd && IsWindow(state->hwnd)) {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        w = cr.right - cr.left;
+        h = cr.bottom - cr.top;
+    } else if (w <= 0 || h <= 0) {
+        return;
+    }
+    const int pad = dialogui::px(state->dpi, dialogui::kPaddingLogical);
+    const int title_row = dialogui::px(state->dpi, dialogui::kTitleRowLogical);
+    const int close_sz = dialogui::px(state->dpi, dialogui::kCloseSizeLogical);
+    int y = pad;
+    state->rc_close = { w - pad - close_sz, y, w - pad, y + close_sz };
+    state->rc_title = { pad, y, state->rc_close.left - dialogui::px(state->dpi, 8),
+                        y + title_row };
+    y += title_row + dialogui::px(state->dpi, dialogui::kTitleContentGapLogical);
     state->rc_search = { pad, y, std::max(pad, w - pad), y + S(state, 36) };
     y += S(state, 36) + S(state, 8);
     state->rc_new = RECT{};
@@ -215,21 +231,21 @@ void layout_picker(PickerState* state)
         y += S(state, 2);
     }
     state->content_top = y;
-    const int footer_h = S(state, 58);
-    state->content_bottom = std::max(state->content_top, h - footer_h);
-    const int btn_w = S(state, 86);
-    const int btn_h = S(state, 30);
-    const int btn_y = h - footer_h + S(state, 12);
-    const int right = std::max(pad, w - pad);
-    state->rc_done = { right - btn_w, btn_y, right, btn_y + btn_h };
-    state->rc_cancel = { state->rc_done.left - S(state, 8) - btn_w, btn_y,
-                         state->rc_done.left - S(state, 8), btn_y + btn_h };
+    const int btn_h = dialogui::px(state->dpi, dialogui::kButtonHLogical);
+    const int btn_y = h - pad - btn_h;
+    const dialogui::ButtonLayout buttons = dialogui::layout_buttons(
+        pad, std::max(pad, w - pad), btn_y, state->dpi, L"Done", true);
+    state->rc_done = buttons.action;
+    state->rc_cancel = buttons.cancel;
+    state->content_bottom = std::max(state->content_top, btn_y - dialogui::px(state->dpi, 16));
     clamp_scroll(state);
     build_visual_rows(state);
 }
 
 int hit_picker(PickerState* state, POINT pt)
 {
+    if (point_in(state->rc_close, pt))
+        return 5;
     if (point_in(state->rc_new, pt))
         return 1;
     if (point_in(state->rc_cancel, pt))
@@ -265,28 +281,22 @@ void confirm_picker(PickerState* state)
     close_picker(state, true);
 }
 
-void paint_picker(PickerState* state, HDC dc)
+void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
 {
-    RECT cr{};
-    GetClientRect(state->hwnd, &cr);
-    const int w = cr.right - cr.left;
-    const int h = cr.bottom - cr.top;
     if (w <= 0 || h <= 0)
-        return;
-    Canvas canvas;
-    if (!canvas.begin(dc, w, h, state->theme.bg, state->dpi))
         return;
     const Theme& theme = state->theme;
     const UiFonts& fonts = state->fonts;
     auto P = [&canvas](int v) { return canvas.s(v); };
-    canvas.ring(0, 0, w, h, P(12), 1, theme.border, theme.card);
-
-    canvas.text(fonts.body_strong, state->title, state->rc_title, DT_LEFT | DT_END_ELLIPSIS,
-                theme.text2);
+    dialogui::paint_surface(canvas, theme, w, h, state->dpi);
+    dialogui::paint_title_row(canvas, theme, fonts, state->title_font, state->dpi,
+                              state->rc_title, state->rc_close, state->title,
+                              state->hover_id == 5, state->pressed_id == 5);
 
     // Search field.
     const bool search_hot = state->hover_id == 4;
-    const bool search_focus = state->search_focused;
+    const bool search_focus = state->search_focused && state->focus_id == 4;
+    (void)search_hot;
     canvas.ring(state->rc_search.left, state->rc_search.top, state->rc_search.right,
                 state->rc_search.bottom, P(8), search_focus ? std::max(1, P(2)) : 1,
                 search_focus ? theme.accent : (search_hot ? theme.border : theme.border),
@@ -373,12 +383,29 @@ void paint_picker(PickerState* state, HDC dc)
         }
     }
 
-    paint_primary_button(canvas, theme, fonts.button, state->rc_done, L"Done",
-                         state->hover_id == 3,
-                         state->pressed_id == 3 && state->hover_id == 3, P(6));
-    paint_neutral_button(canvas, theme, fonts.button, state->rc_cancel, L"Cancel",
-                         state->hover_id == 2,
-                         state->pressed_id == 2 && state->hover_id == 2, P(6));
+    const int btn_r = P(ui_metrics::kRadiusControl);
+    dialogui::paint_action_button(canvas, theme, fonts.button, state->rc_done, L"Done", false,
+                                  true, state->focus_id == 3, state->hover_id == 3,
+                                  state->pressed_id == 3 && state->hover_id == 3, btn_r);
+    dialogui::paint_cancel_button(canvas, theme, fonts.button, state->rc_cancel,
+                                  state->focus_id == 2, state->hover_id == 2,
+                                  state->pressed_id == 2 && state->hover_id == 2, btn_r);
+}
+
+void paint_picker(PickerState* state, HDC dc)
+{
+    int w = state->preview_w;
+    int h = state->preview_h;
+    if (state->hwnd && IsWindow(state->hwnd)) {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        w = cr.right - cr.left;
+        h = cr.bottom - cr.top;
+    }
+    Canvas canvas;
+    if (!canvas.begin(dc, w, h, state->theme.card, state->dpi))
+        return;
+    paint_picker_canvas(state, canvas, w, h);
     canvas.end(0, 0);
 }
 
@@ -437,7 +464,10 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_LBUTTONDOWN: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
         const int id = hit_picker(state, pt);
-        state->search_focused = (id == 4);
+        if (id == 4 || id == 2 || id == 3) {
+            state->focus_id = id;
+            state->search_focused = (id == 4);
+        }
         state->pressed_id = id;
         state->hover_id = id;
         SetCapture(hwnd);
@@ -456,7 +486,7 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 state->create_new = true;
                 state->result.create_new = true;
                 close_picker(state, true);
-            } else if (pressed == 2) {
+            } else if (pressed == 2 || pressed == 5) {
                 close_picker(state, false);
             } else if (pressed == 3) {
                 confirm_picker(state);
@@ -568,28 +598,25 @@ int compute_window_height(const PickerState* state, int width)
     if (lines == 0)
         lines = 1;
     const int per = S(state, 48);
-    int list_h = S(state, 22) + S(state, 48); // at least one label + row
-    int remaining = lines;
-    int h = 0;
-    // Build exact height from the same visual line mix (labels shorter).
-    int y = S(state, 14) + S(state, 22) + S(state, 8) + S(state, 36) + S(state, 8);
+    const int pad = dialogui::px(state->dpi, dialogui::kPaddingLogical);
+    const int title_row = dialogui::px(state->dpi, dialogui::kTitleRowLogical);
+    const int btn_h = dialogui::px(state->dpi, dialogui::kButtonHLogical);
+    int y = pad + title_row + dialogui::px(state->dpi, dialogui::kTitleContentGapLogical) +
+            S(state, 36) + S(state, 8);
     if (state->allow_new)
         y += S(state, 36) + S(state, 6);
     else
         y += S(state, 2);
     int top = y;
-    if (liked > 0) {
+    if (liked > 0)
         y += S(state, 22) + liked * per;
-    }
     if (others > 0)
         y += S(state, 22) + others * per;
     int list_bottom = y;
     if (list_bottom - top > S(state, kMaxListHeightLogical))
         list_bottom = top + S(state, kMaxListHeightLogical);
-    h = list_bottom + S(state, 58);
-    (void)remaining;
-    (void)list_h;
-    return h;
+    (void)lines;
+    return list_bottom + dialogui::px(state->dpi, 16) + btn_h + pad;
 }
 
 } // namespace
@@ -608,8 +635,10 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
     PickerState state;
     state.theme = theme;
     state.fonts = make_ui_fonts(dpi);
+    state.title_font = dialogui::title_font(dpi);
     state.dpi = dpi;
     state.title = title;
+    state.prev_focus = GetFocus();
     state.items = items;
     state.allow_new = allow_new;
     const int width = MulDiv(kPickerWidthLogical, dpi, 96);
@@ -664,11 +693,7 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
         return false;
     state.hwnd = hwnd;
     state.owner = has_owner ? owner : nullptr;
-    apply_window_theme(hwnd, theme);
-    if (HRGN rgn = CreateRoundRectRgn(0, 0, width + 1, height + 1, MulDiv(24, dpi, 96),
-                                      MulDiv(24, dpi, 96))) {
-        SetWindowRgn(hwnd, rgn, TRUE);
-    }
+    dialogui::apply_frame(hwnd, width, height, dpi, theme);
     layout_picker(&state);
     if (has_owner)
         EnableWindow(owner, FALSE);
@@ -687,6 +712,19 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
             quit_requested = true;
             break;
         }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {
+            const bool back = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            if (state.focus_id == 4)
+                state.focus_id = back ? 2 : 3;
+            else if (state.focus_id == 3)
+                state.focus_id = back ? 4 : 2;
+            else
+                state.focus_id = back ? 3 : 4;
+            state.search_focused = (state.focus_id == 4);
+            if (IsWindow(hwnd))
+                InvalidateRect(hwnd, nullptr, FALSE);
+            continue;
+        }
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
@@ -696,7 +734,47 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
     }
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
+    dialogui::restore_owner_focus(has_owner ? owner : nullptr, state.prev_focus);
     if (state.accepted)
         out = state.result;
     return state.accepted;
+}
+
+void picker_render_preview(HDC dc, int w, int h, const Theme& theme, int dpi,
+                           const std::wstring& title, const std::vector<std::wstring>& names,
+                           const std::wstring& query, bool allow_new)
+{
+    PickerState state;
+    state.theme = theme;
+    state.fonts = make_ui_fonts(dpi);
+    state.title_font = dialogui::title_font(dpi);
+    state.dpi = dpi;
+    state.title = title;
+    state.allow_new = allow_new;
+    state.query = query;
+    state.focus_id = 4;
+    state.search_focused = true;
+    for (size_t i = 0; i < names.size(); ++i) {
+        PlaylistPickerItem item;
+        item.id = static_cast<int>(i);
+        item.name = names[i];
+        item.song_count = 3 + static_cast<size_t>(i) * 4;
+        item.liked = i == 0;
+        item.checked = i == 1;
+        state.items.push_back(std::move(item));
+    }
+    const int width = MulDiv(kPickerWidthLogical, dpi, 96);
+    state.preview_w = width;
+    state.preview_h = compute_window_height(&state, width);
+    layout_picker(&state);
+    Canvas bg;
+    if (bg.begin(dc, w, h, theme.bg, dpi))
+        bg.end(0, 0);
+    const int cx = std::max(0, (w - state.preview_w) / 2);
+    const int cy = std::max(0, (h - state.preview_h) / 2);
+    Canvas card;
+    if (card.begin(dc, state.preview_w, state.preview_h, theme.card, dpi)) {
+        paint_picker_canvas(&state, card, state.preview_w, state.preview_h);
+        card.end(cx, cy);
+    }
 }

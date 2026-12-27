@@ -47,6 +47,27 @@ inline void paint_row_background(Canvas& canvas, const Theme& theme, int left, i
     }
 }
 
+// Three accent equalizer bars (2px wide, 2px gap, heights from the shared
+// 8-step table), centered in `area`. Same style as the playing-row `#` bars
+// and the queue's playing row; `phase` advances only while Playing so paused
+// bars stay frozen (UI §2/§9 sidebar marker).
+inline void paint_eq_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
+{
+    const int cx = (area.left + area.right) / 2;
+    const int cy = (area.top + area.bottom) / 2;
+    static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
+    const int bar = canvas.s(2);
+    const int gap = canvas.s(2);
+    const int total = bar * 3 + gap * 2;
+    const int x0 = cx - total / 2;
+    const int bottom = cy + canvas.s(6);
+    for (int i = 0; i < 3; ++i) {
+        const int h = canvas.s(kBarHeights[(phase + i * 3) % 8]);
+        canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom,
+                          canvas.s(1), theme.accent);
+    }
+}
+
 inline void paint_section_header(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                                  int left, int top, int right, int bottom, const std::wstring& label)
 {

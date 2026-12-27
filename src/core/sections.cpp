@@ -57,6 +57,23 @@ TrackSection track_section_for_track(const Track& track, const SmartViewOptions&
     return section;
 }
 
+QueueGroup queue_group_for_track(const Track& track)
+{
+    QueueGroup group;
+    if (track_path_is_stream(track.path)) {
+        return group;
+    }
+    const SmartEffectiveFields fields = smart_effective_fields(track);
+    const std::wstring album = track_queue_album(track);
+    if (album.empty()) {
+        return group;
+    }
+    group.show = true;
+    group.key = L"a:" + text_fold_key(fields.artist) + L"\x1f" + text_fold_key(album);
+    group.label = is_blank(fields.artist) ? album : fields.artist + L" - " + album;
+    return group;
+}
+
 std::vector<TrackSectionSpan> build_track_sections(const std::vector<Track>& tracks,
                                                    const SmartViewOptions& options)
 {

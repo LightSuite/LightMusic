@@ -1,6 +1,7 @@
 #include "test_util.h"
 
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "youtube.h"
@@ -112,6 +113,42 @@ void test_youtube_tracks()
     CHECK_EQ(track.album, std::wstring(L"80s Mix"));
     CHECK_EQ(track.format_ext, std::wstring(L"m4a"));
     CHECK_EQ(track.duration_sec, 213.5);
+}
+
+void test_youtube_autoplay()
+{
+    CHECK_EQ(youtube_mix_url(L"dQw4w9WgXcQ"),
+             std::wstring(L"https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=RDdQw4w9WgXcQ"));
+    CHECK(youtube_mix_url(L"").empty());
+    CHECK(youtube_mix_url(L"bad id").empty());
+    CHECK(youtube_mix_url(L"short").empty());
+
+    const std::vector<YouTubeEntry> entries = {
+        { L"abcdefghijk", L"Current", L"Channel", 100.0 },
+        { L"bcdefghijkl", L"Next One", L"Channel", 100.0 },
+        { L"abcdefghijk", L"Current Again", L"Channel", 100.0 },
+        { L"cdefghijklm", L"Already Queued", L"Channel", 100.0 },
+        { L"", L"No Id", L"Channel", 100.0 },
+        { L"defghijklmn", L"Next Two", L"Channel", 100.0 },
+    };
+    const std::unordered_set<std::wstring> excluded = { L"abcdefghijk", L"cdefghijklm" };
+    const std::vector<YouTubeEntry> cont = autoplay_continuation_entries(entries, excluded);
+    CHECK_EQ(cont.size(), size_t{2});
+    CHECK_EQ(cont[0].id, std::wstring(L"bcdefghijkl"));
+    CHECK_EQ(cont[1].id, std::wstring(L"defghijklmn"));
+    CHECK(autoplay_continuation_entries({}, excluded).empty());
+
+    // Long mixes are capped to one batch.
+    std::vector<YouTubeEntry> many;
+    for (int i = 0; i < 60; ++i) {
+        YouTubeEntry entry;
+        entry.id = L"vid" + std::to_wstring(i);
+        entry.title = L"Track";
+        many.push_back(entry);
+    }
+    CHECK_EQ(autoplay_continuation_entries(many, {}).size(), size_t{20});
+    CHECK_EQ(autoplay_continuation_entries(many, {}, 3).size(), size_t{3});
+    CHECK(autoplay_continuation_entries(many, {}, 0).empty());
 }
 
 void test_youtube_listing()
@@ -346,6 +383,7 @@ void run_youtube_tests()
 {
     test_youtube_urls();
     test_youtube_tracks();
+    test_youtube_autoplay();
     test_youtube_listing();
     test_youtube_search();
     test_youtube_store();

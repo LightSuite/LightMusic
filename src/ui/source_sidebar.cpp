@@ -1462,6 +1462,39 @@ void SourceSidebar::ensure_visible()
     }
 }
 
+bool SourceSidebar::center_selected_row()
+{
+    rebuild();
+    const int idx = selected_row_index();
+    if (idx < 0 || idx >= static_cast<int>(rows_.size()) || bounds_.bottom <= bounds_.top)
+        return false;
+    const int rows_top = static_cast<int>(bounds_.top) + tabs_total_height();
+    const int view_h = std::max(1, static_cast<int>(bounds_.bottom) - rows_top);
+    const int pad_top = MulDiv(2, dpi_, 96); // same content_top offset as rebuild()
+    int center = 0;
+    for (int i = 0; i <= idx; ++i) {
+        const int h = rows_[i].rect.bottom - rows_[i].rect.top;
+        center += (i == idx) ? h / 2 : h;
+    }
+    // Row center relative to rows_top: pad_top + center - scroll_offset(first).
+    const int desired = std::max(0, pad_top + center - view_h / 2);
+    int first = 0;
+    int acc = 0;
+    for (int i = 0; i < static_cast<int>(rows_.size()); ++i) {
+        const int h = rows_[i].rect.bottom - rows_[i].rect.top;
+        if (acc + h > desired) {
+            first = i;
+            break;
+        }
+        acc += h;
+        first = i + 1;
+    }
+    first_row_ = std::clamp(first, 0, max_first_row_);
+    rebuild();
+    ensure_visible(); // guarantee full visibility (clamped edges, tall rows)
+    return selected_row_index() >= 0;
+}
+
 SidebarHit SourceSidebar::hit_test(POINT pt) const
 {
     SidebarHit hit;
@@ -1699,9 +1732,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     // Local | Radio | YouTube source switch (fixed above the scrolling rows).
     if (rc_tabs_outer_.right > rc_tabs_outer_.left &&
         rc_tabs_outer_.bottom > rc_tabs_outer_.top) {
-        const int outer_h = rc_tabs_outer_.bottom - rc_tabs_outer_.top;
+        // Segmented standard-button corners (UI §9 F6): 8px outer track and
+        // 6px segment highlight, not a capsule/pill.
         canvas.boxed(rc_tabs_outer_.left, rc_tabs_outer_.top, rc_tabs_outer_.right,
-                     rc_tabs_outer_.bottom, outer_h / 2, theme.control, theme.border);
+                     rc_tabs_outer_.bottom, S(ui_metrics::kSegmentRadius), theme.control,
+                     theme.border);
         struct TabSpec {
             const wchar_t* label;
             SidebarTab tab;
@@ -1718,7 +1753,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 continue;
             const bool active = tab_ == kTabs[i].tab;
             const bool hot = hover.kind == kTabs[i].hit;
-            const int inner_r = (sr.bottom - sr.top) / 2;
+            const int inner_r = S(ui_metrics::kSegmentInnerRadius);
             if (active) {
                 canvas.round_fill(sr.left, sr.top, sr.right, sr.bottom, inner_r, theme.accent);
                 canvas.text(fonts.body_strong, kTabs[i].label, sr, DT_CENTER, theme.on_accent);
@@ -1738,23 +1773,28 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
 
     // One section-header style for every tab: optional chevron at +4,
     // uppercase label at +28, optional 24px action button at the right
-    // edge, vertically centered in the 40px row.
+    // edge, vertically centered in the 40px row. Marked headers (collapsed
+    // parent of the playing source / queue origin) use the same accent
+    // label + tinted background as marked rows (no icon marker, UI §2).
     auto paint_section = [&](const RECT& r, const wchar_t* label, bool hot, bool has_chevron,
                              bool expanded, const wchar_t* right_glyph, bool right_hot,
-                             const UiFont& right_font) {
-        if (hot) {
-            const int section_bg_right = need_scrollbar_ ? r.right - S(6) : r.right;
+                             const UiFont& right_font, bool marked) {
+        const int section_bg_right = need_scrollbar_ ? r.right - S(6) : r.right;
+        if (marked)
+            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom, S(6),
+                              style_current_side(theme));
+        else if (hot)
             canvas.round_fill(r.left, r.top, section_bg_right, r.bottom, S(6),
                               style_hover_fill(theme));
-        }
         if (has_chevron) {
             RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch, DT_CENTER,
-                        hot ? theme.text : theme.text2);
+                        marked ? theme.accent : (hot ? theme.text : theme.text2));
         }
         RECT tr{ r.left + S(28), r.top, r.right - S(32), r.bottom };
-        canvas.text(fonts.section, label, tr, DT_LEFT, hot ? theme.text : theme.text2);
+        canvas.text(fonts.section, label, tr, DT_LEFT,
+                    marked ? theme.accent : (hot ? theme.text : theme.text2));
         if (right_glyph) {
             const int mid = (r.top + r.bottom) / 2;
             RECT btn{ r.right - S(28), mid - S(12), r.right - S(4), mid + S(12) };
@@ -1778,31 +1818,55 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         return RECT{ left, top, left + sz, top + sz };
     };
 
+    // Playing-source / queue-origin marker (UI §2): accent label + subtle
+    // accent-tinted row background + left accent rail, matching the main
+    // track list current row. Selected rows use neutral gray (selected wins
+    // the background; the label stays accent while playing). No icon marker:
+    // leading covers/icons are untouched.
     const int origin_row = queue_origin_row();
     // Selection/hover fills stop 6 scaled px before the scrollbar
     // (mirrors the 6px left margin; the thumb starts at right-6).
     const int bg_inset = need_scrollbar_ ? S(6) : 0;
+    auto paint_row_state = [&](const RECT& r, int bg_right, bool selected, bool hot, bool marked,
+                               int rail_inset) {
+        if (selected) {
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
+                              style_selected_side(theme));
+        } else if (marked) {
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
+                              style_current_side(theme));
+        } else if (hot) {
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
+                              style_hover_fill(theme));
+        }
+        if (marked) {
+            canvas.round_fill(r.left + S(3), r.top + S(rail_inset), r.left + S(6),
+                              r.bottom - S(rail_inset), S(1), theme.accent);
+        }
+    };
     for (int vis_i = 0; vis_i < static_cast<int>(visible_rows_.size()); ++vis_i) {
         const Row& row = visible_rows_[static_cast<size_t>(vis_i)];
         const RECT r = row.rect;
         const int bg_right = r.right - bg_inset;
+        const bool origin_here = vis_i == origin_row;
         switch (row.type) {
         case Row::SectionLibrary:
-            paint_section(r, L"LIBRARY", false, false, false, nullptr, false, fonts.icons);
+            paint_section(r, L"LIBRARY", false, false, false, nullptr, false, fonts.icons,
+                          origin_here);
             break;
         case Row::SectionMyRadios:
             paint_section(r, L"MY RADIOS", false, false, false, glyph::kAdd,
-                          hover.kind == SidebarHit::RadioAdd, fonts.icons);
+                          hover.kind == SidebarHit::RadioAdd, fonts.icons, origin_here);
             break;
         case Row::SectionCountries:
             paint_section(r, L"COUNTRIES",
                           hover.kind == SidebarHit::CountriesHeader, true,
-                          countries_expanded_, nullptr, false, fonts.icons);
+                          countries_expanded_, nullptr, false, fonts.icons, origin_here);
             break;
         case Row::SectionCategories:
             paint_section(r, L"CATEGORIES",
                           hover.kind == SidebarHit::CategoriesHeader, true,
-                          categories_expanded_, nullptr, false, fonts.icons);
+                          categories_expanded_, nullptr, false, fonts.icons, origin_here);
             break;
         case Row::SectionRadioGroup: {
             const bool header_hot = hover.kind == SidebarHit::RadioGroupHeader &&
@@ -1811,21 +1875,26 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 row.fav_group >= 0 &&
                 static_cast<size_t>(row.fav_group) < radio_group_expanded_.size() &&
                 radio_group_expanded_[static_cast<size_t>(row.fav_group)];
-            if (header_hot)
+            const bool marked = origin_here;
+            if (marked)
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
+                                  style_current_side(theme));
+            else if (header_hot)
                 canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
+                        DT_CENTER, marked ? theme.accent : (header_hot ? theme.text : theme.text2));
             RECT tr{ r.left + S(44), r.top, r.right - S(8), r.bottom };
             const wchar_t* group_name =
                 row.fav_group >= 0 &&
                         static_cast<size_t>(row.fav_group) < radio_group_names_.size()
                     ? radio_group_names_[static_cast<size_t>(row.fav_group)].c_str()
                     : L"";
-            canvas.text(fonts.body, group_name, tr, DT_LEFT,
-                        header_hot ? theme.text : theme.text2);
+            canvas.text((header_hot || marked) ? fonts.body_strong : fonts.body, group_name,
+                        tr, DT_LEFT,
+                        marked ? theme.accent : (header_hot ? theme.text : theme.text2));
             break;
         }
         case Row::SectionFavsGroup: {
@@ -1837,34 +1906,39 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                 : row.fav_group == 3   ? favs_pop_expanded_
                                 : row.fav_group == 4   ? favs_dnb_expanded_
                                                        : favs_liquid_expanded_;
-            if (header_hot)
+            const bool marked = origin_here;
+            if (marked)
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
+                                  style_current_side(theme));
+            else if (header_hot)
                 canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
                                   style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,
-                        DT_CENTER, header_hot ? theme.text : theme.text2);
+                        DT_CENTER, marked ? theme.accent : (header_hot ? theme.text : theme.text2));
             RECT tr{ r.left + S(44), r.top, r.right - S(8), r.bottom };
-            canvas.text(fonts.body,
+            canvas.text((header_hot || marked) ? fonts.body_strong : fonts.body,
                         row.fav_group == 0   ? L"MTV"
                         : row.fav_group == 1 ? L"TATW"
                         : row.fav_group == 2 ? L"NU METAL"
                         : row.fav_group == 3 ? L"POP"
                         : row.fav_group == 4 ? L"DRUM AND BASS"
                                              : L"LIQUID DRUM AND BASS",
-                        tr, DT_LEFT, header_hot ? theme.text : theme.text2);
+                        tr, DT_LEFT,
+                        marked ? theme.accent : (header_hot ? theme.text : theme.text2));
             break;
         }
         case Row::SectionFavs:
             paint_section(r, L"LIGHTMUSIC FAVS",
                           hover.kind == SidebarHit::FavsHeader, true, favs_expanded_,
-                          nullptr, false, fonts.icons);
+                          nullptr, false, fonts.icons, origin_here);
             break;
         case Row::SectionRecent:
             paint_section(r, L"RECENT", false, false, false, glyph::kCancel,
                           hover.kind == SidebarHit::LastSearchClear &&
                               hover.last_source == row.last_source,
-                          fonts.icons_small);
+                          fonts.icons_small, origin_here);
             break;
         case Row::LastSearchRow: {
             const bool selected = selection_.kind == SidebarSelection::LastSearch &&
@@ -1874,48 +1948,35 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                              hover.last_source == row.last_source &&
                              hover.last_index == row.last_index;
             const bool playing =
-                selected && (row.last_source == 2
-                                 ? playing_source_.kind == SidebarSelection::RadioSearch
-                                 : playing_source_.kind == SidebarSelection::YouTubeSearch);
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+                row.last_source == 2 ? playing_source_.kind == SidebarSelection::RadioSearch
+                                     : playing_source_.kind == SidebarSelection::YouTubeSearch;
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
             const wchar_t* icon = row.last_source == 1 ? glyph::kQueue
                                   : row.last_source == 2 ? glyph::kSearch
                                                          : glyph::kMusicNote;
             canvas.text(fonts.icons, icon, gr, DT_CENTER,
-                        playing ? theme.accent : (selected ? theme.text : theme.text2));
+                        marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(62), r.top, r.right - S(12), r.bottom };
-            canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        row.label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body,
+                        row.label, lr, DT_LEFT | DT_END_ELLIPSIS,
+                        marked ? theme.accent : theme.text);
             break;
         }
         case Row::RadioUser: {
             const bool selected = selection_.kind == SidebarSelection::RadioUser;
             const bool hot = hover.kind == SidebarHit::RadioUser;
             const bool playing = playing_source_.kind == SidebarSelection::RadioUser;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
-                        playing ? theme.accent : (selected ? theme.text : theme.text2));
+                        marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
-            canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        L"Liked Radios", lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body,
+                        L"Liked Radios", lr, DT_LEFT | DT_END_ELLIPSIS,
+                        marked ? theme.accent : theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, radio_user_text, cr, DT_RIGHT, theme.text2);
             break;
@@ -1926,25 +1987,19 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const bool hot = hover.kind == SidebarHit::RadioDefault && hover.root == row.root;
             const bool playing = playing_source_.kind == SidebarSelection::RadioDefault &&
                                  playing_source_.root == row.root;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 1);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
-                        playing ? theme.accent : (selected ? theme.text : theme.text2));
+                        marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(78), r.top, r.right - S(52), r.bottom };
             const wchar_t* station_name =
                 row.root < radio_default_names_.size()
                     ? radio_default_names_[row.root].c_str()
                     : L"LightMusic Radios";
-            canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                        station_name, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body,
+                        station_name, lr, DT_LEFT | DT_END_ELLIPSIS,
+                        marked ? theme.accent : theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             const wchar_t* station_format =
                 row.root < radio_default_formats_.size()
@@ -1956,7 +2011,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         case Row::SectionYouTube:
             paint_section(r, L"MY YOUTUBE", hover.kind == SidebarHit::YouTubeHeader, true,
                           youtube_expanded_, glyph::kAdd,
-                          hover.kind == SidebarHit::YouTubeAdd, fonts.icons);
+                          hover.kind == SidebarHit::YouTubeAdd, fonts.icons, origin_here);
             break;
         case Row::YouTubePlaylistRow: {
             if (row.youtube >= youtube_playlists_.size())
@@ -1974,22 +2029,12 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                              hover.youtube == row.youtube;
             const bool playing = playing_source_.kind == SidebarSelection::YouTubePlaylist &&
                                  playing_source_.youtube == row.youtube;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const int indent_extra = S(row.indent * 16);
             const RECT gr = tile_rect(r, row.indent);
-            // Playlist cover takes the icon slot while the row is not the
-            // playing source (the accent glyph stays the playing marker);
-            // the neutral glyph shows until the thumbnail is decoded.
             bool drew_art = false;
-            if (!playing && !item.art_path.empty()) {
+            if (!item.art_path.empty()) {
                 const int avail =
                     static_cast<int>(std::min(gr.right - gr.left, (r.bottom - r.top) - S(4)));
                 const int art_sz = std::min(S(32), avail);
@@ -2002,16 +2047,16 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             }
             if (!drew_art)
                 canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
-                            playing ? theme.accent : (selected ? theme.text : theme.text2));
+                            marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(62) + indent_extra, r.top, r.right - S(66), r.bottom };
-            canvas.text((selected || playing) ? fonts.body_strong : fonts.body, item.name, lr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body, item.name, lr,
+                        DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
             RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
             const bool dragging = playlist_drag_active_ && playlist_drag_youtube_ &&
                                   playlist_drag_from_ == static_cast<int>(row.youtube);
             const COLORREF grip_color =
-                dragging ? theme.accent : ((selected || hot) ? theme.text : theme.text2);
+                dragging ? theme.accent : ((selected || hot || marked) ? theme.text : theme.text2);
             const int gx = static_cast<int>(r.right) - S(19);
             const int gy = static_cast<int>(r.top + r.bottom) / 2;
             const int dot = std::max(1, S(1));
@@ -2030,30 +2075,23 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 selection_.smart_kind == row.smart_kind;
             const bool hot = hover.kind == SidebarHit::SmartList &&
                              hover.smart_kind == row.smart_kind;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool marked = origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, smart_group_icon(row.smart_kind), gr, DT_CENTER,
-                        selected ? theme.text : theme.text2);
+                        marked ? theme.accent : (selected ? theme.text : theme.text2));
             const wchar_t* label = row.smart_kind == SmartGroupKind::Artist  ? L"Artists"
                                    : row.smart_kind == SmartGroupKind::Album ? L"Albums"
                                                                              : L"Genres";
             RECT lr{ r.left + S(62), r.top, r.right - S(12), r.bottom };
-            canvas.text(selected ? fonts.body_strong : fonts.body, label, lr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body, label, lr,
+                        DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
             break;
         }
         case Row::SectionPlaylists:
             paint_section(r, L"PLAYLISTS", hover.kind == SidebarHit::PlaylistsHeader, true,
                           playlists_expanded_, glyph::kAdd,
-                          hover.kind == SidebarHit::PlaylistsAdd, fonts.icons);
+                          hover.kind == SidebarHit::PlaylistsAdd, fonts.icons, origin_here);
             break;
         case Row::PlaylistsEmpty: {
             RECT tr{ r.left + S(22), r.top, r.right - S(10), r.bottom };
@@ -2072,15 +2110,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                     : is_playlist_multi_selected(false, row.playlist);
             const bool hot =
                 hover.kind == SidebarHit::Playlist && hover.playlist == row.playlist;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool playing = playing_source_.kind == SidebarSelection::Playlist &&
+                                 playing_source_.playlist == row.playlist;
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
             bool drew_art = false;
             if (!item.art_path.empty()) {
@@ -2096,16 +2129,16 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             }
             if (!drew_art)
                 canvas.text(fonts.icons, glyph::kQueue, gr, DT_CENTER,
-                            selected ? theme.text : theme.text2);
+                            marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(62), r.top, r.right - S(66), r.bottom };
-            canvas.text(selected ? fonts.body_strong : fonts.body, item.name, lr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body, item.name, lr,
+                        DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
             RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
             const bool dragging = playlist_drag_active_ && !playlist_drag_youtube_ &&
                                   playlist_drag_from_ == static_cast<int>(row.playlist);
             const COLORREF grip_color =
-                dragging ? theme.accent : ((selected || hot) ? theme.text : theme.text2);
+                dragging ? theme.accent : ((selected || hot || marked) ? theme.text : theme.text2);
             const int gx = static_cast<int>(r.right) - S(19);
             const int gy = static_cast<int>(r.top + r.bottom) / 2;
             const int dot = std::max(1, S(1));
@@ -2118,26 +2151,20 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         case Row::SectionFolders:
             paint_section(r, L"MUSIC FOLDERS", hover.kind == SidebarHit::FoldersHeader, true,
                           folders_expanded_, glyph::kAdd,
-                          hover.kind == SidebarHit::AddFolder, fonts.icons);
+                          hover.kind == SidebarHit::AddFolder, fonts.icons, origin_here);
             break;
         case Row::AllTracks: {
             const bool selected = selection_.kind == SidebarSelection::AllTracks;
             const bool hot = hover.kind == SidebarHit::AllTracks;
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(7), r.left + S(6), r.bottom - S(7),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
+            const bool marked =
+                origin_here || playing_source_.kind == SidebarSelection::AllTracks;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
             canvas.text(fonts.icons, glyph::kMusicNote, gr, DT_CENTER,
-                        selected ? theme.text : theme.text2);
+                        marked ? theme.accent : (selected ? theme.text : theme.text2));
             RECT lr{ r.left + S(62), r.top, r.right - S(52), r.bottom };
-            canvas.text(selected ? fonts.body_strong : fonts.body, L"All Tracks", lr,
-                        DT_LEFT | DT_END_ELLIPSIS, theme.text);
+            canvas.text((selected || marked) ? fonts.body_strong : fonts.body, L"All Tracks", lr,
+                        DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
             RECT cr{ r.right - S(56), r.top, r.right - S(30), r.bottom };
             canvas.text(fonts.small, all_text, cr, DT_RIGHT, theme.text2);
             break;
@@ -2171,62 +2198,35 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                         : (playing_source_.kind == SidebarSelection::Child &&
                            playing_source_.root == row.root &&
                            playing_source_.child == row.child);
-            if (selected) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_selected_side(theme));
-                canvas.round_fill(r.left + S(3), r.top + S(6), r.left + S(6), r.bottom - S(6),
-                                  S(1), theme.accent);
-            } else if (hot) {
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
-            }
-
+            const bool marked = playing || origin_here;
+            paint_row_state(r, bg_right, selected, hot, marked, 6);
             if (is_root) {
                 const bool expanded = row.root < roots_.size() && roots_[row.root].expanded;
                 RECT chev{ r.left + S(20), r.top, r.left + S(40), r.bottom };
                 canvas.text(fonts.icons_small, expanded ? glyph::kChevronDown : glyph::kChevronRight,
-                            chev, DT_CENTER, theme.text2);
+                            chev, DT_CENTER, marked ? theme.accent : theme.text2);
                 RECT fg{ r.left + S(48), (r.top + r.bottom) / 2 - S(16), r.left + S(80),
                          (r.top + r.bottom) / 2 + S(16) };
                 canvas.text(fonts.icons, expanded ? glyph::kFolderOpen : glyph::kFolder, fg,
-                            DT_CENTER,
-                            playing ? theme.accent : (selected ? theme.text : theme.text2));
+                            DT_CENTER, marked ? theme.accent : (selected ? theme.text : theme.text2));
                 RECT lr{ r.left + S(88), r.top, r.right - S(10), r.bottom };
-                canvas.text((selected || playing) ? fonts.body_strong : fonts.body,
-                            roots_[row.root].name, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                canvas.text((selected || marked) ? fonts.body_strong : fonts.body,
+                            roots_[row.root].name, lr, DT_LEFT | DT_END_ELLIPSIS,
+                            marked ? theme.accent : theme.text);
             } else {
                 RECT fg{ r.left + S(64), (r.top + r.bottom) / 2 - S(16), r.left + S(96),
                          (r.top + r.bottom) / 2 + S(16) };
                 canvas.text(fonts.icons, glyph::kFolder, fg, DT_CENTER,
-                            playing ? theme.accent : (selected ? theme.text : theme.text2));
+                            marked ? theme.accent : (selected ? theme.text : theme.text2));
                 const std::wstring& name = roots_[row.root].children[row.child].name;
                 RECT lr{ r.left + S(104), r.top, r.right - S(10), r.bottom };
-                canvas.text((selected || playing) ? fonts.body_strong : fonts.body, name, lr,
-                            DT_LEFT | DT_END_ELLIPSIS, theme.text);
+                canvas.text((selected || marked) ? fonts.body_strong : fonts.body, name, lr,
+                            DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
             }
             break;
         }
         default:
             break;
-        }
-        if (vis_i == origin_row) {
-            // Persistent "playing from" marker: speaker glyph at the
-            // row's right edge (left of the count/grip zone on playlist
-            // rows, left of the action button on section headers).
-            const bool header_row =
-                row.type == Row::SectionLibrary || row.type == Row::SectionPlaylists ||
-                row.type == Row::SectionFolders || row.type == Row::SectionMyRadios ||
-                row.type == Row::SectionRecent || row.type == Row::SectionCountries ||
-                row.type == Row::SectionCategories || row.type == Row::SectionYouTube ||
-                row.type == Row::SectionFavs;
-            const bool playlist_row =
-                row.type == Row::PlaylistRow || row.type == Row::YouTubePlaylistRow;
-            const int mx = header_row    ? r.right - S(52)
-                           : playlist_row ? r.right - S(82)
-                                          : r.right - S(26);
-            const int mid = (r.top + r.bottom) / 2;
-            RECT mr{ mx, mid - S(8), mx + S(16), mid + S(8) };
-            canvas.text(fonts.icons_small, glyph::kVolume, mr, DT_CENTER, theme.accent);
         }
     }
 

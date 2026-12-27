@@ -67,7 +67,14 @@ const bool kColumnRight[COL_COUNT] = {
 // Fixed logical widths for the non-flexible columns; #, Duration, Format,
 // Bitrate and Size stay readable while Title/Artist/Album/Path share the rest.
 const int kFixedLogical[COL_COUNT] = { 48, 0, 0, 0, 58, 56, 72, 72, 0 };
-const int kFlexWeight[COL_COUNT] = { 0, 30, 22, 20, 0, 0, 0, 0, 28 };
+// Flex shares: Title gets the bulk, Album next, Path last (Artist is hidden
+// by default and shares the remaining space when enabled).
+const int kFlexWeight[COL_COUNT] = { 0, 40, 18, 24, 0, 0, 0, 0, 20 };
+// Minimum flex width (logical) the Title/Album/Path columns keep before the
+// low-priority technical columns drop out of the narrow layout (persisted
+// mask untouched).
+constexpr int kMinFlexReadableLogical = 430;
+const int kResponsiveDropOrder[] = { COL_SIZE, COL_BITRATE, COL_FORMAT };
 
 } // namespace
 
@@ -251,7 +258,7 @@ void TrackList::resize_column_to_px(int column, int pixel_width)
     const int like_anchor = column_visible(COL_DURATION) ? COL_DURATION
                             : column_visible(COL_FORMAT)   ? COL_FORMAT
                                                            : -1;
-    const int like_spacer = like_anchor >= 0 ? sy(28) : 0;
+    const int like_spacer = like_anchor >= 0 ? like_spacer_px() : 0;
     const int avail = std::max(1, right - left - like_spacer);
 
     const int min_logical = 28;
@@ -490,7 +497,38 @@ void TrackList::set_hide_playlist_column(bool hide)
     relayout();
 }
 
+double TrackList::layout_scale() const
+{
+    return static_cast<double>(dpi_) * font_scale_ / 96.0;
+}
+
+int TrackList::like_size_px() const
+{
+    return std::max(1, static_cast<int>(std::lround(20.0 * layout_scale())));
+}
+
+int TrackList::like_gap_px() const
+{
+    return std::max(1, static_cast<int>(std::lround(8.0 * layout_scale())));
+}
+
+int TrackList::like_spacer_px() const
+{
+    // Spacer = box + gap from the same rounding so the anchor box's left edge
+    // lands exactly on the previous column's right edge (never inside it).
+    return like_size_px() + like_gap_px();
+}
+
 bool TrackList::column_visible(int column) const
+{
+    if (column < 0 || column >= COL_COUNT)
+        return false;
+    if ((compact_hidden_mask_ & (1u << static_cast<unsigned>(column))) != 0)
+        return false;
+    return column_base_visible(column);
+}
+
+bool TrackList::column_base_visible(int column) const
 {
     if (list_mode_)
         return column == COL_TITLE;
@@ -545,15 +583,17 @@ void TrackList::relayout()
 
     for (int i = 0; i < COL_COUNT; ++i)
         columns_[i] = RECT{};
+    compact_hidden_mask_ = 0;
 
-    // Fixed Liked-indicator anchor: a sy(28) spacer (20px box + 8px gap)
-    // sits immediately before Duration (else Format; else no spacer and
-    // the indicator falls back to the right edge). Columns share the
-    // remaining width; the spacer is inserted where they are assigned.
+    // Fixed Liked-indicator anchor: a spacer (20px box + 8px gap, same
+    // scale rounding as like_button_rect) sits immediately before Duration
+    // (else Format; else no spacer and the indicator falls back to the right
+    // edge). Columns share the remaining width; the spacer is inserted where
+    // they are assigned.
     const int like_anchor = column_visible(COL_DURATION) ? COL_DURATION
                             : column_visible(COL_FORMAT)   ? COL_FORMAT
                                                            : -1;
-    const int like_spacer = like_anchor >= 0 ? sy(28) : 0;
+    const int like_spacer = like_anchor >= 0 ? like_spacer_px() : 0;
     const int left = bounds_.left + MulDiv(12, dpi_, 96);
     const int right = bounds_.right - gutter_ - MulDiv(12, dpi_, 96);
     const int avail = right - left - like_spacer;
@@ -670,6 +710,35 @@ void TrackList::relayout()
         return std::max(scaled, need + pad);
     };
     auto weight_for = [&](int i) -> int { return kFlexWeight[i]; };
+
+    // Responsive column priority: when the pane is too narrow for all fixed
+    // columns plus a readable Title/Album/Path share, low-priority technical
+    // columns drop out of the layout in order (Size, Bitrate, Format) without
+    // touching the persisted visibility mask. The anchor column (Duration,
+    // else Format) never drops; radio/list modes keep their own column sets.
+    if (!radio_mode_ && !list_mode_) {
+        long fixed_total = 0;
+        int flex_count = 0;
+        for (int i = 0; i < ncols; ++i) {
+            if (!column_visible(i))
+                continue;
+            if (weight_for(i) > 0)
+                ++flex_count;
+            else
+                fixed_total += fixed_for(i);
+        }
+        const int min_flex = sy(kMinFlexReadableLogical);
+        if (flex_count > 0) {
+            for (int c : kResponsiveDropOrder) {
+                if (avail - fixed_total >= min_flex)
+                    break;
+                if (!column_visible(c) || c == like_anchor)
+                    continue;
+                compact_hidden_mask_ |= (1u << static_cast<unsigned>(c));
+                fixed_total -= fixed_for(c);
+            }
+        }
+    }
 
     long fixed_total = 0;
     long weight_total = 0;
@@ -1004,8 +1073,7 @@ RECT TrackList::like_button_rect(int row) const
     if (display < 0 || display < first_row_ || display >= first_row_ + visible_rows())
         return RECT{};
     const int y0 = rows.top + (display - first_row_) * row_h_;
-    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
-    const int size = std::max(1, static_cast<int>(std::lround(20.0 * scale)));
+    const int size = like_size_px();
     // Fixed anchor: 8px (scaled) left of the Duration column (else
     // Format). No anchor column visible -> right-edge fallback.
     const int anchor = column_visible(COL_DURATION) ? COL_DURATION
@@ -1013,8 +1081,7 @@ RECT TrackList::like_button_rect(int row) const
                                                       : -1;
     int right;
     if (anchor >= 0 && columns_[anchor].right > columns_[anchor].left) {
-        right = columns_[anchor].left -
-                std::max(1, static_cast<int>(std::lround(8.0 * scale)));
+        right = columns_[anchor].left - like_gap_px();
     } else {
         const int gutter_left = bounds_.right - gutter_;
         right = gutter_left - MulDiv(14, dpi_, 96);

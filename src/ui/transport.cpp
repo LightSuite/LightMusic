@@ -147,6 +147,11 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::Shuffle;
     if (point_in(rc_repeat_, pt))
         return TransportControl::Repeat;
+    // The "Up next" line is clickable only when it is actually painted
+    // (error/status notes take the info line instead).
+    if (!state.up_next.empty() && state.error.empty() && state.status.empty() &&
+        point_in(rc_info_, pt))
+        return TransportControl::UpNext;
     if (!player_mode_ && point_in(rc_queue_, pt))
         return TransportControl::Queue;
     if (point_in(rc_volume_icon_, pt))
@@ -358,6 +363,11 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     }
 
     std::wstring info_text = state.info_line;
+    if (!state.up_next.empty()) {
+        info_text = state.up_next;
+        if (!state.info_line.empty())
+            info_text += L" \u00B7 " + state.info_line;
+    }
     bool artist_inline = false;
     {
         const int avail = title_area.right - title_area.left;
@@ -376,6 +386,8 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                     // Larger font sizes: keep the title readable and move the
                     // artist onto the info line with the format details.
                     info_text = state.now_artist;
+                    if (!state.up_next.empty())
+                        info_text += L" \u00B7 " + state.up_next;
                     if (!state.info_line.empty())
                         info_text += L" \u00B7 " + state.info_line;
                 }

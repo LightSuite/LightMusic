@@ -29,6 +29,7 @@
 #include "decoder_internal.h"
 #include "format.h"
 #include "options_dialog.h"
+#include "playlist_prompt.h"
 #include "radio_browser.h"
 #include "shell_integration.h"
 #include "scan.h"
@@ -880,6 +881,10 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
             apply_restored_origin(session);
         }
     }
+    // DEV instances are for parallel testing: always start near-silent so a
+    // stray play is never heard over the installed app.
+    if (lm_dev_mode())
+        settings_.volume = 1;
     player_.set_volume(volume_gain_from_percent(settings_.volume, settings_.log_volume));
     player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
     volume_before_mute_ = settings_.volume > 0 ? settings_.volume : kVolumeDefault;
@@ -889,7 +894,9 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
         reset_explorer_location();
     recompute_view();
     lightapo_ = lightapo_query();
-    lightlink_ready_ = lightlink_init("music") != 0;
+    // DEV runs beside the installed app: LightLink state/commands are shared
+    // under one key, so a DEV instance must not publish or consume them.
+    lightlink_ready_ = !lm_dev_mode() && lightlink_init("music") != 0;
 
     main_window_.create(this, instance_);
     if (!main_window_.hwnd())
@@ -904,7 +911,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     if (settings_.shortcut_desktop)
         shell_integration::apply_shortcut(false, true);
     shell_integration::ensure_openwith_registration();
-    {
+    if (!lm_dev_mode()) {
         // Installer opt-in: seed default associations on first launch
         // after install (flag dropped by setup, consumed once here). The
         // flag file cannot be deleted unelevated under Program Files, so
@@ -962,10 +969,15 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
             }
         }
     }
-    if (HWND hwnd = main_window_.hwnd()) {
-        RegisterHotKey(hwnd, kHotkeyPlayPause, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE);
-        RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);
-        RegisterHotKey(hwnd, kHotkeyPrev, MOD_NOREPEAT, VK_MEDIA_PREV_TRACK);
+    // DEV registers no global media keys: the installed app keeps owning
+    // play/pause/next/prev (Windows media controls included) while the
+    // sandbox runs beside it for testing.
+    if (!lm_dev_mode()) {
+        if (HWND hwnd = main_window_.hwnd()) {
+            RegisterHotKey(hwnd, kHotkeyPlayPause, MOD_NOREPEAT, VK_MEDIA_PLAY_PAUSE);
+            RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);
+            RegisterHotKey(hwnd, kHotkeyPrev, MOD_NOREPEAT, VK_MEDIA_PREV_TRACK);
+        }
     }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
@@ -1228,7 +1240,10 @@ void App::show_options_dialog()
     HWND hwnd = main_window_.hwnd();
     if (!hwnd)
         return;
-    if (HWND existing = FindWindowW(L"LightMusic.OptionsWindow", nullptr)) {
+    if (HWND existing =
+            FindWindowW(lm_dev_mode() ? L"LightMusic-DEV.OptionsWindow"
+                                      : L"LightMusic.OptionsWindow",
+                        nullptr)) {
         ShowWindow(existing, SW_SHOWNORMAL);
         SetForegroundWindow(existing);
         return;
@@ -1260,6 +1275,10 @@ void App::show_options_dialog()
             apply_tray_visibility();
         if (old.cue_import_mode != next.cue_import_mode)
             rescan(); // segment expansion changes with the mode
+        if (old.autoplay_youtube && !next.autoplay_youtube) {
+            clear_autoplay_recommendations(); // OFF drops pending recommendations
+            main_window_.on_queue_changed();
+        }
         const bool audio_changed =
             old.log_volume != next.log_volume || old.fade_enabled != next.fade_enabled ||
             old.fade_seconds != next.fade_seconds ||
@@ -1287,7 +1306,7 @@ void App::apply_tray_visibility()
             tray_.add(hwnd,
                       main_window_.tray_icon() ? main_window_.tray_icon()
                                                 : LoadIconW(instance_, MAKEINTRESOURCEW(101)),
-                      L"LightMusic");
+                      lm_dev_mode() ? L"LightMusic (DEV)" : L"LightMusic");
         }
     } else if (tray_.added()) {
         tray_.remove();
@@ -2006,9 +2025,9 @@ SidebarSelection App::derive_origin_selection(const TabViewMemory& memory) const
     return sel;
 }
 
-void App::capture_queue_origin()
+void App::capture_queue_origin(const TabViewMemory* origin_override)
 {
-    queue_origin_view_ = capture_current_view();
+    queue_origin_view_ = origin_override ? *origin_override : capture_current_view();
     queue_origin_selection_ = derive_origin_selection(queue_origin_view_);
     has_queue_origin_ = true;
 }
@@ -2071,10 +2090,12 @@ bool App::restore_view_memory(const TabViewMemory& memory)
         break;
     }
     case TabViewKind::RadioSearch:
+        if (memory.query.empty())
+            return false;
         if (radio_query_ == memory.query)
             restore_radio_search();
-        else
-            start_radio_search(memory.query);
+        else if (!start_radio_search(memory.query))
+            return false;
         break;
     case TabViewKind::YTPlaylist:
         if (memory.playlist_index < 0 ||
@@ -2092,10 +2113,13 @@ bool App::restore_view_memory(const TabViewMemory& memory)
         youtube_search_kind_ =
             memory.kind == TabViewKind::YTSongsSearch ? YouTubeSearchKind::Songs
                                                       : YouTubeSearchKind::Playlists;
-        if (youtube_query_ == memory.query)
+        if (memory.query.empty()) {
+            open_youtube_search();
+        } else if (youtube_query_ == memory.query) {
             restore_youtube_search();
-        else
-            start_youtube_search(memory.query);
+        } else if (!start_youtube_search(memory.query)) {
+            open_youtube_search();
+        }
         break;
     }
     if (!memory.explorer_root.empty() && settings_.explorer_view &&
@@ -2122,10 +2146,74 @@ std::wstring App::queue_header_title() const
     return L"Queue · " + queue_origin_view_.title;
 }
 
-void App::restore_queue_origin_view()
+bool App::origin_view_resolvable(const TabViewMemory& memory) const
 {
-    if (has_queue_origin_)
-        restore_view_memory(queue_origin_view_);
+    switch (memory.kind) {
+    case TabViewKind::None:
+        return false;
+    case TabViewKind::SavedPlaylist:
+        return memory.playlist_index >= 0 &&
+               static_cast<size_t>(memory.playlist_index) < saved_playlists_.size();
+    case TabViewKind::YTPlaylist:
+        return memory.playlist_index >= 0 &&
+               static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size();
+    case TabViewKind::SmartGroup:
+        return !smart_group_tracks(static_cast<SmartGroupKind>(memory.smart_kind),
+                                   memory.smart_name, memory.smart_artist)
+                    .empty();
+    case TabViewKind::RadioGroup: {
+        for (const RadioCategory& category : radio_catalog()) {
+            if (category.id == memory.radio_group_id)
+                return true;
+        }
+        return false;
+    }
+    case TabViewKind::RadioSearch:
+        // Only the cached search still active: never trigger a fresh fetch.
+        return radio_query_ == memory.query && !memory.query.empty();
+    case TabViewKind::YTSongsSearch:
+    case TabViewKind::YTPlaylistsSearch:
+        // Only the cached in-memory results of the same query/kind.
+        return youtube_query_ == memory.query && !memory.query.empty() &&
+               static_cast<int>(youtube_search_kind_) == memory.search_kind;
+    case TabViewKind::AllTracks:
+    case TabViewKind::Folder:
+    case TabViewKind::SmartList:
+    case TabViewKind::RadioCatalog:
+    case TabViewKind::RadioUser:
+    case TabViewKind::YTPreview:
+    case TabViewKind::CollectionList:
+        return true;
+    }
+    return false;
+}
+
+bool App::can_go_to_playing_origin() const
+{
+    if (!has_queue_origin_ || !origin_view_resolvable(queue_origin_view_))
+        return false;
+    if (radio_active_)
+        return !radio_track_.path.empty();
+    return !queue_.empty() && queue_.current_index() >= 0;
+}
+
+const wchar_t* App::go_to_playing_origin_label() const
+{
+    // F5: one label for every source/view kind; hidden without a resolvable origin.
+    return can_go_to_playing_origin() ? L"Go to song" : nullptr;
+}
+
+bool App::queue_origin_view_is_current() const
+{
+    return has_queue_origin_ &&
+           tab_view_equal(capture_current_view(), queue_origin_view_);
+}
+
+bool App::restore_queue_origin_view()
+{
+    if (!has_queue_origin_ || !origin_view_resolvable(queue_origin_view_))
+        return false;
+    return restore_view_memory(queue_origin_view_);
 }
 
 void App::switch_view(ViewStateSpec spec)
@@ -3029,26 +3117,34 @@ void App::ensure_youtube_library(int index)
 }
 
 bool App::launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
-                                int replace_index, bool save, bool open_after)
+                                int replace_index, bool save, bool open_after, bool autoplay,
+                                int playlist_limit)
 {
     auto state = std::make_shared<YouTubePendingImport>();
     state->id = playlist_id;
     state->replace_index = replace_index;
     state->save = save;
     state->open_after = open_after;
+    state->autoplay = autoplay;
+    // Autoplay playlist ids are the mix id itself: RD<videoId>.
+    state->autoplay_for =
+        autoplay && playlist_id.size() > 2 ? playlist_id.substr(2) : std::wstring();
+    state->autoplay_seed_title = autoplay ? autoplay_pending_title_ : std::wstring();
     youtube_imports_.push_back(state);
-    status_error_.clear();
-    if (find_ytdlp_path().empty())
-        status_note_ = L"Setting up YouTube support...";
-    else
-        status_note_ =
-            replace_index >= 0 ? L"Refreshing YouTube playlist..." : L"Loading YouTube playlist...";
-    main_window_.invalidate_transport();
-    std::thread([state, url, playlist_id]() {
+    if (!autoplay) {
+        status_error_.clear();
+        if (find_ytdlp_path().empty())
+            status_note_ = L"Setting up YouTube support...";
+        else
+            status_note_ = replace_index >= 0 ? L"Refreshing YouTube playlist..."
+                                              : L"Loading YouTube playlist...";
+        main_window_.invalidate_transport();
+    }
+    std::thread([state, url, playlist_id, playlist_limit]() {
         std::wstring title;
         std::vector<YouTubeEntry> entries;
         std::wstring error;
-        const bool ok = fetch_youtube_listing(url, title, entries, error);
+        const bool ok = fetch_youtube_listing(url, title, entries, error, playlist_limit);
         std::lock_guard<std::mutex> lock(state->mutex);
         if (ok) {
             state->playlist.id = playlist_id;
@@ -3597,10 +3693,30 @@ int App::remove_youtube_playlists(const std::vector<int>& indices)
         ++it;
     }
 
+    // Keep the queue-origin view pointing at the same playlist (or drop it
+    // when that playlist itself was removed) so "Go to song" can never
+    // resolve to a different playlist after index shifts.
+    bool origin_removed = false;
+    int origin_shift = 0;
+    if (queue_origin_view_.kind == TabViewKind::YTPlaylist) {
+        for (size_t pos : remove) {
+            if (static_cast<int>(pos) == queue_origin_view_.playlist_index)
+                origin_removed = true;
+            else if (static_cast<int>(pos) < queue_origin_view_.playlist_index)
+                ++origin_shift;
+        }
+    }
     for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
         youtube_playlists_.erase(
             youtube_playlists_.begin() +
             static_cast<std::vector<YouTubePlaylist>::difference_type>(*it));
+    }
+    if (origin_removed) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    } else if (origin_shift > 0) {
+        queue_origin_view_.playlist_index -= origin_shift;
     }
     save_youtube_playlists(youtube_playlists_);
     if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_) {
@@ -4114,6 +4230,13 @@ void App::play_radio_station(const Track& station)
     if (station.path.empty())
         return;
     play_radio_context(std::vector<Track>{ station }, 0, false);
+}
+
+void App::play_liked_radios()
+{
+    if (radio_user_tracks_.empty())
+        return;
+    play_radio_context(radio_user_tracks_, 0, true, L"Liked Radios");
 }
 
 void App::play_radio_context(const std::vector<Track>& stations, int current,
@@ -4960,7 +5083,15 @@ void App::play_smart_group(SmartGroupKind kind, const std::wstring& name,
     }
     if (indices.empty())
         return;
-    play_snapshot_tracks(library_.snapshot(), indices, 0);
+    TabViewMemory origin;
+    origin.kind = TabViewKind::SmartGroup;
+    origin.smart_kind = static_cast<int>(kind);
+    origin.smart_name = name;
+    origin.smart_artist = kind == SmartGroupKind::Album ? artist : std::wstring();
+    origin.title = kind == SmartGroupKind::Album && !artist.empty()
+                       ? name + L" \u00B7 " + artist
+                       : name;
+    play_snapshot_tracks(library_.snapshot(), indices, 0, &origin);
 }
 
 void App::add_smart_group_to_queue(SmartGroupKind kind, const std::wstring& name,
@@ -5803,10 +5934,30 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
     removed_names.reserve(remove.size());
     for (size_t pos : remove)
         removed_names.push_back(saved_playlists_[pos].name);
+    // Keep the queue-origin view pointing at the same playlist (or drop it
+    // when that playlist itself was removed) so "Go to song" can never
+    // resolve to a different playlist after index shifts.
+    bool origin_removed = false;
+    int origin_shift = 0;
+    if (queue_origin_view_.kind == TabViewKind::SavedPlaylist) {
+        for (size_t pos : remove) {
+            if (static_cast<int>(pos) == queue_origin_view_.playlist_index)
+                origin_removed = true;
+            else if (static_cast<int>(pos) < queue_origin_view_.playlist_index)
+                ++origin_shift;
+        }
+    }
     for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
         saved_playlists_.erase(
             saved_playlists_.begin() +
             static_cast<std::vector<SavedPlaylist>::difference_type>(*it));
+    }
+    if (origin_removed) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    } else if (origin_shift > 0) {
+        queue_origin_view_.playlist_index -= origin_shift;
     }
     for (const std::wstring& name : removed_names)
         delete_playlist(name);
@@ -5923,7 +6074,11 @@ void App::play_saved_playlist(int index)
     std::vector<Track> items = saved_playlists_[static_cast<size_t>(index)].tracks;
     if (items.empty())
         return;
-    play_tracks(std::move(items), 0);
+    TabViewMemory origin;
+    origin.kind = TabViewKind::SavedPlaylist;
+    origin.playlist_index = index;
+    origin.title = saved_playlists_[static_cast<size_t>(index)].name;
+    play_tracks(std::move(items), 0, &origin);
 }
 
 void App::play_folder(const std::wstring& folder)
@@ -5997,8 +6152,8 @@ void App::export_saved_playlist_dialog(int index)
     if (target.empty())
         return;
     if (!export_playlist_m3u8(target, playlist.tracks)) {
-        MessageBoxW(owner, L"The playlist could not be exported to the selected location.",
-                    L"Export M3U8", MB_OK | MB_ICONWARNING);
+        error_dialog(owner, theme_, L"Export M3U8",
+                     L"The playlist could not be exported to the selected location.");
     }
 }
 
@@ -6070,8 +6225,8 @@ void App::import_saved_playlist_dialog()
     if (imported_names.empty()) {
         if (!active_name.empty())
             main_window_.on_saved_playlists_changed();
-        MessageBoxW(owner, L"None of the selected playlists could be imported.", L"Import M3U8",
-                    MB_OK | MB_ICONWARNING);
+        error_dialog(owner, theme_, L"Import M3U8",
+                     L"None of the selected playlists could be imported.");
         return;
     }
     if (!settings_.saved_playlist_order.empty()) {
@@ -6167,6 +6322,8 @@ bool App::play_current(bool from_error_skip)
     }
     status_error_.clear();
     last_player_error_.clear();
+    if (is_youtube_track_path(track->path))
+        record_autoplay_played(youtube_video_id_from_path(track->path));
     if (is_youtube_track_path(track->path)) {
         const std::wstring id = youtube_video_id_from_path(track->path);
         if (dead_youtube_ids_.count(id) && find_cached_youtube_file(id).empty()) {
@@ -6464,7 +6621,7 @@ void App::play_visible_row(int row)
         const std::vector<Track>& tracks = active_tracks();
         if (index >= tracks.size())
             return;
-        if (view_mode_ == ViewMode::RadioSearch) {
+        if (view_mode_ == ViewMode::RadioSearch || radio_view_user_) {
             play_radio_station(tracks[index]);
             return;
         }
@@ -6637,7 +6794,8 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
     play_snapshot_tracks(snapshot, indices, current);
 }
 
-void App::play_tracks(std::vector<Track> items, int current)
+void App::play_tracks(std::vector<Track> items, int current,
+                      const TabViewMemory* origin_override)
 {
     if (items.empty())
         return;
@@ -6645,7 +6803,8 @@ void App::play_tracks(std::vector<Track> items, int current)
     radio_active_ = false;
     radio_group_queue_ = false;
     clear_pending_theme_queue(); // playing themes replaces the radio context
-    capture_queue_origin();
+    clear_autoplay_recommendations(); // a fresh user queue drops the old mix
+    capture_queue_origin(origin_override);
     queue_title_.clear();
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
@@ -6659,7 +6818,8 @@ void App::play_tracks(std::vector<Track> items, int current)
 }
 
 void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
-                               const std::vector<uint32_t>& indices, int current)
+                               const std::vector<uint32_t>& indices, int current,
+                               const TabViewMemory* origin_override)
 {
     if (!snapshot || snapshot->empty() || indices.empty())
         return;
@@ -6676,7 +6836,8 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     radio_active_ = false;
     radio_group_queue_ = false;
     clear_pending_theme_queue(); // playing themes replaces the radio context
-    capture_queue_origin();
+    clear_autoplay_recommendations(); // a fresh user queue drops the old mix
+    capture_queue_origin(origin_override);
     // The queue header names its context (playlist/group/view title).
     queue_title_.clear();
     switch (view_mode_) {
@@ -6752,7 +6913,19 @@ void App::explorer_play_all(const std::wstring& folder_path)
     const std::vector<uint32_t> indices = track_indices_under_folder(*snapshot, folder_path);
     if (indices.empty())
         return;
-    play_snapshot_tracks(snapshot, indices, 0);
+    const std::wstring normalized = normalize_root(folder_path);
+    if (normalized.empty())
+        return;
+    TabViewMemory origin;
+    origin.kind = TabViewKind::Folder;
+    origin.root_id = find_root_for_path(normalized);
+    origin.folder_prefix = normalized;
+    if (origin.folder_prefix.back() != L'\\' && origin.folder_prefix.back() != L'/')
+        origin.folder_prefix.push_back(L'\\');
+    origin.title = path_display_name(normalized);
+    if (origin.title.empty())
+        origin.title = origin.folder_prefix;
+    play_snapshot_tracks(snapshot, indices, 0, &origin);
 }
 
 void App::play_queue_row(int row)
@@ -7030,6 +7203,11 @@ void App::remove_queue_row(int row)
     const bool was_active =
         !radio_active_ && player_.info_fast().state != PlayerState::Stopped;
     queue_.remove_at(static_cast<size_t>(row));
+    if (queue_.empty()) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    }
     update_current_row();
     if (was_current && was_active) {
         if (queue_.has_current())
@@ -7050,6 +7228,11 @@ void App::clear_queue()
     clear_pending_theme_queue();
     queue_title_.clear();
     queue_.clear();
+    // The queue origin lasts exactly as long as the queue itself.
+    has_queue_origin_ = false;
+    queue_origin_view_ = TabViewMemory{};
+    queue_origin_selection_ = SidebarSelection{};
+    clear_autoplay_recommendations(); // Clear drops the autoplay section too
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
     if (!was_radio) {
@@ -7062,6 +7245,100 @@ void App::clear_queue()
     update_current_row();
     main_window_.on_queue_changed();
     save_session_now();
+}
+
+bool App::autoplay_row_is_liked(size_t index) const
+{
+    const Track* track = autoplay_track_at(index);
+    return track && is_track_liked(*track);
+}
+
+void App::clear_autoplay_recommendations()
+{
+    recommended_.clear();
+    autoplay_seed_title_.clear();
+    autoplay_failed_for_.clear();
+    autoplay_waiting_ = false;
+    ++recommended_revision_;
+}
+
+void App::record_autoplay_played(const std::wstring& video_id)
+{
+    if (video_id.empty())
+        return;
+    const auto it = std::find(autoplay_played_.begin(), autoplay_played_.end(), video_id);
+    if (it != autoplay_played_.end())
+        autoplay_played_.erase(it);
+    autoplay_played_.push_back(video_id);
+    while (autoplay_played_.size() > 50)
+        autoplay_played_.pop_front();
+}
+
+int App::promote_autoplay_row(int index, bool play_now)
+{
+    if (radio_active_ || index < 0 || static_cast<size_t>(index) >= recommended_.size())
+        return -1;
+    const Track track = recommended_[static_cast<size_t>(index)]; // copy before mutating
+    recommended_.erase(recommended_.begin() + index);
+    ++recommended_revision_;
+    clear_playlist_order_backup();
+    queue_.append(track);
+    const int queue_row = static_cast<int>(queue_.size()) - 1;
+    if (play_now) {
+        ++user_play_generation_;
+        queue_.set_shuffle(settings_.shuffle);
+        queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+        queue_.set_current(queue_row);
+        update_current_row();
+        play_current();
+    }
+    after_queue_changed();
+    return queue_row;
+}
+
+void App::play_autoplay_row(int index)
+{
+    promote_autoplay_row(index, true);
+}
+
+void App::discard_autoplay_row(int index)
+{
+    if (index < 0 || static_cast<size_t>(index) >= recommended_.size())
+        return;
+    const std::wstring id =
+        youtube_video_id_from_path(recommended_[static_cast<size_t>(index)].path);
+    if (!id.empty()) {
+        const auto it = std::find(autoplay_discarded_.begin(), autoplay_discarded_.end(), id);
+        if (it != autoplay_discarded_.end())
+            autoplay_discarded_.erase(it);
+        autoplay_discarded_.push_back(id);
+        while (autoplay_discarded_.size() > 200)
+            autoplay_discarded_.pop_front();
+    }
+    recommended_.erase(recommended_.begin() + index);
+    ++recommended_revision_;
+    main_window_.on_queue_changed();
+}
+
+void App::set_autoplay_enabled(bool on)
+{
+    settings_.autoplay_youtube = on;
+    save_settings_now();
+    if (!on)
+        clear_autoplay_recommendations(); // OFF drops pending recommendations only
+    main_window_.on_queue_changed();
+    main_window_.invalidate_transport();
+}
+
+void App::show_queue_sidebar()
+{
+    if (!settings_.playlist_sidebar && !settings_.player_mode) {
+        settings_.playlist_sidebar = true;
+        save_settings_now();
+    }
+    main_window_.on_queue_changed();
+    if (queue_.has_current())
+        main_window_.reveal_playlist_track(queue_.current_index());
 }
 
 void App::toggle_play_pause()
@@ -7101,6 +7378,40 @@ void App::toggle_play_pause()
     }
 }
 
+// Generates/replenishes YouTube autoplay recommendations (a list separate
+// from the user's queue) while a YouTube track plays. Polled from on_timer;
+// idempotent via autoplay_pending_for_. One fetch per seed track: a failed
+// or empty fetch is not retried until the seed (playing track) changes.
+void App::maybe_start_autoplay_prefetch(bool force)
+{
+    if (!settings_.autoplay_youtube || radio_active_ || !autoplay_pending_for_.empty())
+        return;
+    if (queue_.repeat() != RepeatMode::Off)
+        return;
+    // Timer-driven generation only while actually playing/paused; the
+    // natural queue end (force) is already stopped by definition.
+    if (!force && player_.info_fast().state == PlayerState::Stopped)
+        return;
+    if (recommended_.size() > 5)
+        return; // replenish threshold: top up only when few remain
+    const Track* track = queue_.current();
+    if (!track || !is_youtube_track_path(track->path))
+        return;
+    const std::wstring id = youtube_video_id_from_path(track->path);
+    if (id == autoplay_failed_for_)
+        return;
+    if (!autoplay_failed_for_.empty())
+        autoplay_failed_for_.clear();
+    const std::wstring url = youtube_mix_url(id);
+    if (url.empty())
+        return;
+    autoplay_pending_for_ = id;
+    autoplay_pending_title_ = track_display_title(*track);
+    // One batch: fetch 21 mix entries (the first is usually the seed track
+    // itself, filtered out later) instead of enumerating the whole mix.
+    launch_youtube_import(url, L"RD" + id, -1, false, false, true, 21);
+}
+
 // Advances the queue (natural track end or manual Next) and plays the new
 // current track, or stops cleanly at the end of the queue.
 void App::advance_and_play(bool natural_end)
@@ -7108,6 +7419,21 @@ void App::advance_and_play(bool natural_end)
     if (queue_.advance(natural_end)) {
         play_current();
         return;
+    }
+    if (settings_.autoplay_youtube && !radio_active_ && !recommended_.empty()) {
+        promote_autoplay_row(0, true);
+        return;
+    }
+    if (natural_end && settings_.autoplay_youtube && !radio_active_) {
+        maybe_start_autoplay_prefetch(true);
+        if (!autoplay_pending_for_.empty()) {
+            autoplay_waiting_ = true;
+            autoplay_generation_ = user_play_generation_;
+            status_error_.clear();
+            status_note_ = L"Loading recommendations...";
+            main_window_.on_playback_changed();
+            return;
+        }
     }
     cancel_pending_playback();
     player_.stop();
@@ -7183,6 +7509,9 @@ void App::next_track()
         radio_active_ = false;
         radio_group_queue_ = false;
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         status_error_.clear();
         status_note_.clear();
         update_current_row();
@@ -7215,6 +7544,9 @@ void App::prev_track()
         radio_active_ = false;
         radio_group_queue_ = false;
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         status_error_.clear();
         status_note_.clear();
         update_current_row();
@@ -7252,6 +7584,9 @@ void App::stop_playback()
     was_active_ = false;
     if (was_radio && !was_group_queue) {
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         main_window_.on_queue_changed();
     }
     update_current_row();
@@ -7288,6 +7623,10 @@ void App::persist_session()
 void App::set_volume(int volume, bool save)
 {
     volume = std::clamp(volume, 0, 100);
+    // DEV sandbox: volume is hard-capped at 1 no matter which surface
+    // (slider, wheel, mute restore, keyboard) asks for more.
+    if (lm_dev_mode())
+        volume = std::min(volume, 1);
     settings_.volume = volume;
     if (volume > 0)
         volume_before_mute_ = volume;
@@ -7744,6 +8083,9 @@ void App::drain_youtube_imports()
         bool ok = false;
         bool save = true;
         bool open_after = true;
+        bool autoplay = false;
+        std::wstring autoplay_for;
+        std::wstring autoplay_seed_title;
         int replace_index = -1;
         YouTubePlaylist playlist;
         std::wstring error;
@@ -7756,11 +8098,87 @@ void App::drain_youtube_imports()
             ok = state->ok;
             save = state->save;
             open_after = state->open_after;
+            autoplay = state->autoplay;
+            autoplay_for = state->autoplay_for;
+            autoplay_seed_title = state->autoplay_seed_title;
             replace_index = state->replace_index;
             playlist = std::move(state->playlist);
             error = std::move(state->error);
         }
         it = youtube_imports_.erase(it);
+        if (autoplay) {
+            const bool waiting = autoplay_waiting_;
+            const uint64_t generation = autoplay_generation_;
+            autoplay_waiting_ = false;
+            if (autoplay_pending_for_ == autoplay_for) {
+                autoplay_pending_for_.clear();
+                autoplay_pending_title_.clear();
+            }
+            status_note_.clear();
+            const bool generation_ok = !waiting || generation == user_play_generation_;
+            // Stale continuations (user moved on, autoplay off, radio) are
+            // dropped instead of hijacking the current queue.
+            const bool context_ok =
+                generation_ok && settings_.autoplay_youtube && !radio_active_;
+            auto stop_clean = [this]() {
+                cancel_pending_playback();
+                player_.stop();
+                player_.set_next_file(std::wstring());
+                was_active_ = false;
+                update_current_row();
+                main_window_.on_playback_changed();
+                save_session_now();
+            };
+            if (!ok || playlist.entries.empty()) {
+                autoplay_failed_for_ = autoplay_for;
+                if (waiting && generation_ok)
+                    stop_clean();
+                continue;
+            }
+            if (!context_ok) {
+                if (waiting && !generation_ok)
+                    autoplay_failed_for_ = autoplay_for;
+                continue;
+            }
+            std::unordered_set<std::wstring> excluded;
+            excluded.insert(autoplay_for);
+            for (const Track& queued : queue_.materialize()) {
+                if (is_youtube_track_path(queued.path))
+                    excluded.insert(youtube_video_id_from_path(queued.path));
+            }
+            for (const Track& pending : recommended_) {
+                if (is_youtube_track_path(pending.path))
+                    excluded.insert(youtube_video_id_from_path(pending.path));
+            }
+            for (const std::wstring& played : autoplay_played_)
+                excluded.insert(played);
+            for (const std::wstring& dropped : autoplay_discarded_)
+                excluded.insert(dropped);
+            const std::vector<YouTubeEntry> additions =
+                autoplay_continuation_entries(playlist.entries, excluded);
+            if (additions.empty())
+                autoplay_failed_for_ = autoplay_for;
+            const size_t room = recommended_.size() < 20 ? 20 - recommended_.size() : 0;
+            size_t added = 0;
+            for (const YouTubeEntry& entry : additions) {
+                if (added >= room)
+                    break;
+                recommended_.push_back(youtube_entry_to_track(entry, playlist.title));
+                ++added;
+            }
+            if (added > 0) {
+                autoplay_seed_title_ = autoplay_seed_title;
+                ++recommended_revision_;
+                main_window_.on_queue_changed();
+            }
+            if (waiting && player_.info_fast().state != PlayerState::Playing) {
+                if (!recommended_.empty())
+                    promote_autoplay_row(0, true);
+                else
+                    stop_clean();
+            }
+            continue;
+        }
         if (!ok || playlist.entries.empty()) {
             youtube_pending_play_ = false;
             youtube_pending_queue_ = false;
@@ -8366,8 +8784,11 @@ void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fa
     // once here instead of on every transport paint.
     const PlayerInfo info = player_.info();
     cached_transport_.now_title = track_display_title(track);
-    cached_transport_.now_artist = track_display_artist(track);
-    cached_transport_.now_album = track_display_album(track);
+    // Queue-style strings: no invented "Unknown Artist/Album" in the
+    // transport bar or Player mode. Radio uses its stream format (or
+    // "Radio") as the artist slot; missing tags stay empty.
+    cached_transport_.now_artist = track_queue_subtitle(track);
+    cached_transport_.now_album = track_queue_album(track);
     cached_transport_.now_path = track.path;
     const std::wstring play_path = resolved_play_path(track);
     const bool same_track = !info.path.empty() && (info.path == track.path || info.path == play_path);
@@ -8378,7 +8799,12 @@ void App::rebuild_transport_strings(const Track& track, const PlayerFastInfo& fa
         (same_track && !info.format_ext.empty()) ? info.format_ext : track.format_ext,
         track.path);
     const std::wstring audio = format_audio_info(sample_rate, channels, track.bits_per_sample);
-    if (!ext.empty() && !audio.empty())
+    // Format/frequency detail is for local files only; YouTube tracks leave
+    // the info line to the "Recommended for you" label computed in
+    // transport_state() when no queued track follows.
+    if (is_youtube_track_path(track.path))
+        cached_transport_.info_line.clear();
+    else if (!ext.empty() && !audio.empty())
         cached_transport_.info_line = ext + L" \u00B7 " + audio;
     else if (!ext.empty())
         cached_transport_.info_line = ext;
@@ -8420,6 +8846,21 @@ const TransportState& App::transport_state() const
     state.volume = settings_.volume;
     state.error = status_error_;
     state.status = status_note_;
+    // "Recommended for you" line: only when the user's queue has no queued
+    // track after the current one, so a recommendation is never presented
+    // as next while playlist/queue tracks remain (the queue panel still
+    // shows the recommendations section as a manual source).
+    state.up_next.clear();
+    if (!radio_active_ && settings_.autoplay_youtube && current &&
+        is_youtube_track_path(current->path) && queue_.repeat() == RepeatMode::Off &&
+        !queue_.has_next()) {
+        if (!recommended_.empty()) {
+            state.up_next = L"\u221E Recommended for you: " +
+                            track_display_title(recommended_.front()) + L" \u203A";
+        } else if (!autoplay_pending_for_.empty()) {
+            state.up_next = L"\u221E Recommended for you: \u2026";
+        }
+    }
     const uint64_t revision = queue_.revision();
     if (!current) {
         if (cached_transport_has_strings_) {
@@ -8440,8 +8881,9 @@ const TransportState& App::transport_state() const
                  cached_transport_.now_path != radio_track_.path))) {
         rebuild_transport_strings(*current, fast);
         if (radio_active_) {
-            cached_transport_.info_line =
-                format_extension_upper(radio_track_.format_ext, radio_track_.path);
+            // The stream format already rides in now_artist (the subtitle
+            // slot); duplicating it in the info line would show it twice.
+            cached_transport_.info_line.clear();
         }
     }
     return state;
@@ -8457,7 +8899,7 @@ void App::refresh_lightapo(bool force)
     if (!changed && !force)
         return;
     lightapo_ = status;
-    main_window_.invalidate_toolbar();
+    main_window_.invalidate_caption();
 }
 
 void App::on_timer()
@@ -8470,6 +8912,7 @@ void App::on_timer()
     drain_playlist_load();
     drain_pending_imports();
     drain_youtube_imports();
+    maybe_start_autoplay_prefetch();
     drain_youtube_streams();
     drain_youtube_downloads();
     drain_youtube_search();
@@ -8971,15 +9414,33 @@ void App::show_quick_panel()
     cb.next = [this]() { next_track(); };
     cb.prev = [this]() { prev_track(); };
     cb.set_volume = [this](int volume, bool commit) { set_volume(volume, commit); };
-    cb.toggle_log_volume = [this]() { toggle_log_volume(); };
-    cb.toggle_replaygain = [this]() { toggle_replaygain(); };
+    cb.toggle_shuffle = [this]() { toggle_shuffle(); };
+    cb.toggle_mute = [this]() { toggle_mute(); };
+    cb.seek_to = [this](double seconds) {
+        seek_to(seconds);
+        persist_session();
+    };
 
+    POINT liked_anchor{};
     const TrayPanelRow choice =
-        show_tray_panel(theme_, main_window_.fonts(), main_window_.dpi(), cb);
+        show_tray_panel(theme_, main_window_.fonts(), main_window_.dpi(), cb, &liked_anchor);
     if (quitting_)
         return;
-    if (choice == TrayPanelRow::Open)
+    if (choice == TrayPanelRow::Open) {
         show_main();
+    } else if (choice == TrayPanelRow::OpenOrigin) {
+        show_main();
+        if (has_queue_origin_) {
+            restore_queue_origin_view();
+            main_window_.reveal_queue_origin();
+        }
+    } else if (choice == TrayPanelRow::Liked) {
+        // Already liked opens the selector: bring the main window up first
+        // so the picker has a visible owner; adding stays silent in tray.
+        if (tray_panel_state().liked)
+            show_main();
+        main_window_.toggle_current_liked(liked_anchor);
+    }
 }
 
 TrayPanelState App::tray_panel_state() const
@@ -8989,44 +9450,72 @@ TrayPanelState App::tray_panel_state() const
     out.has_track = ts.has_track;
     out.player_state = ts.player_state;
     out.volume = settings_.volume;
-    out.log_volume = settings_.log_volume;
-    out.replaygain_enabled = settings_.replaygain_enabled;
+    out.shuffle = settings_.shuffle;
+    out.muted = settings_.volume == 0;
+    out.live = ts.live;
+    out.liked = ts.now_liked;
+    out.position_sec = ts.position_sec;
+    out.duration_sec = ts.duration_sec;
+    out.has_origin = has_queue_origin_ && (!queue_.empty() || radio_active_);
     if (ts.has_track) {
-        out.title = ts.now_title.empty() ? L"Unknown title" : ts.now_title;
-        if (const Track* current = queue_.current())
+        out.title = ts.now_title.empty() ? (ts.live ? L"Radio" : L"Nothing playing")
+                                         : ts.now_title;
+        if (const Track* current = radio_active_ ? &radio_track_ : queue_.current())
             out.art_path = is_youtube_track_path(current->path)
                                ? current->path
                                : resolved_play_path(*current);
-        out.artist = !ts.now_artist.empty()
-                         ? ts.now_artist
-                         : (!ts.info_line.empty() ? ts.info_line : L"Unknown artist");
-        if (!ts.live && ts.duration_sec > 0.0) {
-            out.time_text =
-                format_duration(ts.position_sec) + L" / " + format_duration(ts.duration_sec);
+        // Empty artist stays empty (the panel skips the line); radio
+        // already carries its stream format in now_artist.
+        out.artist = !ts.now_artist.empty() ? ts.now_artist : ts.info_line;
+        if (!ts.live) {
+            // "From: <origin>" when the queue origin is known (Player-mode
+            // queue-origin line); otherwise the track album, as in Player.
+            const std::wstring origin_title = queue_origin_title();
+            if (out.has_origin && !origin_title.empty()) {
+                out.origin_text = L"From: " + origin_title;
+            } else if (!ts.now_album.empty()) {
+                out.origin_text = ts.now_album;
+            }
+        }
+    } else if (!radio_active_ && !queue_.empty()) {
+        // Stopped with a queue loaded but no current row: show the track
+        // Play would start (toggle_play_pause falls back to row 0).
+        const Track* fallback = queue_.current();
+        if (!fallback && queue_current_index() >= 0)
+            fallback = queue_track(static_cast<size_t>(queue_current_index()));
+        if (!fallback)
+            fallback = queue_track(0);
+        if (fallback) {
+            out.has_track = true;
+            out.title = track_display_title(*fallback);
+            out.artist = track_queue_subtitle(*fallback);
+            if (const std::wstring album = track_queue_album(*fallback); !album.empty())
+                out.origin_text = album;
+            if (out.has_origin && !queue_origin_title().empty())
+                out.origin_text = L"From: " + queue_origin_title();
+            out.art_path = is_youtube_track_path(fallback->path)
+                               ? fallback->path
+                               : resolved_play_path(*fallback);
+            out.liked = is_track_liked(*fallback);
+            out.position_sec = 0.0;
+            out.duration_sec = fallback->duration_sec;
+        } else {
+            out.title = L"Nothing playing";
         }
     } else {
         out.title = L"Nothing playing";
-        out.artist = queue_.empty() ? L"Play a track to begin" : L"Press play to start";
     }
-    if (!ts.error.empty()) {
-        out.status_label = L"Error";
-        out.status_kind = 2;
-    } else if (ts.live && ts.player_state != PlayerState::Stopped) {
-        out.status_label = L"Radio";
-        out.status_kind = ts.player_state == PlayerState::Playing ? 1 : 0;
-    } else if (ts.player_state == PlayerState::Playing) {
+    // Status chip only for Playing/Paused; stopped/error shows no chip.
+    if (ts.player_state == PlayerState::Playing) {
         out.status_label = L"Playing";
         out.status_kind = 1;
     } else if (ts.player_state == PlayerState::Paused) {
         out.status_label = L"Paused";
         out.status_kind = 0;
-    } else {
-        out.status_label = L"Stopped";
-        out.status_kind = 0;
     }
     const bool has_queue = !queue_.empty() || radio_active_;
     out.can_play = ts.has_track || has_queue;
-    out.can_prev = ts.has_track;
+    out.can_prev = out.has_track;
     out.can_next = ts.has_track || has_queue;
     return out;
 }

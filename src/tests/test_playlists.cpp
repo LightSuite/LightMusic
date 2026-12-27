@@ -476,6 +476,19 @@ void test_playlist_import()
                                      missing));
     CHECK(missing.tracks.empty());
 
+    // Corruption / broken playlist files fail cleanly with no partial playlist.
+    const fs::path broken = source_dir / L"Broken.m3u8";
+    CHECK(write_bytes(broken, "\x00\x01\x02not a playlist\r\ngarbage\xFF\xFE\r\n"));
+    SavedPlaylist broken_out;
+    broken_out.tracks.push_back(library_track);
+    CHECK(!import_playlist_m3u8_from(dir.wstring(), broken.wstring(), existing, L"", broken_out));
+    CHECK(broken_out.tracks.empty());
+    const fs::path empty = source_dir / L"Empty.m3u8";
+    CHECK(write_bytes(empty, ""));
+    SavedPlaylist empty_out;
+    CHECK(!import_playlist_m3u8_from(dir.wstring(), empty.wstring(), existing, L"", empty_out));
+    CHECK(empty_out.tracks.empty());
+
     fs::remove_all(root, ec);
 }
 

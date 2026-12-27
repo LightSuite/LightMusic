@@ -1526,7 +1526,8 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id)
 }
 
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
-                           std::vector<YouTubeEntry>& entries_out, std::wstring& error_out)
+                           std::vector<YouTubeEntry>& entries_out, std::wstring& error_out,
+                           int playlist_limit)
 {
     title_out.clear();
     entries_out.clear();
@@ -1541,6 +1542,10 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
         args.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
         args.push_back(L"--print");
         args.push_back(L"playlist:P\t%(title)j");
+        if (playlist_limit > 0) {
+            args.push_back(L"--playlist-items");
+            args.push_back(L"1:" + std::to_wstring(playlist_limit));
+        }
         args.push_back(url);
         return args;
     };
@@ -1568,6 +1573,10 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                 sargs.push_back(L"E\t%(id)s\t%(title)j\t%(channel)j\t%(duration)s");
                 sargs.push_back(L"--print");
                 sargs.push_back(L"playlist:P\t%(title)j");
+                if (playlist_limit > 0) {
+                    sargs.push_back(L"--playlist-items");
+                    sargs.push_back(L"1:" + std::to_wstring(playlist_limit));
+                }
                 sargs.push_back(url);
                 return sargs;
             };

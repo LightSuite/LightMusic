@@ -30,6 +30,7 @@ struct TransportState {
     std::wstring now_path;
     bool now_liked = false;
     std::wstring info_line;
+    std::wstring up_next; // "What's next" label for the info line, empty when none
     std::wstring error;
     std::wstring status; // transient activity note (e.g. loading YouTube audio)
 };
@@ -42,6 +43,7 @@ enum class TransportControl {
     Shuffle,
     Repeat,
     Queue,
+    UpNext, // "∞ Up next: …" info line; click opens the queue
     SeekTrack,
     VolumeIcon,
     VolumeTrack
