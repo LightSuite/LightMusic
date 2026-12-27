@@ -9,6 +9,9 @@
 #include "format.h"
 #include "themed_edit.h"
 
+void lm_flash_trace_begin();
+void lm_flash_trace_end();
+
 namespace dialogui {
 
 int px(int dpi, int logical)
@@ -74,9 +77,11 @@ void apply_frame(HWND hwnd, int width_px, int height_px, int dpi, const Theme& t
     if (!hwnd)
         return;
     apply_window_theme(hwnd, theme);
-    const int r = px(dpi, kRadiusLogical);
-    if (HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, r * 2, r * 2))
-        SetWindowRgn(hwnd, rgn, TRUE);
+    if (!apply_rounded_corners(hwnd)) {
+        const int r = px(dpi, kRadiusLogical);
+        if (HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, r * 2, r * 2))
+            SetWindowRgn(hwnd, rgn, TRUE);
+    }
 }
 
 void paint_surface(Canvas& canvas, const Theme& theme, int w, int h, int dpi)
@@ -185,107 +190,8 @@ void paint_cancel_button(Canvas& canvas, const Theme& theme, const UiFont& font,
     canvas.text(font, L"Cancel", rect, DT_CENTER, theme.text);
 }
 
-namespace {
-constexpr wchar_t kVeilClass[] = L"LightMusic.DialogVeil";
-
-LRESULT CALLBACK veil_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
-{
-    HWND card = reinterpret_cast<HWND>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    switch (msg) {
-    case WM_NCCREATE: {
-        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
-        return TRUE;
-    }
-    case WM_ERASEBKGND:
-        return 1;
-    case WM_PAINT: {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        RECT rc{};
-        GetClientRect(hwnd, &rc);
-        HBRUSH black = CreateSolidBrush(RGB(0, 0, 0));
-        FillRect(dc, &rc, black);
-        DeleteObject(black);
-        EndPaint(hwnd, &ps);
-        return 0;
-    }
-    case WM_LBUTTONDOWN:
-        if (card && IsWindow(card))
-            PostMessageW(card, kBackdropCloseMessage, 0, 0);
-        return 0;
-    default:
-        break;
-    }
-    return DefWindowProcW(hwnd, msg, wparam, lparam);
-}
-
-void register_veil_class()
-{
-    static bool registered = false;
-    if (registered)
-        return;
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = veil_proc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = kVeilClass;
-    RegisterClassExW(&wc);
-    registered = true;
-}
-} // namespace
-
-void create_veil(HWND owner, const Theme& theme, HWND card_hwnd, HWND* veil_out)
-{
-    *veil_out = nullptr;
-    register_veil_class();
-    RECT target{};
-    if (owner && IsWindow(owner))
-        GetWindowRect(owner, &target);
-    if (target.right <= target.left || target.bottom <= target.top) {
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &target, 0);
-        if (target.right <= target.left || target.bottom <= target.top)
-            target = RECT{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
-    }
-    const int w = target.right - target.left;
-    const int h = target.bottom - target.top;
-    HWND veil = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
-                                kVeilClass, L"", WS_POPUP, target.left, target.top, w, h,
-                                owner, nullptr, GetModuleHandleW(nullptr), card_hwnd);
-    if (!veil)
-        return;
-    SetLayeredWindowAttributes(veil, 0, static_cast<BYTE>(theme.dark ? 140 : 89), LWA_ALPHA);
-    ShowWindow(veil, SW_SHOWNOACTIVATE);
-    *veil_out = veil;
-}
-
-void destroy_veil(HWND veil)
-{
-    if (veil && IsWindow(veil))
-        DestroyWindow(veil);
-}
-
-namespace {
-HWND g_backdrop_owner = nullptr;
-}
-
-void set_backdrop(HWND owner, bool active)
-{
-    g_backdrop_owner = active ? owner : nullptr;
-}
-
-bool backdrop_active(HWND hwnd)
-{
-    return hwnd && hwnd == g_backdrop_owner;
-}
-
 void restore_owner_focus(HWND owner, HWND prev_focus)
 {
-    if (owner && IsWindow(owner)) {
-        EnableWindow(owner, TRUE);
-        SetForegroundWindow(owner);
-    }
     if (prev_focus && IsWindow(prev_focus) && IsWindowEnabled(prev_focus))
         SetFocus(prev_focus);
     else if (owner && IsWindow(owner))
@@ -298,7 +204,6 @@ namespace {
 
 constexpr wchar_t kModalClass[] = L"LightMusic.ModalDialog";
 constexpr int kEditId = 1001;
-constexpr UINT kBackdropMessage = dialogui::kBackdropCloseMessage;
 
 enum class ModalKind { Prompt, Confirm, Alert };
 enum { FocusNone = 0, FocusAction = 1, FocusCancel = 2, FocusEdit = 3, FocusClose = 4 };
@@ -628,14 +533,6 @@ void paint_modal(Canvas& canvas, ModalState* s)
     }
 }
 
-void modal_backdrop_click(ModalState* s)
-{
-    if (s->kind != ModalKind::Prompt || trim_ws(edit_text(s)).empty())
-        modal_cancel(s);
-    else if (s->edit)
-        SetFocus(s->edit);
-}
-
 LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     ModalState* s = reinterpret_cast<ModalState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -744,9 +641,6 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         else if (wparam == VK_TAB)
             modal_move_focus(s, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return 0;
-    case kBackdropMessage:
-        modal_backdrop_click(s);
-        return 0;
     case WM_CLOSE:
         s->closing = true;
         return 0;
@@ -841,12 +735,18 @@ bool run_modal(ModalState& state)
         modal_layout(&state, true);
     }
 
-    const HWND backdrop_owner = has_owner ? state.owner : nullptr;
-    dialogui::set_backdrop(backdrop_owner, true);
-    if (backdrop_owner) {
-        InvalidateRect(backdrop_owner, nullptr, FALSE);
-        UpdateWindow(backdrop_owner);
+    // Paint the card once before showing so the first visible frame is
+    // already drawn (no blank flash).
+    if (HDC dc = GetDC(hwnd)) {
+        Canvas canvas;
+        if (canvas.begin(dc, state.width_px, state.height_px, state.theme.card, state.dpi)) {
+            paint_modal(canvas, &state);
+            canvas.end(0, 0);
+        }
+        ReleaseDC(hwnd, dc);
     }
+
+    lm_flash_trace_begin();
     if (has_owner)
         EnableWindow(state.owner, FALSE);
     ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -879,14 +779,14 @@ bool run_modal(ModalState& state)
         DispatchMessageW(&msg);
     }
 
-    dialogui::set_backdrop(backdrop_owner, false);
-    if (backdrop_owner && IsWindow(backdrop_owner)) {
-        InvalidateRect(backdrop_owner, nullptr, FALSE);
-        UpdateWindow(backdrop_owner);
+    if (has_owner && IsWindow(state.owner)) {
+        EnableWindow(state.owner, TRUE);
+        SetForegroundWindow(state.owner);
     }
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
     dialogui::restore_owner_focus(has_owner ? state.owner : nullptr, state.prev_focus);
+    lm_flash_trace_end();
     return state.confirmed;
 }
 

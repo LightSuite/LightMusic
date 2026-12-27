@@ -728,6 +728,10 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
+    if (has_owner && IsWindow(owner)) {
+        EnableWindow(owner, TRUE);
+        SetForegroundWindow(owner);
+    }
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
     dialogui::restore_owner_focus(has_owner ? owner : nullptr, state.prev_focus);

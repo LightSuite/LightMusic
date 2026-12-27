@@ -16,7 +16,7 @@
 #include "ui_style.h"
 
 // Shared dialog/popup component: one set of metrics, surface painting,
-// buttons, close X, veil, focus handling and modal behaviour used by
+// buttons, close X, focus handling and modal behaviour used by
 // prompt_text, confirm_dialog, dialog_alert (import/export errors) and
 // the anchored playlist picker.
 namespace dialogui {
@@ -56,22 +56,11 @@ void paint_action_button(Canvas& canvas, const Theme& theme, const UiFont& font,
 void paint_cancel_button(Canvas& canvas, const Theme& theme, const UiFont& font,
                          const RECT& rect, bool focused, bool hot, bool down, int radius);
 
-// Layered dark veil over the owner window; clicks are forwarded to
-// `card_hwnd` as WM_APP_BACKDROP_CLOSE.
-constexpr UINT kBackdropCloseMessage = WM_APP + 61;
-void create_veil(HWND owner, const Theme& theme, HWND card_hwnd, HWND* veil_out);
-void destroy_veil(HWND veil);
 void restore_owner_focus(HWND owner, HWND prev_focus);
-
-// Owner-painted backdrop dimming for modal dialogs: no layered overlay
-// window is created over the app, so opening/closing cannot flash the
-// owner surface. The owner repaints itself dimmed while a modal is open.
-void set_backdrop(HWND owner, bool active);
-bool backdrop_active(HWND hwnd);
 
 } // namespace dialogui
 
-// Full shared modal dialogs (owner-modal with veil, centered on owner).
+// Full shared modal dialogs (owner-modal popup, centered on owner).
 bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
                    const std::wstring& label, const std::wstring& placeholder,
                    const std::wstring& initial, const std::wstring& action_label,

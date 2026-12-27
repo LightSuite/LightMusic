@@ -52,8 +52,6 @@ public:
     void blend_premultiplied(const uint32_t* src, int src_stride, int src_w, int src_h, int l,
                              int t, int r, int b, int radius);
 
-    // Blends the whole off-screen surface toward black (backdrop dimming).
-    void dim(int alpha);
     void fill_rect(int l, int t, int r, int b, COLORREF color);
     void round_fill(int l, int t, int r, int b, int radius, COLORREF color);
     void boxed(int l, int t, int r, int b, int radius, COLORREF fill, COLORREF edge);
