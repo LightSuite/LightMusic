@@ -99,6 +99,34 @@ bool load_queue_session(QueueSession& out)
             parse_int_line(value, current);
         else if (key == "position")
             parse_double_line(value, position);
+        else if (key == "origin_kind") {
+            int v = 0;
+            if (parse_int_line(value, v) && v != 0) {
+                out.origin.kind = v;
+                out.has_origin = true;
+            }
+        } else if (key == "origin_index")
+            parse_int_line(value, out.origin.index);
+        else if (key == "origin_root") {
+            int v = -1;
+            if (parse_int_line(value, v))
+                out.origin.root_id = v;
+        } else if (key == "origin_smart")
+            parse_int_line(value, out.origin.smart_kind);
+        else if (key == "origin_search_kind")
+            parse_int_line(value, out.origin.search_kind);
+        else if (key == "origin_coll_kind")
+            parse_int_line(value, out.origin.coll_kind);
+        else if (key == "origin_coll_param")
+            parse_int_line(value, out.origin.coll_param);
+        else if (key == "origin_name")
+            out.origin.name = lm_utf8_to_wide(value);
+        else if (key == "origin_artist")
+            out.origin.artist = lm_utf8_to_wide(value);
+        else if (key == "origin_query")
+            out.origin.query = lm_utf8_to_wide(value);
+        else if (key == "origin_title")
+            out.origin.title = lm_utf8_to_wide(value);
     }
     if (line != marker)
         return false;
@@ -139,7 +167,7 @@ bool load_queue_session(QueueSession& out)
 }
 
 bool save_queue_session(const std::vector<std::wstring>& paths, int current_index,
-                        double position_sec)
+                        double position_sec, const QueueSessionOrigin* origin)
 {
     const std::wstring path = session_path();
     if (path.empty())
@@ -157,6 +185,25 @@ bool save_queue_session(const std::vector<std::wstring>& paths, int current_inde
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.3f", position_sec);
     data += buf;
+    if (origin && origin->kind != 0) {
+        const auto key_line = [&data](const char* key, const std::string& value) {
+            data += "\n";
+            data += key;
+            data += "=";
+            data += value;
+        };
+        key_line("origin_kind", std::to_string(origin->kind));
+        key_line("origin_index", std::to_string(origin->index));
+        key_line("origin_root", std::to_string(origin->root_id));
+        key_line("origin_smart", std::to_string(origin->smart_kind));
+        key_line("origin_search_kind", std::to_string(origin->search_kind));
+        key_line("origin_coll_kind", std::to_string(origin->coll_kind));
+        key_line("origin_coll_param", std::to_string(origin->coll_param));
+        key_line("origin_name", lm_wide_to_utf8(origin->name));
+        key_line("origin_artist", lm_wide_to_utf8(origin->artist));
+        key_line("origin_query", lm_wide_to_utf8(origin->query));
+        key_line("origin_title", lm_wide_to_utf8(origin->title));
+    }
     data += "\nPATHS\n";
     for (const std::wstring& item : paths) {
         if (item.empty())

@@ -78,7 +78,28 @@ inline constexpr const wchar_t* kLikedSongsName = L"Liked Songs";
 inline constexpr const wchar_t* kYouTubeLocalPlaylistPrefix = L"local_";
 inline constexpr const wchar_t* kYouTubeLocalPlaylistUrl = L"local";
 inline constexpr const wchar_t* kYouTubeLikedPlaylistId = L"local_liked";
+// Legacy user playlist literally named "LightMusic Favs" (a flat song list).
+// The sidebar's pinned LightMusic Favs section replaces its row; the stored
+// playlist itself is kept untouched.
+inline constexpr const wchar_t* kYouTubeLegacyFavsPlaylistId = L"local_favs";
 bool is_youtube_local_playlist_id(const std::wstring& id);
+// Curated default playlists shipped with the app (local_mtv2000..2005),
+// shown inside the sidebar's LIGHTMUSIC YOUTUBE FAVS section, MTV group.
+bool is_default_youtube_playlist_id(const std::wstring& id);
+// TATW ranges shipped with the app (local_tatw200_249 etc.), shown in the
+// TATW group of the same section.
+bool is_tatw_playlist_id(const std::wstring& id);
+// Recommended NU METAL YouTube playlists shipped with the app (real playlist
+// ids), shown in the NU METAL group of the same section.
+bool is_numetal_playlist_id(const std::wstring& id);
+// Recommended POP (1990s-2010s hits) and Drum & Bass YouTube playlists
+// shipped with the app (real playlist ids), shown in the POP and DRUM AND
+// BASS groups of the same section.
+bool is_pop_playlist_id(const std::wstring& id);
+bool is_dnb_playlist_id(const std::wstring& id);
+// Liquid Drum & Bass playlists shipped with the app, shown in their own
+// LIQUID DRUM AND BASS group of the same section.
+bool is_liquid_playlist_id(const std::wstring& id);
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists);
 
 // Appends non-duplicate entries (by video id) and returns how many were added.
@@ -96,6 +117,13 @@ bool parse_youtube_listing(const std::wstring& output, std::wstring& title_out,
 // Persistence format for %APPDATA%\LightMusic\youtube_playlists.txt (UTF-8).
 std::string serialize_youtube_playlists(const std::vector<YouTubePlaylist>& playlists);
 bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylist>& out);
+
+// Appends every playlist from `defaults` whose id is not already present in
+// `playlists` (curated defaults shipped with the app) and returns how many
+// were added. Existing playlists are never modified or reordered, so a
+// default the user deleted stays deleted until the caller seeds again.
+int merge_missing_youtube_playlists(std::vector<YouTubePlaylist>& playlists,
+                                    const std::vector<YouTubePlaylist>& defaults);
 
 // One playlist search hit (YouTube search results filtered to playlists).
 struct YouTubeSearchResult {

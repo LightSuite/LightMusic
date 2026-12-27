@@ -28,6 +28,7 @@
 #include "core/library.h"
 #include "core/playlist.h"
 #include "core/scan.h"
+#include "core/tab_memory.h"
 #include "core/sections.h"
 #include "core/settings.h"
 #include "core/smart_views.h"
@@ -1084,11 +1085,152 @@ void test_settings()
         CHECK(round.youtube_last_playlist_searches ==
               with_history.youtube_last_playlist_searches);
         CHECK(round.radio_last_searches == with_history.radio_last_searches);
+        // Renamed entries: label<tab>query storage, legacy plain entries,
+        // query-based find/push, INI round-trip, removal.
+        {
+            std::vector<std::wstring> entries;
+            push_last_search(entries, L"papa roach");
+            CHECK(rename_last_search_entry(entries, 0, L"PRS!"));
+            CHECK_EQ(entries[0], std::wstring(L"PRS!\tpapa roach"));
+            CHECK_EQ(last_search_label_of(entries[0]), std::wstring(L"PRS!"));
+            CHECK_EQ(last_search_query_of(entries[0]), std::wstring(L"papa roach"));
+            CHECK_EQ(find_last_search(entries, L"PAPA ROACH"), 0);
+            // Renaming back to the query stores the plain legacy form.
+            CHECK(rename_last_search_entry(entries, 0, L"Papa Roach"));
+            CHECK_EQ(entries[0], std::wstring(L"papa roach"));
+            // A fresh search keeps a custom label.
+            CHECK(rename_last_search_entry(entries, 0, L"PRS!"));
+            push_last_search(entries, L"linkin park");
+            push_last_search(entries, L"PAPA ROACH");
+            CHECK_EQ(entries[0], std::wstring(L"PRS!\tPAPA ROACH"));
+            CHECK_EQ(last_search_label_of(L"plain"), std::wstring(L"plain"));
+            CHECK_EQ(last_search_query_of(L"plain"), std::wstring(L"plain"));
+            CHECK(!rename_last_search_entry(entries, 9, L"x"));
+            CHECK(!rename_last_search_entry(entries, 0, L"  \t "));
+            CHECK(remove_last_search_entry(entries, 0));
+            CHECK(!remove_last_search_entry(entries, 9));
+            AppSettings renamed;
+            renamed.radio_last_searches = { L"Jazz FM\tjazz", L"rock" };
+            const AppSettings renamed_round =
+                settings_from_ini(settings_to_ini(renamed));
+            CHECK(renamed_round.radio_last_searches == renamed.radio_last_searches);
+        }
+        // Timestamped entries: parse, stamp on push, rename keeps the
+        // stamp, merged order newest-first with the legacy tail last.
+        {
+            std::vector<std::wstring> stamped;
+            push_last_search(stamped, L"alpha", 1700000000LL);
+            push_last_search(stamped, L"beta", 1700000100LL);
+            CHECK_EQ(stamped[0], std::wstring(L"beta\t1700000100"));
+            CHECK_EQ(last_search_ts_of(stamped[0]), 1700000100LL);
+            CHECK_EQ(last_search_query_of(stamped[0]), std::wstring(L"beta"));
+            CHECK(rename_last_search_entry(stamped, 0, L"B!"));
+            CHECK_EQ(stamped[0], std::wstring(L"B!\tbeta\t1700000100"));
+            CHECK_EQ(last_search_label_of(stamped[0]), std::wstring(L"B!"));
+            // Re-push restamps and keeps the label; unstamped push keeps ts.
+            push_last_search(stamped, L"BETA", 1700000200LL);
+            CHECK_EQ(stamped[0], std::wstring(L"B!\tBETA\t1700000200"));
+            push_last_search(stamped, L"gamma");
+            CHECK_EQ(last_search_ts_of(stamped[0]), 0LL);
+            CHECK_EQ(find_last_search(stamped, L"beta"), 1);
+            // Short digit runs are query text, never timestamps.
+            CHECK_EQ(last_search_ts_of(L"label\t12345"), 0LL);
+            CHECK_EQ(last_search_query_of(L"label\t12345"), std::wstring(L"12345"));
+
+            const std::vector<std::wstring> songs = {
+                L"old song 1", L"new song\t1700000300", L"old song 2",
+            };
+            const std::vector<std::wstring> playlists = {
+                L"mid list\t1700000200", L"old list",
+            };
+            const std::vector<RecentSearchItem> merged =
+                merge_recent_searches(songs, 0, playlists, 1, 5);
+            CHECK_EQ(merged.size(), size_t{5});
+            CHECK_EQ(merged[0].source, 0);
+            CHECK_EQ(merged[0].index, size_t{1}); // newest stamped first
+            CHECK_EQ(merged[1].source, 1);
+            CHECK_EQ(merged[1].index, size_t{0});
+            CHECK_EQ(merged[2].source, 0); // legacy tail: songs in order
+            CHECK_EQ(merged[2].index, size_t{0});
+            CHECK_EQ(merged[3].index, size_t{2});
+            CHECK_EQ(merged[4].source, 1);
+            CHECK_EQ(merged[4].index, size_t{1});
+            CHECK_EQ(merge_recent_searches(songs, 0, playlists, 1, 2).size(),
+                     size_t{2});
+            // Stamped entries round-trip through INI untouched.
+            AppSettings with_ts;
+            with_ts.youtube_last_song_searches = stamped;
+            CHECK(settings_from_ini(settings_to_ini(with_ts))
+                      .youtube_last_song_searches == stamped);
+        }
         // Parse caps each list at the limit.
         std::wstring many;
         for (int i = 0; i < 15; ++i)
             many += L"radio_last_search=q" + std::to_wstring(i) + L"\n";
         CHECK_EQ(settings_from_ini(many).radio_last_searches.size(), kLastSearchLimit);
+        // Tab memory: kind -> owning tab, and the restore decision for
+        // every transition shape (remembered view wins, then a queue
+        // whose origin is this tab, else the tab default).
+        CHECK_EQ(tab_index_for_kind(TabViewKind::AllTracks), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::Folder), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SavedPlaylist), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SmartGroup), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::SmartList), 0);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioCatalog), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioUser), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioGroup), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::RadioSearch), 1);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPlaylist), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPreview), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTSongsSearch), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::YTPlaylistsSearch), 2);
+        CHECK(decide_tab_restore(true, true, 2, 2) == TabRestoreAction::RestoreMemory);
+        CHECK(decide_tab_restore(true, false, 0, 1) == TabRestoreAction::RestoreMemory);
+        CHECK(decide_tab_restore(false, true, 2, 2) ==
+              TabRestoreAction::OpenQueueOrigin);
+        CHECK(decide_tab_restore(false, true, 2, 0) == TabRestoreAction::DefaultView);
+        CHECK(decide_tab_restore(false, true, 1, 2) == TabRestoreAction::DefaultView);
+        CHECK(decide_tab_restore(false, false, 0, 0) == TabRestoreAction::DefaultView);
+        // History equality: kind+key fields, explorer location counts,
+        // collection lists keyed by kind+param.
+        {
+            TabViewMemory a;
+            a.kind = TabViewKind::YTPlaylist;
+            a.playlist_index = 3;
+            TabViewMemory b = a;
+            CHECK(tab_view_equal(a, b));
+            b.playlist_index = 4;
+            CHECK(!tab_view_equal(a, b));
+            b = a;
+            b.explorer_folder = L"C:\\music\\sub";
+            CHECK(!tab_view_equal(a, b));
+            TabViewMemory list_a;
+            list_a.kind = TabViewKind::CollectionList;
+            list_a.collection_kind = static_cast<int>(CollectionKind::FavGroupPlaylists);
+            list_a.collection_param = 3;
+            TabViewMemory list_b = list_a;
+            CHECK(tab_view_equal(list_a, list_b));
+            list_b.collection_param = 4;
+            CHECK(!tab_view_equal(list_a, list_b));
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::RadioCountries)),
+                     1);
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::LocalSavedPlaylists)),
+                     0);
+            CHECK_EQ(tab_index_for_kind(TabViewKind::CollectionList,
+                                         static_cast<int>(CollectionKind::RecentYT)),
+                     2);
+            TabViewMemory preview_a;
+            preview_a.kind = TabViewKind::YTPreview;
+            preview_a.preview_playlist.title = L"Mix";
+            preview_a.preview_playlist.entries.push_back(
+                YouTubeEntry{ L"vid1", L"", L"", 0.0 });
+            TabViewMemory preview_b = preview_a;
+            CHECK(tab_view_equal(preview_a, preview_b));
+            preview_b.preview_playlist.entries.front().id = L"other";
+            CHECK(!tab_view_equal(preview_a, preview_b));
+        }
         CHECK_EQ(AppSettings{}.cue_import_mode, 1);
         CHECK_EQ(settings_from_ini(L"cue_import_mode=0\n").cue_import_mode, 0);
         CHECK_EQ(settings_from_ini(L"cue_import_mode=2\n").cue_import_mode, 2);

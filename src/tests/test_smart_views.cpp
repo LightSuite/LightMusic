@@ -50,6 +50,19 @@ void run_smart_views_tests()
     CHECK(tracks_for_album(empty, L"First", L"Alpha").empty());
     CHECK(tracks_for_genre(empty, L"Rock").empty());
 
+    // Genre display names: ID3v1 numeric codes map, everything else
+    // (names, unknown codes, malformed forms) passes through unchanged.
+    CHECK_EQ(genre_display_name(L"(17)"), std::wstring(L"Rock"));
+    CHECK_EQ(genre_display_name(L"(31)"), std::wstring(L"Trance"));
+    CHECK_EQ(genre_display_name(L"(0)"), std::wstring(L"Blues"));
+    CHECK_EQ(genre_display_name(L"(147)"), std::wstring(L"Synthpop"));
+    CHECK_EQ(genre_display_name(L"(999)"), std::wstring(L"(999)"));
+    CHECK_EQ(genre_display_name(L"(17)Custom"), std::wstring(L"Rock"));
+    CHECK_EQ(genre_display_name(L"Rock"), std::wstring(L"Rock"));
+    CHECK_EQ(genre_display_name(L"()"), std::wstring(L"()"));
+    CHECK_EQ(genre_display_name(L"(abc)"), std::wstring(L"(abc)"));
+    CHECK_EQ(genre_display_name(L""), std::wstring(L""));
+
     // Synthetic library covering case variants, album_artist fallback,
     // unknown fallbacks and same album names by different artists.
     const std::vector<Track> tracks = {

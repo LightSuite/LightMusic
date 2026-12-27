@@ -18,6 +18,7 @@
 #include "playlist_prompt.h"
 #include "sections.h"
 #include "playlist_store.h"
+#include "radio_catalog.h"
 #include "scan.h"
 #include "text_fold.h"
 
@@ -134,6 +135,30 @@ ThemedMenuSpec make_add_to_youtube_playlist_spec(
     if (shown > 0)
         spec.submenu.push_back(ThemedMenuSpec{ L"", 0, true });
     spec.submenu.push_back(ThemedMenuSpec{ L"New Playlist...", kMenuNewYouTubePlaylist });
+    return spec;
+}
+
+// Appends one non-empty spec group to a menu spec list, inserting a single
+// separator before it when the menu already has items (never leading,
+// trailing or doubled separators).
+void append_menu_group(std::vector<ThemedMenuSpec>& specs,
+                       std::vector<ThemedMenuSpec> group)
+{
+    if (group.empty())
+        return;
+    if (!specs.empty())
+        specs.push_back({ L"", 0, true });
+    specs.insert(specs.end(), std::make_move_iterator(group.begin()),
+                 std::make_move_iterator(group.end()));
+}
+
+// Builds a single-level submenu spec (e.g. "Go to ▸", "Share ▸").
+ThemedMenuSpec make_submenu_spec(const wchar_t* label,
+                                 std::vector<ThemedMenuSpec> items)
+{
+    ThemedMenuSpec spec;
+    spec.text = label;
+    spec.submenu = std::move(items);
     return spec;
 }
 
@@ -576,7 +601,8 @@ void MainWindow::layout()
         rc_yt_toggle_ = RECT{};
         rc_yt_songs_ = RECT{};
         rc_yt_playlists_ = RECT{};
-        rc_up_ = RECT{};
+        rc_back_ = RECT{};
+        rc_forward_ = RECT{};
         rc_header_crumbs_ = RECT{};
         rc_header_count_ = RECT{};
         rc_header_scan_ = RECT{};
@@ -756,16 +782,40 @@ void MainWindow::layout()
     playlist_.set_full_mode(player);
     // Playlist columns share the first six visible_columns bits (same order
     // in TrackListColumn and PlaylistSidebar::FullColumn).
-    if (app_)
-        playlist_.set_columns_mask(app_->settings().visible_columns & kPlaylistVisibleColumnsMask);
+    if (app_) {
+        uint32_t queue_mask =
+            app_->settings().visible_columns & kPlaylistVisibleColumnsMask;
+        // Format makes no sense for YouTube tracks: hide the column
+        // while the loaded queue is all YouTube.
+        queue_all_youtube_ = false;
+        if (app_->queue_count() > 0) {
+            queue_all_youtube_ = true;
+            for (size_t i = 0; i < app_->queue_count(); ++i) {
+                const Track* qt = app_->queue_track(i);
+                if (!qt || !is_youtube_track_path(qt->path)) {
+                    queue_all_youtube_ = false;
+                    break;
+                }
+            }
+        }
+        if (queue_all_youtube_) {
+            // Format and the (repeating) playlist-title Album column
+            // both make no sense for all-YouTube queues.
+            queue_mask &= ~(1u << PlaylistSidebar::FCOL_FORMAT);
+            queue_mask &= ~(1u << PlaylistSidebar::FCOL_ALBUM);
+        }
+        playlist_.set_columns_mask(queue_mask);
+    }
     playlist_.set_column_widths(app_->settings().playlist_column_widths);
     playlist_.set_header_action(
         app_->view_mode() == ViewMode::YouTubePlaylist && app_->youtube_preview_active()
             ? L"Save Playlist"
             : L"");
     playlist_.set_bounds(rc_playlist_);
-    if (app_)
+    if (app_) {
+        playlist_.set_queue_title(app_->queue_header_title());
         playlist_.sync_rows(*app_, app_->queue_revision());
+    }
     if (app_)
         playlist_.set_sort_state(app_->playlist_sort_column(), app_->playlist_sort_descending());
     if (!player) {
@@ -776,10 +826,55 @@ void MainWindow::layout()
         const bool youtube_search_view = app_->view_mode() == ViewMode::YouTubeSearch;
         const bool youtube_song_search = youtube_search_view && app_->youtube_search_songs();
         const bool youtube_playlist_search = youtube_search_view && !app_->youtube_search_songs();
+        track_list_.set_list_mode(app_->view_mode() == ViewMode::SmartList ||
+                                  app_->view_mode() == ViewMode::CollectionList);
         track_list_.set_explorer_mode(app_->explorer_mode() && !radio_view);
+        {
+            bool folders_only = false;
+            if (app_->explorer_mode()) {
+                const std::vector<ExplorerEntry>& entries = app_->explorer_entries();
+                folders_only = !entries.empty();
+                for (const ExplorerEntry& entry : entries) {
+                    if (!entry.is_folder) {
+                        folders_only = false;
+                        break;
+                    }
+                }
+            }
+            track_list_.set_explorer_folders_only(folders_only);
+        }
         track_list_.set_radio_mode(radio_view);
         track_list_.set_youtube_mode(
             youtube_playlist_view ? 1 : (youtube_playlist_search ? 2 : (youtube_song_search ? 3 : 0)));
+        {
+            // The Playlist column only earns its place in mixed lists
+            // (Liked Songs with at least one row carrying playlist data);
+            // inside one playlist and in song search it just repeats.
+            bool hide_playlist_col = false;
+            if (youtube_song_search) {
+                hide_playlist_col = true;
+            } else if (youtube_playlist_view) {
+                const int active = app_->active_youtube_playlist();
+                const bool liked =
+                    active >= 0 &&
+                    static_cast<size_t>(active) < app_->youtube_playlists().size() &&
+                    app_->youtube_playlists()[static_cast<size_t>(active)].id ==
+                        kYouTubeLikedPlaylistId;
+                bool any_data = false;
+                if (liked) {
+                    const size_t n = app_->row_count();
+                    for (size_t i = 0; i < n; ++i) {
+                        const Track* t = app_->visible_track(static_cast<int>(i));
+                        if (t && !t->album.empty()) {
+                            any_data = true;
+                            break;
+                        }
+                    }
+                }
+                hide_playlist_col = !(liked && any_data);
+            }
+            track_list_.set_hide_playlist_column(hide_playlist_col);
+        }
         if (radio_view)
             track_list_.set_visible_columns(app_->settings().radio_visible_columns);
         else if (youtube_playlist_view)
@@ -873,8 +968,10 @@ void MainWindow::layout_player_pane()
     const int art_left = pane.left + (pane_w - art) / 2;
     rc_player_art_ = { art_left, top, art_left + art, top + art };
     const int text_top = rc_player_art_.bottom + art_gap;
-    const int text_left = pane.left + pad_x;
-    const int text_right = pane.right - pad_x;
+    // Title/artist/origin/liked align with the cover's left edge and
+    // share its width as the maximum (long text ellipsizes).
+    const int text_left = rc_player_art_.left;
+    const int text_right = rc_player_art_.right;
     rc_player_title_ = { text_left, text_top, text_right, text_top + s(38) };
     rc_player_meta_ = { text_left, text_top + s(40), text_right, text_top + s(98) };
     rc_player_liked_ = { text_left, text_top + s(100),
@@ -958,7 +1055,20 @@ void MainWindow::on_player_mode_changed()
 std::vector<TrackListSection> MainWindow::current_track_sections() const
 {
     std::vector<TrackListSection> sections;
-    if (!app_ || app_->explorer_mode() || app_->view_mode() != ViewMode::Folder)
+    if (!app_)
+        return sections;
+    // Radio group view: one folder-like header naming the group over its
+    // stations ("Argentina" over all Argentine radios).
+    if (app_->view_mode() == ViewMode::Radio && app_->radio_group_view()) {
+        if (app_->row_count() > 1) {
+            TrackListSection out;
+            out.row_start = 0;
+            out.label = app_->radio_view_group_name();
+            sections.push_back(std::move(out));
+        }
+        return sections;
+    }
+    if (app_->explorer_mode() || app_->view_mode() != ViewMode::Folder)
         return sections;
     const size_t count = app_->row_count();
     if (count <= 1)
@@ -1016,7 +1126,8 @@ std::vector<TrackListSection> MainWindow::current_track_sections() const
 void MainWindow::layout_pane_header()
 {
     crumbs_.clear();
-    rc_up_ = RECT{};
+    rc_back_ = RECT{};
+    rc_forward_ = RECT{};
     rc_header_crumbs_ = RECT{};
     rc_header_count_ = RECT{};
     rc_header_scan_ = RECT{};
@@ -1039,9 +1150,9 @@ void MainWindow::layout_pane_header()
                             header_mode != ViewMode::YouTubeSearch;
     if (local_view) {
         const auto scale = [this](int logical) { return s(logical); };
-        const SIZE lib_sz = text_measure(fonts_.body_strong, L"Library");
-        const SIZE exp_sz = text_measure(fonts_.body_strong, L"Explorer");
-        const int tog_h = segmented_control_height(scale, std::max<int>(lib_sz.cy, exp_sz.cy));
+        const SIZE lib_sz = text_measure(fonts_.button, L"Library");
+        const SIZE exp_sz = text_measure(fonts_.button, L"Explorer");
+        const int tog_h = s(26); // view-switch pill: 26px, 12px label
         int lib_w = segmented_control_width(scale, lib_sz.cx, 64);
         int exp_w = segmented_control_width(scale, exp_sz.cx, 72);
         const int tog_right = rc_pane_header_.right - s(16);
@@ -1059,18 +1170,15 @@ void MainWindow::layout_pane_header()
     layout_header_actions();
 
     // Breadcrumb trail: Explorer segments in Explorer mode, otherwise the
-    // active view's navigation path. The up button exists in Explorer mode
-    // (disabled at the top level) and whenever a non-Explorer view has a
-    // parent segment.
+    // active view's navigation path. Back/forward buttons (history)
+    // always sit left of the crumbs, greyed at the stack ends.
     const bool explorer = app_->explorer_mode();
     const std::vector<std::wstring> segments = app_->breadcrumb_segments();
-    const bool show_up = explorer || segments.size() > 1;
-    int crumb_start = rc_pane_header_.left + s(16);
-    if (show_up) {
-        rc_up_ = { rc_pane_header_.left + s(16), cy - s(14),
-                   rc_pane_header_.left + s(16) + s(28), cy + s(14) };
-        crumb_start = rc_up_.right + s(8);
-    }
+    rc_back_ = { rc_pane_header_.left + s(16), cy - s(14),
+                 rc_pane_header_.left + s(16) + s(28), cy + s(14) };
+    rc_forward_ = { rc_back_.right + s(4), cy - s(14), rc_back_.right + s(4) + s(28),
+                    cy + s(14) };
+    int crumb_start = rc_forward_.right + s(8);
     int header_right = rc_pane_header_.right - s(16);
     if (rc_toggle_.right > rc_toggle_.left)
         header_right = std::min(header_right, static_cast<int>(rc_toggle_.left));
@@ -1245,6 +1353,11 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         sel.kind = SidebarSelection::None;
         return sel;
     }
+    if (app_->view_mode() == ViewMode::SmartList) {
+        sel.kind = SidebarSelection::SmartList;
+        sel.smart_kind = app_->smart_view_kind();
+        return sel;
+    }
     if (view_mode_is_smart(app_->view_mode())) {
         sel.kind = SidebarSelection::SmartGroup;
         sel.smart_kind = app_->smart_view_kind();
@@ -1264,8 +1377,15 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         return sel;
     }
     if (app_->view_mode() == ViewMode::Radio) {
-        sel.kind = app_->radio_user_view() ? SidebarSelection::RadioUser
-                                           : SidebarSelection::RadioDefault;
+        if (app_->radio_user_view()) {
+            sel.kind = SidebarSelection::RadioUser;
+        } else if (active_radio_station_ >= 0) {
+            sel.kind = SidebarSelection::RadioDefault;
+            sel.root = static_cast<size_t>(active_radio_station_);
+        } else {
+            // Catalog opened without picking a station row: no row stands in.
+            sel.kind = SidebarSelection::None;
+        }
         return sel;
     }
     if (app_->view_mode() == ViewMode::YouTubePlaylist) {
@@ -1341,6 +1461,11 @@ SidebarSelection MainWindow::current_playing_source() const
             }
         }
         sel.kind = SidebarSelection::RadioDefault;
+        if (radio) {
+            const int station = app_->radio_default_index_for_url(radio->path);
+            if (station >= 0)
+                sel.root = static_cast<size_t>(station);
+        }
         return sel;
     }
     const int qi = app_->queue_current_index();
@@ -1428,10 +1553,63 @@ void MainWindow::sync_sidebar()
                                                     : playlist.tracks.front().path);
     }
     sidebar_.set_playlists(names, counts, art_paths, liked_local_index);
-    sidebar_.set_smart_groups(app_->smart_groups(SmartGroupKind::Artist),
-                              app_->smart_groups(SmartGroupKind::Album),
-                              app_->smart_groups(SmartGroupKind::Genre));
-    sidebar_.set_radio_counts(app_->radio_default_count(), app_->radio_user_count());
+    {
+        std::vector<std::wstring> radio_names;
+        std::vector<std::wstring> radio_formats;
+        const std::vector<Track>& defaults = app_->radio_default_tracks();
+        radio_names.reserve(defaults.size());
+        radio_formats.reserve(defaults.size());
+        for (const Track& track : defaults) {
+            radio_names.push_back(track.title);
+            radio_formats.push_back(track.format_ext);
+        }
+        // Catalog subgroups in display order: countries first
+        // (Argentina, USA, Germany, Netherlands, Russia, England), then
+        // the genre categories. Starts are flat indices into defaults
+        // (the catalog order App built the tracks from).
+        std::vector<std::wstring> group_names;
+        std::vector<size_t> group_starts;
+        std::vector<size_t> group_counts;
+        int country_count = 0; // leading country groups before the separator
+        {
+            const std::vector<RadioCategory>& catalog = radio_catalog();
+            std::vector<size_t> starts(catalog.size(), 0);
+            size_t flat = 0;
+            for (size_t i = 0; i < catalog.size(); ++i) {
+                starts[i] = flat;
+                flat += catalog[i].stations.size();
+            }
+            std::vector<size_t> order;
+            static const wchar_t* const kCountryFirst[] = {
+                L"ar", L"us", L"de", L"nl", L"ru", L"uk",
+            };
+            for (const wchar_t* cid : kCountryFirst) {
+                for (size_t i = 0; i < catalog.size(); ++i) {
+                    if (catalog[i].id == cid) {
+                        order.push_back(i);
+                        ++country_count;
+                    }
+                }
+            }
+            for (size_t i = 0; i < catalog.size(); ++i) {
+                bool is_country = false;
+                for (const wchar_t* cid : kCountryFirst) {
+                    if (catalog[i].id == cid)
+                        is_country = true;
+                }
+                if (!is_country)
+                    order.push_back(i);
+            }
+            for (const size_t i : order) {
+                group_names.push_back(catalog[i].name);
+                group_starts.push_back(starts[i]);
+                group_counts.push_back(catalog[i].stations.size());
+            }
+        }
+        sidebar_.set_radio_counts(app_->radio_default_count(), app_->radio_user_count(),
+                                  radio_names, radio_formats, group_names,
+                                  group_starts, group_counts, country_count);
+    }
     {
         const std::vector<YouTubePlaylist>& youtube = app_->youtube_playlists();
         std::vector<std::wstring> yt_names;
@@ -1441,9 +1619,30 @@ void MainWindow::sync_sidebar()
         yt_counts.reserve(youtube.size());
         yt_art_paths.reserve(youtube.size());
         int liked_yt_index = -1;
+        int hidden_yt_index = -1;
+        std::vector<int> mtv_yt_indices;
+        std::vector<int> tatw_yt_indices;
+        std::vector<int> numetal_yt_indices;
+        std::vector<int> pop_yt_indices;
+        std::vector<int> dnb_yt_indices;
+        std::vector<int> liquid_yt_indices;
         for (const YouTubePlaylist& playlist : youtube) {
             if (liked_yt_index < 0 && playlist.id == kYouTubeLikedPlaylistId)
                 liked_yt_index = static_cast<int>(yt_names.size());
+            if (hidden_yt_index < 0 && playlist.id == kYouTubeLegacyFavsPlaylistId)
+                hidden_yt_index = static_cast<int>(yt_names.size());
+            if (is_default_youtube_playlist_id(playlist.id))
+                mtv_yt_indices.push_back(static_cast<int>(yt_names.size()));
+            if (is_tatw_playlist_id(playlist.id))
+                tatw_yt_indices.push_back(static_cast<int>(yt_names.size()));
+            if (is_numetal_playlist_id(playlist.id))
+                numetal_yt_indices.push_back(static_cast<int>(yt_names.size()));
+            if (is_pop_playlist_id(playlist.id))
+                pop_yt_indices.push_back(static_cast<int>(yt_names.size()));
+            if (is_dnb_playlist_id(playlist.id))
+                dnb_yt_indices.push_back(static_cast<int>(yt_names.size()));
+            if (is_liquid_playlist_id(playlist.id))
+                liquid_yt_indices.push_back(static_cast<int>(yt_names.size()));
             yt_names.push_back(playlist.title);
             yt_counts.push_back(playlist.entries.size());
             if (playlist.id.rfind(L"OLAK", 0) == 0) {
@@ -1454,11 +1653,31 @@ void MainWindow::sync_sidebar()
                 yt_art_paths.push_back(std::wstring());
             }
         }
-        sidebar_.set_youtube_playlists(yt_names, yt_counts, yt_art_paths, liked_yt_index);
+        sidebar_.set_youtube_playlists(yt_names, yt_counts, yt_art_paths,
+                                       liked_yt_index, mtv_yt_indices,
+                                       tatw_yt_indices, numetal_yt_indices,
+                                       pop_yt_indices, dnb_yt_indices, liquid_yt_indices, hidden_yt_index);
     }
-    sidebar_.set_last_searches(app_->last_youtube_song_searches(),
-                               app_->last_youtube_playlist_searches(),
-                               app_->last_radio_searches());
+    {
+        // RECENT shows merged newest-first entries (labels resolved
+        // here; sidebar rows keep source+index into the stored lists).
+        auto to_entries = [this](const std::vector<RecentSearchItem>& items) {
+            std::vector<SidebarRecentEntry> out;
+            out.reserve(items.size());
+            for (const RecentSearchItem& item : items) {
+                SidebarRecentEntry entry;
+                entry.source = item.source;
+                entry.index = item.index;
+                entry.label = app_->last_search_label(item.source, item.index);
+                out.push_back(std::move(entry));
+            }
+            return out;
+        };
+        sidebar_.set_recent_searches(
+            to_entries(merge_recent_searches(app_->last_youtube_song_searches(), 0,
+                                             app_->last_youtube_playlist_searches(), 1, 5)),
+            to_entries(merge_recent_searches(app_->last_radio_searches(), 2, {}, 2, 5)));
+    }
     // The playlist Shift-range anchor is index-based (in this class); a
     // replaced list makes it point at a different playlist — invalidate it
     // here, where the sidebar already clears the multi-selection itself.
@@ -1473,6 +1692,10 @@ void MainWindow::sync_sidebar()
         rc_sidebar_.right > rc_sidebar_.left) {
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
     }
+    // Persistent "playing from" marker follows the loaded queue's
+    // origin collection, independent of the current selection.
+    sidebar_.set_queue_origin(app_->queue_origin_selection(),
+                              app_->has_queue_origin() && app_->queue_count() > 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -1653,16 +1876,88 @@ void MainWindow::finish_list_press(POINT pt)
         } else {
             track_list_.select_single(row, count, false);
         }
+        if ((app_->view_mode() == ViewMode::SmartList ||
+             app_->view_mode() == ViewMode::CollectionList) &&
+            row >= 0 && !ctrl && !shift) {
+            // List rows: a plain click opens the entry in main.
+            app_->activate_list_row(static_cast<size_t>(row));
+            return;
+        }
     }
     capture_selection_paths();
     refresh_header_actions();
     invalidate_list();
 }
 
+bool MainWindow::go_history(int direction)
+{
+    if (!app_ || history_.empty() || history_index_ < 0)
+        return false;
+    // Save the outgoing entry's scroll/selection first.
+    {
+        TabUiMemory& ui = history_[static_cast<size_t>(history_index_)].ui;
+        ui.first_row = track_list_.scroll_row();
+        ui.selected = track_list_.selected_rows();
+        ui.focus = track_list_.focus_row();
+        ui.anchor = track_list_.anchor_row();
+    }
+    int target = history_index_ + direction;
+    while (target >= 0 && target < static_cast<int>(history_.size())) {
+        const TabViewMemory view = history_[static_cast<size_t>(target)].view;
+        history_suppressed_ = true;
+        const bool restored = app_->restore_view_snapshot(view);
+        history_suppressed_ = false;
+        if (restored) {
+            history_index_ = target;
+            const TabUiMemory& ui = history_[static_cast<size_t>(target)].ui;
+            const size_t count = app_->row_count();
+            if (ui.first_row >= 0)
+                track_list_.set_scroll_row(ui.first_row, count);
+            if (!ui.selected.empty()) {
+                const int focus = ui.focus >= 0 ? ui.focus : ui.selected.front();
+                const int anchor = ui.anchor >= 0 ? ui.anchor : focus;
+                track_list_.set_selection(ui.selected, focus, anchor, count);
+                capture_selection_paths();
+            }
+            return true;
+        }
+        // View no longer exists: skip it and keep going that way.
+        history_.erase(history_.begin() + target);
+        if (target < history_index_)
+            --history_index_;
+        if (direction < 0)
+            --target;
+    }
+    return false;
+}
+
 void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
 {
     if (!app_ || !hwnd_)
         return;
+    if (!history_suppressed_) {
+        // Save the outgoing view's list UI state, then push the new
+        // view when it differs from the current history entry.
+        if (history_index_ >= 0 &&
+            history_index_ < static_cast<int>(history_.size())) {
+            TabUiMemory& ui = history_[static_cast<size_t>(history_index_)].ui;
+            ui.first_row = track_list_.scroll_row();
+            ui.selected = track_list_.selected_rows();
+            ui.focus = track_list_.focus_row();
+            ui.anchor = track_list_.anchor_row();
+        }
+        const TabViewMemory now = app_->snapshot_current_view();
+        if (history_.empty() || history_index_ < 0 ||
+            !tab_view_equal(history_[static_cast<size_t>(history_index_)].view, now)) {
+            history_.resize(static_cast<size_t>(history_index_ + 1));
+            history_.push_back({ now, TabUiMemory{} });
+            history_index_ = static_cast<int>(history_.size()) - 1;
+            if (history_.size() > 100) {
+                history_.erase(history_.begin());
+                --history_index_;
+            }
+        }
+    }
     layout();
     cancel_list_press();
     const size_t count = app_->row_count();
@@ -1752,6 +2047,98 @@ void MainWindow::reveal_playlist_track(int queue_row)
         return;
     playlist_.reveal_queue_row(queue_row, app_->queue_count());
     invalidate_playlist();
+}
+
+void MainWindow::reveal_youtube_favs_path(int playlist_index)
+{
+    if (!app_ || playlist_index < 0 ||
+        playlist_index >= static_cast<int>(app_->youtube_playlists().size()))
+        return;
+    const std::wstring& id =
+        app_->youtube_playlists()[static_cast<size_t>(playlist_index)].id;
+    int group = -1;
+    if (is_default_youtube_playlist_id(id))
+        group = 0;
+    else if (is_tatw_playlist_id(id))
+        group = 1;
+    else if (is_numetal_playlist_id(id))
+        group = 2;
+    else if (is_pop_playlist_id(id))
+        group = 3;
+    else if (is_dnb_playlist_id(id))
+        group = 4;
+    else if (is_liquid_playlist_id(id))
+        group = 5;
+    if (group < 0)
+        return;
+    sidebar_.expand_youtube_favs_group(group);
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::reveal_radio_favs()
+{
+    sidebar_.expand_radio_favs();
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::reveal_queue_origin()
+{
+    if (!app_)
+        return;
+    const SidebarSelection sel = app_->queue_origin_selection();
+    switch (sel.kind) {
+    case SidebarSelection::Playlist:
+        if (!sidebar_.is_section_expanded(SidebarSection::Playlists))
+            sidebar_.toggle_section(SidebarSection::Playlists);
+        break;
+    case SidebarSelection::YouTubePlaylist: {
+        const int idx = static_cast<int>(sel.youtube);
+        const std::wstring& id =
+            idx >= 0 && static_cast<size_t>(idx) < app_->youtube_playlists().size()
+                ? app_->youtube_playlists()[static_cast<size_t>(idx)].id
+                : std::wstring();
+        const bool in_favs = is_default_youtube_playlist_id(id) ||
+                             is_tatw_playlist_id(id) || is_numetal_playlist_id(id) ||
+                             is_pop_playlist_id(id) || is_dnb_playlist_id(id) ||
+                             is_liquid_playlist_id(id);
+        if (in_favs)
+            reveal_youtube_favs_path(idx);
+        else if (!sidebar_.is_section_expanded(SidebarSection::MyYouTube))
+            sidebar_.toggle_section(SidebarSection::MyYouTube);
+        break;
+    }
+    case SidebarSelection::RadioDefault:
+        if (!app_->radio_view_group_name().empty())
+            sidebar_.expand_radio_group(app_->radio_view_group_name());
+        else
+            reveal_radio_favs();
+        break;
+    case SidebarSelection::Root:
+    case SidebarSelection::Child:
+        if (!sidebar_.is_section_expanded(SidebarSection::Folders))
+            sidebar_.toggle_section(SidebarSection::Folders);
+        sidebar_.set_expanded(sel.root, true);
+        break;
+    default:
+        break;
+    }
+    sidebar_.ensure_visible();
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::reveal_radio_group(const std::wstring& category_id)
+{
+    for (const RadioCategory& category : radio_catalog()) {
+        if (category.id == category_id) {
+            sidebar_.expand_radio_group(category.name);
+            break;
+        }
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
 }
 
 void MainWindow::sync_timer_interval()
@@ -2176,7 +2563,8 @@ void MainWindow::invalidate_for_control(int id)
     case ID_TOGGLE_EXPLORER:
     case ID_HEADER_ACTION1:
     case ID_HEADER_ACTION2:
-    case ID_UP:
+    case ID_BACK:
+    case ID_FORWARD:
         InvalidateRect(hwnd_, &rc_pane_header_, FALSE);
         break;
     case ID_CLEAR_PLAYLIST:
@@ -2434,8 +2822,8 @@ void MainWindow::paint_mode_toggle(Canvas& canvas, const Theme& theme) const
     const bool exp = app_->explorer_mode();
     const SegmentButton library{ rc_toggle_library_, L"Library", !exp, ID_TOGGLE_LIBRARY };
     const SegmentButton explorer{ rc_toggle_explorer_, L"Explorer", exp, ID_TOGGLE_EXPLORER };
-    paint_segmented_control(canvas, theme, fonts_.body_strong, rc_toggle_, library, explorer,
-                            hover_id_, pressed_id_);
+    paint_segmented_control(canvas, theme, fonts_.button, rc_toggle_, library, explorer,
+                            hover_id_, pressed_id_, true);
 }
 
 void MainWindow::paint_youtube_toggle(Canvas& canvas, const Theme& theme) const
@@ -2485,6 +2873,12 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
         }
     }
 
+    // A YouTube track's "album" is the synthetic playlist title: hide
+    // it as an album line and show the origin as "From: <origin>".
+    const std::wstring player_origin_title = app_->queue_origin_title();
+    const bool synthetic_album =
+        is_youtube_track_path(st.now_path) && !st.now_album.empty() &&
+        !player_origin_title.empty() && st.now_album == player_origin_title;
     const bool stacked = player_stacked_;
     if (st.now_title.empty()) {
         canvas.text(stacked ? fonts_.title : fonts_.hero, L"Nothing playing", rc_player_title_,
@@ -2503,7 +2897,8 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 canvas.text(fonts_.body, st.now_artist, ar, DT_LEFT | DT_END_ELLIPSIS,
                             theme.text2);
             }
-            std::wstring third = st.now_album;
+            std::wstring third =
+                synthetic_album ? L"From: " + player_origin_title : st.now_album;
             if (!st.info_line.empty()) {
                 if (!third.empty())
                     third += L" \u00B7 ";
@@ -2522,10 +2917,15 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 canvas.text(fonts_.body, st.now_artist, ar, DT_LEFT | DT_END_ELLIPSIS, theme.text);
                 y += S(24);
             }
-            if (!st.now_album.empty()) {
-                RECT alr{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(20) };
-                canvas.text(fonts_.body, st.now_album, alr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-                y += S(22);
+            {
+                const std::wstring album_line =
+                    synthetic_album ? L"From: " + player_origin_title : st.now_album;
+                if (!album_line.empty()) {
+                    RECT alr{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(20) };
+                    canvas.text(fonts_.body, album_line, alr, DT_LEFT | DT_END_ELLIPSIS,
+                                theme.text2);
+                    y += S(22);
+                }
             }
             if (!st.info_line.empty() && y + S(16) <= rc_player_meta_.bottom) {
                 RECT ir{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(18) };
@@ -2688,13 +3088,19 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
         }
     };
 
-    if (rc_up_.right > rc_up_.left) {
-        const bool up_enabled =
-            explorer ? app_->explorer_can_go_up() : app_->breadcrumb_can_go_up();
-        const bool up_hot = up_enabled && hover_id_ == ID_UP;
-        const bool up_down = up_hot && pressed_id_ == ID_UP;
-        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_up_, glyph::kUp, up_hot, up_down,
-                                up_enabled, S(ui_metrics::kRadiusSmall));
+    if (rc_back_.right > rc_back_.left) {
+        const bool back_enabled = can_go_back();
+        const bool back_hot = back_enabled && hover_id_ == ID_BACK;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_back_, glyph::kChevronLeft,
+                                back_hot, back_hot && pressed_id_ == ID_BACK, back_enabled,
+                                S(ui_metrics::kRadiusSmall));
+    }
+    if (rc_forward_.right > rc_forward_.left) {
+        const bool fwd_enabled = can_go_forward();
+        const bool fwd_hot = fwd_enabled && hover_id_ == ID_FORWARD;
+        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_forward_, glyph::kChevronRight,
+                                fwd_hot, fwd_hot && pressed_id_ == ID_FORWARD, fwd_enabled,
+                                S(ui_metrics::kRadiusSmall));
     }
 
     if (explorer && app_->explorer_breadcrumb_segments().empty()) {
@@ -2996,7 +3402,7 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             track_list_.set_playing_phase(playing_phase_);
             track_list_.paint(canvas, theme, fonts_, *app_, sort_column, sort_desc,
                               hover_header_col_, player_state == PlayerState::Playing, empty,
-                              app_);
+                              app_, app_);
             if (show_empty_action())
                 paint_empty_action(canvas, theme);
         }
@@ -3082,8 +3488,10 @@ int MainWindow::control_at(POINT pt) const
         point_in(playlist_.header_action_rect(), pt)) {
         return ID_SAVE_YOUTUBE_PREVIEW;
     }
-    if (app_->breadcrumb_can_go_up() && point_in(rc_up_, pt))
-        return ID_UP;
+    if (can_go_back() && point_in(rc_back_, pt))
+        return ID_BACK;
+    if (can_go_forward() && point_in(rc_forward_, pt))
+        return ID_FORWARD;
     if (point_in(rc_header_action1_, pt))
         return ID_HEADER_ACTION1;
     if (point_in(rc_header_action2_, pt))
@@ -3254,8 +3662,11 @@ void MainWindow::activate_control(int id)
         refresh_header_actions();
         InvalidateRect(hwnd_, nullptr, FALSE);
         break;
-    case ID_UP:
-        app_->breadcrumb_go_up();
+    case ID_BACK:
+        go_history(-1);
+        break;
+    case ID_FORWARD:
+        go_history(1);
         break;
     default:
         break;
@@ -3333,7 +3744,7 @@ void MainWindow::update_hover(POINT pt)
     if (sh.kind != hover_sidebar_.kind || sh.root != hover_sidebar_.root ||
         sh.child != hover_sidebar_.child || sh.playlist != hover_sidebar_.playlist ||
         sh.youtube != hover_sidebar_.youtube || sh.last_source != hover_sidebar_.last_source ||
-        sh.last_index != hover_sidebar_.last_index ||
+        sh.last_index != hover_sidebar_.last_index || sh.fav_group != hover_sidebar_.fav_group ||
         sh.smart_kind != hover_sidebar_.smart_kind || sh.smart_index != hover_sidebar_.smart_index) {
         hover_sidebar_ = sh;
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
@@ -3794,15 +4205,30 @@ void MainWindow::on_mouse_down(POINT pt)
                 if (range_source) {
                     if (!ctrl)
                         selection.clear();
-                    const size_t lo = std::min(sidebar_playlist_anchor_index_, index);
-                    const size_t hi = std::max(sidebar_playlist_anchor_index_, index);
-                    for (size_t i = lo; i <= hi; ++i) {
-                        if (sidebar_playlist_protected(youtube, i))
-                            continue;
-                        if (std::find(selection.begin(), selection.end(), i) ==
-                            selection.end()) {
-                            selection.push_back(i);
+                    // Range over VISIBLE rows in display order: a raw
+                    // store-index range would sweep in rows hidden in
+                    // other sections (FAVS groups) between the endpoints.
+                    const std::vector<size_t> visible =
+                        sidebar_.visible_playlist_indices(youtube);
+                    const auto anchor_pos = std::find(
+                        visible.begin(), visible.end(), sidebar_playlist_anchor_index_);
+                    const auto click_pos = std::find(visible.begin(), visible.end(), index);
+                    if (anchor_pos != visible.end() && click_pos != visible.end()) {
+                        auto it = std::min(anchor_pos, click_pos);
+                        const auto end = std::max(anchor_pos, click_pos);
+                        for (;;) {
+                            const size_t i = *it;
+                            if (!sidebar_playlist_protected(youtube, i) &&
+                                std::find(selection.begin(), selection.end(), i) ==
+                                    selection.end()) {
+                                selection.push_back(i);
+                            }
+                            if (it == end)
+                                break;
+                            ++it;
                         }
+                    } else if (!protected_row) {
+                        selection.push_back(index);
                     }
                 } else if (!protected_row) {
                     // Seed from the single open playlist when no batch exists
@@ -3942,13 +4368,13 @@ void MainWindow::on_mouse_down(POINT pt)
             drag_start_y_ = pt.y;
             SetCapture(hwnd_);
             return;
-        case SidebarHit::LibraryHeader:
-            sidebar_.toggle_section(SidebarSection::Library);
+        case SidebarHit::CountriesHeader:
+            sidebar_.toggle_section(SidebarSection::Countries);
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
-        case SidebarHit::RadioHeader:
-            sidebar_.toggle_section(SidebarSection::Radio);
+        case SidebarHit::CategoriesHeader:
+            sidebar_.toggle_section(SidebarSection::Categories);
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
@@ -3962,25 +4388,19 @@ void MainWindow::on_mouse_down(POINT pt)
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
-        case SidebarHit::SmartViewsHeader:
-            sidebar_.toggle_section(SidebarSection::SmartViews);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::SmartHeader:
-            sidebar_.toggle_smart_expanded(hit.smart_kind);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::SmartGroup:
+        case SidebarHit::SmartList:
             playlist_active_ = false;
-            app_->open_smart_group(hit.smart_kind,
-                                   sidebar_.smart_group_name(hit.smart_kind, hit.smart_index),
-                                   sidebar_.smart_group_artist(hit.smart_kind, hit.smart_index));
+            app_->open_smart_list(hit.smart_kind);
+            return;
+        case SidebarHit::RadioGroupHeader:
+            sidebar_.toggle_radio_group(hit.fav_group);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         case SidebarHit::RadioDefault:
             playlist_active_ = false;
-            app_->open_radio_all();
+            active_radio_station_ = static_cast<int>(hit.root);
+            app_->open_radio_group_for_station(static_cast<int>(hit.root));
             return;
         case SidebarHit::RadioUser:
             playlist_active_ = false;
@@ -3989,6 +4409,23 @@ void MainWindow::on_mouse_down(POINT pt)
         case SidebarHit::RadioAdd:
             prompt_add_user_radio();
             return;
+        case SidebarHit::LastSearchClear: {
+            const wchar_t* message =
+                hit.last_source == 3   ? L"Clear your recent YouTube searches?"
+                : hit.last_source == 2 ? L"Clear your recent radio searches?"
+                                       : L"Clear your recent searches?";
+            if (confirm_dialog(hwnd_, app_->theme(), L"Clear Recent Searches", message)) {
+                if (hit.last_source == 3) {
+                    app_->clear_last_searches(0);
+                    app_->clear_last_searches(1);
+                } else {
+                    app_->clear_last_searches(hit.last_source);
+                }
+            }
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        }
         case SidebarHit::LastSearch:
             playlist_active_ = false;
             app_->open_last_search(hit.last_source, hit.last_index);
@@ -4007,26 +4444,66 @@ void MainWindow::on_mouse_down(POINT pt)
             // click has already made equal).
             sidebar_playlist_anchor_valid_ = false;
             sidebar_folder_anchor_path_.clear();
+            // Remember the outgoing tab's main-list scroll/selection,
+            // then restore the target tab's last view (never a blank
+            // panel): remembered view first, then the loaded queue's
+            // origin collection, else the tab default. Switching tabs
+            // never touches playback or the queue itself.
+            const int outgoing = sidebar_.tab() == SidebarTab::Radio     ? 1
+                                 : sidebar_.tab() == SidebarTab::YouTube ? 2
+                                                                          : 0;
+            const int target = tab == SidebarTab::Radio     ? 1
+                               : tab == SidebarTab::YouTube ? 2
+                                                            : 0;
+            TabUiMemory& outgoing_ui = tab_ui_[outgoing];
+            outgoing_ui.first_row = track_list_.scroll_row();
+            outgoing_ui.selected = track_list_.selected_rows();
+            outgoing_ui.focus = track_list_.focus_row();
+            outgoing_ui.anchor = track_list_.anchor_row();
             sidebar_.set_tab(tab);
-            const ViewMode mode = app_->view_mode();
-            if (tab == SidebarTab::Local) {
-                if (!view_mode_allows_explorer(mode))
-                    app_->set_view_all();
-            } else if (tab == SidebarTab::Radio) {
-                if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch) {
-                    // Back to Radio: re-show the last search when there is
-                    // one instead of losing it behind the default lists.
-                    if (app_->radio_search_has_query())
+            const TabRestoreAction action = decide_tab_restore(
+                app_->has_tab_memory(target), app_->has_queue_origin(),
+                app_->queue_origin_tab(), target);
+            bool restored = false;
+            if (action == TabRestoreAction::RestoreMemory) {
+                restored = app_->restore_tab_view(target);
+            } else if (action == TabRestoreAction::OpenQueueOrigin) {
+                app_->restore_queue_origin_view();
+                restored = true;
+            }
+            if (!restored) {
+                const ViewMode mode = app_->view_mode();
+                if (tab == SidebarTab::Local) {
+                    if (!view_mode_allows_explorer(mode))
+                        app_->set_view_all();
+                } else if (tab == SidebarTab::Radio) {
+                    if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch &&
+                        app_->radio_search_has_query())
                         app_->restore_radio_search();
-                    else
-                        app_->open_radio_all();
+                    else if (mode != ViewMode::Radio && mode != ViewMode::RadioSearch)
+                        app_->open_user_radios();
+                } else {
+                    if (mode != ViewMode::YouTubePlaylist &&
+                        mode != ViewMode::YouTubeSearch) {
+                        const int liked = app_->ensure_youtube_liked_playlist();
+                        if (liked >= 0)
+                            app_->open_youtube_playlist(liked);
+                        else
+                            app_->open_youtube_search();
+                    }
                 }
-            } else if (tab == SidebarTab::YouTube) {
-                if (mode != ViewMode::YouTubePlaylist && mode != ViewMode::YouTubeSearch) {
-                    if (app_->youtube_search_has_query())
-                        app_->restore_youtube_search();
-                    else
-                        app_->open_youtube_search();
+            } else {
+                const TabUiMemory& saved = tab_ui_[target];
+                const size_t count = app_->row_count();
+                if (saved.first_row >= 0)
+                    track_list_.set_scroll_row(saved.first_row, count);
+                if (!saved.selected.empty()) {
+                    const int focus =
+                        saved.focus >= 0 ? saved.focus : saved.selected.front();
+                    const int anchor =
+                        saved.anchor >= 0 ? saved.anchor : focus;
+                    track_list_.set_selection(saved.selected, focus, anchor, count);
+                    capture_selection_paths();
                 }
             }
             if (tab != SidebarTab::Local)
@@ -4035,8 +4512,23 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
+        case SidebarHit::FavsGroupHeader:
+            sidebar_.toggle_section(hit.fav_group == 0   ? SidebarSection::FavsMtv
+                                    : hit.fav_group == 1 ? SidebarSection::FavsTatw
+                                    : hit.fav_group == 2 ? SidebarSection::FavsNumetal
+                                    : hit.fav_group == 3 ? SidebarSection::FavsPop
+                                    : hit.fav_group == 4 ? SidebarSection::FavsDnb
+                                                         : SidebarSection::FavsLiquid);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        case SidebarHit::FavsHeader:
+            sidebar_.toggle_section(SidebarSection::Favs);
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
         case SidebarHit::YouTubeHeader:
-            sidebar_.toggle_section(SidebarSection::YouTube);
+            sidebar_.toggle_section(SidebarSection::MyYouTube);
             hover_sidebar_ = sidebar_.hit_test(pt);
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
@@ -4120,7 +4612,7 @@ void MainWindow::on_mouse_down(POINT pt)
         const TrackListHit hit = track_list_.hit_test(pt, count);
         switch (hit.kind) {
         case TrackListHit::Header:
-            if (hit.column >= 0) {
+            if (hit.column >= 0 && !track_list_.list_mode()) {
                 if (app_->explorer_mode()) {
                     if (hit.column != COL_NUMBER)
                         app_->explorer_toggle_sort(hit.column);
@@ -4179,7 +4671,7 @@ void MainWindow::on_mouse_down(POINT pt)
         if (like_row >= 0) {
             if (const Track* track = app_->queue_track(static_cast<size_t>(like_row))) {
                 if (app_->is_track_liked(*track)) {
-                    const RECT b = playlist_.full_like_rect(like_row, *app_);
+                    const RECT b = playlist_.like_rect(like_row, *app_);
                     POINT anchor{ (b.left + b.right) / 2, b.bottom };
                     ClientToScreen(hwnd_, &anchor);
                     open_playlist_picker(*track, anchor);
@@ -4188,6 +4680,15 @@ void MainWindow::on_mouse_down(POINT pt)
                 }
                 return;
             }
+        }
+        if (point_in(playlist_.title_rect(), pt)) {
+            // Queue title click: jump to the collection the queue came
+            // from (tab switch + sidebar reveal handled by the restore).
+            if (app_->has_queue_origin()) {
+                app_->restore_queue_origin_view();
+                reveal_queue_origin();
+            }
+            return;
         }
         const PlaylistHit hit = playlist_.hit_test(pt, count);
         switch (hit.kind) {
@@ -4294,10 +4795,66 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     }
     if (point_in(rc_sidebar_, pt)) {
         const SidebarHit hit = sidebar_.hit_test(pt);
-        if (hit.kind == SidebarHit::Root && !hit.chevron) {
-            sidebar_.toggle_expanded(hit.root);
-            sidebar_.ensure_visible();
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        if (hit.kind == SidebarHit::YouTubePlaylist) {
+            playlist_active_ = false;
+            app_->play_youtube_playlist_from_start(static_cast<int>(hit.youtube));
+            return;
+        }
+        if (hit.kind == SidebarHit::RadioDefault) {
+            playlist_active_ = false;
+            active_radio_station_ = static_cast<int>(hit.root);
+            app_->play_radio_station_group(static_cast<int>(hit.root));
+            return;
+        }
+        if (hit.kind == SidebarHit::RadioUser) {
+            playlist_active_ = false;
+            app_->open_user_radios();
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        // Local rows: double-click plays whatever the row is (playlist,
+        // smart group, All Tracks from its first row; folder recursively).
+        // The chevron zone keeps its toggle-expand meaning.
+        if (hit.kind == SidebarHit::Playlist) {
+            playlist_active_ = false;
+            app_->open_saved_playlist(static_cast<int>(hit.playlist));
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        if (hit.kind == SidebarHit::AllTracks) {
+            playlist_active_ = false;
+            if (app_->explorer_mode())
+                app_->set_explorer_view(false);
+            app_->set_view_all();
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        if (hit.kind == SidebarHit::SmartList) {
+            playlist_active_ = false;
+            const std::vector<SmartGroup>& groups = app_->smart_groups(hit.smart_kind);
+            if (!groups.empty())
+                app_->play_smart_group(hit.smart_kind, groups.front().name,
+                                       groups.front().artist);
+            return;
+        }
+        if (hit.kind == SidebarHit::Root) {
+            if (hit.chevron) {
+                sidebar_.toggle_expanded(hit.root);
+                sidebar_.ensure_visible();
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            } else {
+                playlist_active_ = false;
+                app_->play_folder(sidebar_.root_path(hit.root));
+            }
+            return;
+        }
+        if (hit.kind == SidebarHit::Child) {
+            playlist_active_ = false;
+            app_->play_folder(sidebar_.child_path(hit.root, hit.child));
+            return;
         }
         return;
     }
@@ -4316,6 +4873,13 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     }
     if (point_in(track_list_.bounds(), pt)) {
         const size_t count = app_->row_count();
+        if (app_->view_mode() == ViewMode::SmartList ||
+            app_->view_mode() == ViewMode::CollectionList) {
+            const TrackListHit hit = track_list_.hit_test(pt, count);
+            if (hit.kind == TrackListHit::Row)
+                app_->play_list_row(static_cast<size_t>(hit.row));
+            return;
+        }
         const int like_row = track_list_.like_button_row_at(pt, count);
         if (like_row >= 0 && app_->visible_track(like_row) != nullptr)
             return;
@@ -4913,6 +5477,11 @@ void MainWindow::play_selected()
         row = rows.empty() ? 0 : rows.front();
     }
     row = std::clamp(row, 0, count - 1);
+    if (app_->view_mode() == ViewMode::SmartList ||
+        app_->view_mode() == ViewMode::CollectionList) {
+        app_->play_list_row(static_cast<size_t>(row));
+        return;
+    }
     if (app_->explorer_mode()) {
         const ExplorerEntry& entry = app_->explorer_entry(static_cast<size_t>(row));
         if (entry.is_folder)
@@ -5025,6 +5594,13 @@ void MainWindow::on_key_down(WPARAM vk)
 
     if (app_->player_mode() && playlist_visible())
         playlist_active_ = true;
+
+    // History shortcuts win over caret/seek arrows (plain ←/→ keep
+    // their caret/seek meanings below).
+    if ((GetKeyState(VK_MENU) & 0x8000) && (vk == VK_LEFT || vk == VK_RIGHT)) {
+        go_history(vk == VK_LEFT ? -1 : 1);
+        return;
+    }
 
     if (search_focused_) {
         const bool youtube_search = app_->youtube_view_active();
@@ -5429,7 +6005,34 @@ void MainWindow::on_rbutton_up(POINT pt)
             playlist_active_ = false;
             if (!track_list_.is_selected(hit.row))
                 select_row(hit.row, false);
-            if (app_->view_mode() == ViewMode::Radio ||
+            if (app_->view_mode() == ViewMode::SmartList) {
+                const SmartGroup& group =
+                    app_->smart_list_group(static_cast<size_t>(hit.row));
+                show_smart_group_menu(screen, app_->smart_view_kind(), group.name,
+                                      group.artist);
+            } else if (app_->view_mode() == ViewMode::CollectionList) {
+                const CollectionEntry& entry =
+                    app_->list_entry(static_cast<size_t>(hit.row));
+                switch (app_->collection_kind()) {
+                case CollectionKind::FavGroupPlaylists:
+                case CollectionKind::YTSavedPlaylists:
+                    show_youtube_playlist_menu(screen, entry.action_id);
+                    break;
+                case CollectionKind::LocalSavedPlaylists:
+                    show_saved_playlist_row_menu(screen, entry.action_id);
+                    break;
+                case CollectionKind::RecentYT:
+                    show_recent_search_menu(screen, entry.action_id,
+                                            static_cast<size_t>(entry.action_index));
+                    break;
+                case CollectionKind::RecentRadio:
+                    show_recent_search_menu(screen, 2,
+                                            static_cast<size_t>(entry.action_index));
+                    break;
+                default:
+                    break; // group lists have no row menu
+                }
+            } else if (app_->view_mode() == ViewMode::Radio ||
                 app_->view_mode() == ViewMode::RadioSearch) {
                 show_radio_row_menu(screen, hit.row);
             } else if (app_->explorer_mode()) {
@@ -5461,15 +6064,16 @@ void MainWindow::show_explorer_folder_menu(POINT screen_pt, int row)
         CMD_ADD_QUEUE_FOLDER,
     };
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
-    std::vector<ThemedMenuSpec> specs = {
-        { L"Open", CMD_OPEN },
-        { L"Play All", CMD_PLAY_ALL },
-        { L"Add to Queue", CMD_ADD_QUEUE_FOLDER },
-        make_add_to_playlist_spec(playlists),
-        { L"", 0, true },
-        { L"Copy Path", CMD_COPY_PATH },
-        { L"Reveal in Explorer", CMD_REVEAL },
-    };
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs,
+                      { { L"Open", CMD_OPEN },
+                        { L"Play All", CMD_PLAY_ALL },
+                        { L"Add to Queue", CMD_ADD_QUEUE_FOLDER } });
+    append_menu_group(specs, { make_add_to_playlist_spec(playlists) });
+    append_menu_group(specs,
+                      { make_submenu_spec(L"Share",
+                                          { { L"Copy Path", CMD_COPY_PATH },
+                                            { L"Reveal in Explorer", CMD_REVEAL } }) });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
     switch (cmd) {
@@ -5509,20 +6113,16 @@ void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
     if (!track)
         return;
     const Track copy = *track;
-    const bool radio_search = app_->view_mode() == ViewMode::RadioSearch;
-    const bool user_radio = !radio_search && app_->radio_user_view();
+    const bool liked = app_->is_track_liked(copy);
     enum { CMD_PLAY = 1, CMD_COPY_URL, CMD_REMOVE, CMD_ADD_USER };
-    std::vector<ThemedMenuSpec> specs = {
-        { L"Play", CMD_PLAY },
-        { L"Copy Stream URL", CMD_COPY_URL },
-    };
-    if (!user_radio) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Add to Liked Radios", CMD_ADD_USER });
-    } else {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Remove from Liked Radios", CMD_REMOVE });
-    }
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs, { { L"Play", CMD_PLAY } });
+    append_menu_group(specs,
+                      { { liked ? L"Remove from Liked Radios" : L"Add to Liked Radios",
+                          liked ? CMD_REMOVE : CMD_ADD_USER } });
+    append_menu_group(specs,
+                      { make_submenu_spec(L"Share",
+                                          { { L"Copy Stream URL", CMD_COPY_URL } }) });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
@@ -5532,8 +6132,7 @@ void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
         app_->copy_to_clipboard(copy.path);
         break;
     case CMD_REMOVE:
-        if (user_radio)
-            app_->remove_user_radio(copy.path);
+        app_->remove_user_radio(copy.path);
         break;
     case CMD_ADD_USER: {
         std::wstring error;
@@ -5569,43 +6168,74 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
     const std::vector<YouTubePlaylist>& youtube_playlists = app_->youtube_playlists();
     enum {
-        CMD_ADD_LIKED = 1,
+        CMD_PLAY = 1,
+        CMD_PLAY_NEXT,
         CMD_ADD_QUEUE,
+        CMD_ADD_LIKED,
         CMD_GO_ARTIST,
         CMD_GO_ALBUM,
         CMD_OPEN_FOLDER,
         CMD_COPY,
         CMD_REVEAL
     };
-    std::vector<ThemedMenuSpec> specs;
-    if (youtube_track)
-        specs.push_back(make_add_to_youtube_playlist_spec(youtube_playlists));
-    else if (!radio_track)
-        specs.push_back(make_add_to_playlist_spec(playlists));
     const bool now_liked = app_->is_track_liked(copy);
-    const wchar_t* liked_label =
-        now_liked ? (radio_track ? L"Remove from Liked Radios" : L"Remove from Liked Songs")
-                  : (radio_track ? L"Add to Liked Radios" : L"Add to Liked Songs");
-    specs.push_back({ liked_label, CMD_ADD_LIKED });
-    if (!radio_track)
-        specs.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
-    if (local_track) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Go to Artist", CMD_GO_ARTIST });
-        specs.push_back({ L"Go to Album", CMD_GO_ALBUM });
-        if (can_open_folder)
-            specs.push_back({ L"Open Folder", CMD_OPEN_FOLDER });
+    std::vector<ThemedMenuSpec> specs;
+    if (radio_track) {
+        // Radio current item: the radio menu (no queue/play-next for stations).
+        append_menu_group(specs, { { L"Play", CMD_PLAY } });
+        append_menu_group(specs,
+                          { { now_liked ? L"Remove from Liked Radios"
+                                        : L"Add to Liked Radios",
+                              CMD_ADD_LIKED } });
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Copy Stream URL", CMD_COPY } }) });
+    } else {
+        append_menu_group(specs,
+                          { { L"Play", CMD_PLAY },
+                            { L"Play Next", CMD_PLAY_NEXT },
+                            { L"Add to Queue", CMD_ADD_QUEUE } });
+        std::vector<ThemedMenuSpec> liked_group;
+        liked_group.push_back(
+            { now_liked ? L"Remove from Liked Songs" : L"Add to Liked Songs",
+              CMD_ADD_LIKED });
+        liked_group.push_back(youtube_track
+                                  ? make_add_to_youtube_playlist_spec(youtube_playlists)
+                                  : make_add_to_playlist_spec(playlists));
+        append_menu_group(specs, std::move(liked_group));
+        if (local_track) {
+            std::vector<ThemedMenuSpec> go_items = {
+                { L"Artist", CMD_GO_ARTIST },
+                { L"Album", CMD_GO_ALBUM },
+            };
+            if (can_open_folder)
+                go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
+            append_menu_group(specs, { make_submenu_spec(L"Go to", std::move(go_items)) });
+        }
+        std::vector<ThemedMenuSpec> share_items = {
+            { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY },
+        };
+        if (local_track)
+            share_items.push_back({ L"Reveal in Explorer", CMD_REVEAL });
+        append_menu_group(specs, { make_submenu_spec(L"Share", std::move(share_items)) });
     }
-    specs.push_back({ L"", 0, true });
-    const wchar_t* copy_label = youtube_track ? L"Copy Link"
-                                             : (radio_track ? L"Copy Stream URL"
-                                                            : L"Copy Path");
-    specs.push_back({ copy_label, CMD_COPY });
-    if (local_track)
-        specs.push_back({ L"Reveal in Explorer", CMD_REVEAL });
 
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
     switch (cmd) {
+    case CMD_PLAY:
+        if (radio_track) {
+            if (app_->radio_group_queue() && app_->queue_current_index() >= 0)
+                app_->play_queue_row(app_->queue_current_index());
+            else
+                app_->play_radio_station(copy);
+        } else if (app_->queue_current_index() >= 0) {
+            app_->play_queue_row(app_->queue_current_index());
+        }
+        break;
+    case CMD_PLAY_NEXT:
+        if (!radio_track)
+            app_->play_next_tracks({ copy });
+        break;
     case CMD_ADD_LIKED:
         app_->toggle_track_liked_songs(copy);
         break;
@@ -5693,16 +6323,22 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
                 CMD_COPY_LINK,
             };
             const bool yt_liked = app_->is_track_liked(copy);
-            std::vector<ThemedMenuSpec> specs = {
-                { L"Play", CMD_PLAY },
-                { L"Play Next", CMD_PLAY_NEXT, false, false, app_->queue_count() > 0 },
-                { L"Add to Queue", CMD_ADD_QUEUE },
-                { L"", 0, true },
-                { yt_liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
-                make_add_to_youtube_playlist_spec(youtube_playlists),
-                { L"", 0, true },
-                { L"Copy Link", CMD_COPY_LINK },
-            };
+            std::vector<ThemedMenuSpec> specs;
+            {
+                std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
+                if (app_->queue_count() > 0 || app_->radio_active())
+                    play_group.push_back({ L"Play Next", CMD_PLAY_NEXT });
+                play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
+                append_menu_group(specs, std::move(play_group));
+            }
+            append_menu_group(specs,
+                              { { yt_liked ? L"Remove from Liked Songs"
+                                           : L"Add to Liked Songs",
+                                  CMD_ADD_LIKED },
+                                make_add_to_youtube_playlist_spec(youtube_playlists) });
+            append_menu_group(specs,
+                              { make_submenu_spec(L"Share",
+                                                  { { L"Copy Link", CMD_COPY_LINK } }) });
             const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
             switch (cmd) {
             case CMD_PLAY: {
@@ -5749,20 +6385,26 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             }
             return;
         }
-        enum { CMD_PLAY = 1, CMD_OPEN, CMD_SAVE, CMD_COPY_LINK };
+        enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_SAVE, CMD_COPY_LINK };
         const bool saved = app_->youtube_playlist_index_for_url(copy.path) >= 0;
-        std::vector<ThemedMenuSpec> specs = {
-            { L"Play", CMD_PLAY },
-            { L"Open Playlist", CMD_OPEN },
-        };
-        if (!saved)
-            specs.push_back({ L"Save Playlist", CMD_SAVE });
-        specs.push_back({ L"Copy Link", CMD_COPY_LINK });
+        std::vector<ThemedMenuSpec> specs;
+        {
+            std::vector<ThemedMenuSpec> play_group = {
+                { L"Play", CMD_PLAY },
+                { L"Add to Queue", CMD_ADD_QUEUE },
+            };
+            if (!saved)
+                play_group.push_back({ L"Save Playlist", CMD_SAVE });
+            append_menu_group(specs, std::move(play_group));
+        }
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Copy Link", CMD_COPY_LINK } }) });
         const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
         if (cmd == CMD_PLAY)
             app_->play_youtube_search_playlist(row);
-        else if (cmd == CMD_OPEN)
-            app_->play_visible_row(row);
+        else if (cmd == CMD_ADD_QUEUE)
+            app_->queue_youtube_search_playlist(row);
         else if (cmd == CMD_SAVE) {
             std::wstring error;
             if (!app_->add_youtube_playlist(copy.path, &error, false) && !error.empty())
@@ -5798,29 +6440,39 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
     };
 
     const bool liked = app_->is_track_liked(copy);
-    std::vector<ThemedMenuSpec> specs = {
-        { L"Play", CMD_PLAY },
-        { L"Play Next", CMD_PLAY_NEXT, false, false, app_->queue_count() > 0 },
-        { L"Add to Queue", CMD_ADD_QUEUE },
-        { L"", 0, true },
+    std::vector<ThemedMenuSpec> specs;
+    {
+        std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
+        if (app_->queue_count() > 0 || app_->radio_active())
+            play_group.push_back({ L"Play Next", CMD_PLAY_NEXT });
+        play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
+        append_menu_group(specs, std::move(play_group));
+    }
+    std::vector<ThemedMenuSpec> liked_group = {
         { liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
     };
-    if (in_saved_playlist || in_youtube_playlist)
-        specs.push_back({ L"Remove from Playlist", CMD_REMOVE_FROM_PLAYLIST });
-    if (youtube_track)
-        specs.push_back(make_add_to_youtube_playlist_spec(youtube_playlists));
-    else
-        specs.push_back(make_add_to_playlist_spec(playlists));
+    liked_group.push_back(youtube_track
+                              ? make_add_to_youtube_playlist_spec(youtube_playlists)
+                              : make_add_to_playlist_spec(playlists));
+    append_menu_group(specs, std::move(liked_group));
     if (local_track) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Go to Artist", CMD_GO_ARTIST });
-        specs.push_back({ L"Go to Album", CMD_GO_ALBUM });
+        std::vector<ThemedMenuSpec> go_items = {
+            { L"Artist", CMD_GO_ARTIST },
+            { L"Album", CMD_GO_ALBUM },
+        };
         if (can_open_folder)
-            specs.push_back({ L"Open Folder", CMD_OPEN_FOLDER });
+            go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
+        append_menu_group(specs, { make_submenu_spec(L"Go to", std::move(go_items)) });
     }
-    specs.push_back({ L"", 0, true });
-    specs.push_back({ youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH });
-    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL, false, false, !youtube_track });
+    std::vector<ThemedMenuSpec> share_items = {
+        { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH },
+    };
+    if (local_track)
+        share_items.push_back({ L"Reveal in Explorer", CMD_REVEAL });
+    append_menu_group(specs, { make_submenu_spec(L"Share", std::move(share_items)) });
+    if (in_saved_playlist || in_youtube_playlist)
+        append_menu_group(specs,
+                          { { L"Remove from Playlist", CMD_REMOVE_FROM_PLAYLIST } });
 
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
@@ -5952,23 +6604,44 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     const bool can_open_folder = app_->can_open_track_folder(path);
     const bool liked = app_->is_track_liked(copy);
     const std::vector<YouTubePlaylist>& youtube_playlists = app_->youtube_playlists();
-    std::vector<ThemedMenuSpec> specs = {
-        { L"Play", CMD_PLAY },
-        { L"Open Folder", CMD_OPEN_FOLDER, false, false, can_open_folder },
-        { L"Go to Artist", CMD_OPEN_ARTIST, false, false, local_track },
-        { L"Go to Album", CMD_OPEN_ALBUM, false, false, local_track },
-        { L"", 0, true },
-        { liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
-        { L"Remove from Playlist", CMD_REMOVE, false, false, !radio_track },
-        { L"", 0, true },
-    };
-    if (youtube_track)
-        specs.push_back(make_add_to_youtube_playlist_spec(youtube_playlists));
-    else if (!radio_track)
-        specs.push_back(make_add_to_playlist_spec(playlists));
-    specs.push_back({ L"", 0, true });
-    specs.push_back({ youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH });
-    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL, false, false, !youtube_track });
+    std::vector<ThemedMenuSpec> specs;
+    if (radio_track) {
+        append_menu_group(specs, { { L"Play", CMD_PLAY } });
+        append_menu_group(specs,
+                          { { liked ? L"Remove from Liked Radios"
+                                    : L"Add to Liked Radios",
+                              CMD_ADD_LIKED } });
+        append_menu_group(specs,
+                          { make_submenu_spec(
+                              L"Share", { { L"Copy Stream URL", CMD_COPY_PATH } }) });
+        append_menu_group(specs, { { L"Remove from Queue", CMD_REMOVE } });
+    } else {
+        append_menu_group(specs, { { L"Play", CMD_PLAY } });
+        std::vector<ThemedMenuSpec> liked_group = {
+            { liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
+        };
+        liked_group.push_back(youtube_track
+                                  ? make_add_to_youtube_playlist_spec(youtube_playlists)
+                                  : make_add_to_playlist_spec(playlists));
+        append_menu_group(specs, std::move(liked_group));
+        if (local_track) {
+            std::vector<ThemedMenuSpec> go_items = {
+                { L"Artist", CMD_OPEN_ARTIST },
+                { L"Album", CMD_OPEN_ALBUM },
+            };
+            if (can_open_folder)
+                go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
+            append_menu_group(specs,
+                              { make_submenu_spec(L"Go to", std::move(go_items)) });
+        }
+        std::vector<ThemedMenuSpec> share_items = {
+            { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH },
+        };
+        if (local_track)
+            share_items.push_back({ L"Reveal in Explorer", CMD_REVEAL });
+        append_menu_group(specs, { make_submenu_spec(L"Share", std::move(share_items)) });
+        append_menu_group(specs, { { L"Remove from Queue", CMD_REMOVE } });
+    }
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
     switch (cmd) {
@@ -6038,6 +6711,8 @@ void MainWindow::show_column_menu(POINT screen_pt)
 {
     if (!app_)
         return;
+    if (track_list_.list_mode())
+        return; // group-list rows have only the Title column
     const bool exp = app_->explorer_mode();
     const int ncols = COL_COUNT;
     const uint32_t mask = app_->settings().visible_columns;
@@ -6091,6 +6766,9 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
     enum { CMD_AUTOFIT = 1000, CMD_DEFAULT_WIDTHS = 1001, CMD_DEFAULT_ORDER = 1002 };
     std::vector<ThemedMenuSpec> specs;
     for (int c = 0; c < PlaylistSidebar::FCOL_COUNT; ++c) {
+        if (queue_all_youtube_ &&
+            (c == PlaylistSidebar::FCOL_FORMAT || c == PlaylistSidebar::FCOL_ALBUM))
+            continue; // Format/Album columns are hidden for YouTube queues
         ThemedMenuSpec spec;
         spec.text = kLabels[c];
         spec.id = c + 1;
@@ -6157,6 +6835,8 @@ void MainWindow::show_youtube_column_menu(POINT screen_pt)
     std::vector<ThemedMenuSpec> specs;
     for (int i = 0; i < column_count; ++i) {
         const ColumnSpec& col = columns[i];
+        if (track_list_.hide_playlist_column() && col.column == COL_ALBUM)
+            continue; // Playlist column is force-hidden in this view
         ThemedMenuSpec spec;
         spec.text = col.label;
         spec.id = col.column + 1;
@@ -6360,16 +7040,22 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
         return;
     const YouTubePlaylist& playlist = app_->youtube_playlists()[static_cast<size_t>(index)];
     const std::wstring title = playlist.title;
+    const std::wstring url = playlist.url;
     const bool local = is_youtube_local_playlist_id(playlist.id);
     const bool liked = playlist.id == kYouTubeLikedPlaylistId;
-    enum { CMD_PLAY = 1, CMD_REFRESH, CMD_RENAME, CMD_REMOVE };
-    std::vector<ThemedMenuSpec> specs = {{ L"Play", CMD_PLAY }};
+    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REFRESH, CMD_RENAME, CMD_REMOVE, CMD_COPY_LINK };
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs,
+                      { { L"Play", CMD_PLAY }, { L"Add to Queue", CMD_ADD_QUEUE } });
+    if (!local && !url.empty())
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Copy Link", CMD_COPY_LINK } }) });
     if (!local)
-        specs.push_back({ L"Refresh", CMD_REFRESH });
+        append_menu_group(specs, { { L"Refresh", CMD_REFRESH } });
     if (!liked) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Rename...", CMD_RENAME });
-        specs.push_back({ L"Remove", CMD_REMOVE });
+        append_menu_group(specs, { { L"Rename...", CMD_RENAME } });
+        append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
     }
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
     switch (cmd) {
@@ -6379,6 +7065,12 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
         app_->open_youtube_playlist(index);
         if (app_->row_count() > 0)
             app_->play_visible_rows({ 0 }, 0);
+        break;
+    case CMD_ADD_QUEUE:
+        app_->queue_youtube_playlist(index);
+        break;
+    case CMD_COPY_LINK:
+        app_->copy_to_clipboard(url);
         break;
     case CMD_REFRESH:
         app_->refresh_youtube_playlist(index);
@@ -6455,21 +7147,17 @@ void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
     const bool liked = text_fold_equals(name, kLikedSongsName);
 
     enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_RENAME, CMD_EXPORT, CMD_DELETE, CMD_REVEAL };
-    std::vector<ThemedMenuSpec> specs = {
-        { L"Play", CMD_PLAY },
-        { L"Add to Queue", CMD_ADD_QUEUE },
-    };
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs,
+                      { { L"Play", CMD_PLAY }, { L"Add to Queue", CMD_ADD_QUEUE } });
     if (!liked) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Rename...", CMD_RENAME });
-    }
-    specs.push_back({ L"", 0, true });
-    specs.push_back({ L"Export M3U8...", CMD_EXPORT });
-    specs.push_back({ L"", 0, true });
-    specs.push_back({ L"Reveal in Explorer", CMD_REVEAL });
-    if (!liked) {
-        specs.push_back({ L"", 0, true });
-        specs.push_back({ L"Delete", CMD_DELETE });
+        // System Liked Songs keeps only Play / Add to Queue.
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Reveal in Explorer", CMD_REVEAL },
+                                                { L"Export M3U8...", CMD_EXPORT } }) });
+        append_menu_group(specs, { { L"Rename...", CMD_RENAME } });
+        append_menu_group(specs, { { L"Delete", CMD_DELETE } });
     }
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
@@ -6530,6 +7218,57 @@ void MainWindow::show_sidebar_playlist_multi_menu(POINT screen_pt, bool youtube,
         confirm_delete_sidebar_playlists(youtube, targets);
 }
 
+void MainWindow::show_recent_search_menu(POINT screen_pt, int source, size_t index)
+{
+    if (!app_)
+        return;
+    const std::wstring label = app_->last_search_label(source, index);
+    if (label.empty())
+        return;
+    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REFRESH, CMD_RENAME, CMD_REMOVE };
+    std::vector<ThemedMenuSpec> specs;
+    {
+        std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
+        // Stations never enter a theme queue: no Add to Queue for radio.
+        if (source != 2)
+            play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
+        append_menu_group(specs, std::move(play_group));
+    }
+    append_menu_group(specs,
+                      { { L"Refresh", CMD_REFRESH }, { L"Rename...", CMD_RENAME } });
+    append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                     screen_pt, specs);
+    switch (cmd) {
+    case CMD_PLAY:
+        // Plays now when cached; when the search must load first,
+        // App defers the play until results land (unless the user
+        // chooses something else meanwhile).
+        app_->play_last_search(source, index);
+        break;
+    case CMD_ADD_QUEUE:
+        app_->queue_last_search(source, index);
+        break;
+    case CMD_REFRESH:
+        app_->refresh_last_search(source, index);
+        break;
+    case CMD_RENAME: {
+        std::wstring value;
+        if (prompt_text(hwnd_, app_->theme(), L"Rename Recent Search",
+                        L"Search name", label, L"Rename", value))
+            app_->rename_last_search(source, index, value);
+        break;
+    }
+    case CMD_REMOVE:
+        if (confirm_dialog(hwnd_, app_->theme(), L"Remove Recent Search",
+                           L"Remove this recent search?"))
+            app_->remove_last_search(source, index);
+        break;
+    default:
+        break;
+    }
+}
+
 void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
 {
     if (!app_)
@@ -6538,9 +7277,113 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         show_playlists_header_menu(screen_pt);
         return;
     }
-    if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
-        hit.kind == SidebarHit::RadioDefault || hit.kind == SidebarHit::RadioUser ||
-        hit.kind == SidebarHit::YouTubeHeader || hit.kind == SidebarHit::LastSearch ||
+    if (hit.kind == SidebarHit::RadioDefault) {
+        const std::vector<Track>& defaults = app_->radio_default_tracks();
+        if (hit.root >= defaults.size())
+            return;
+        active_radio_station_ = static_cast<int>(hit.root);
+        const Track station = defaults[hit.root];
+        const bool liked = app_->is_track_liked(station);
+        enum { CMD_PLAY = 1, CMD_COPY_URL, CMD_REMOVE, CMD_ADD_USER };
+        std::vector<ThemedMenuSpec> specs;
+        append_menu_group(specs, { { L"Play", CMD_PLAY } });
+        append_menu_group(specs,
+                          { { liked ? L"Remove from Liked Radios"
+                                    : L"Add to Liked Radios",
+                              liked ? CMD_REMOVE : CMD_ADD_USER } });
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Copy Stream URL", CMD_COPY_URL } }) });
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                         screen_pt, specs);
+        if (cmd == CMD_PLAY)
+            app_->play_radio_station_group(static_cast<int>(hit.root));
+        else if (cmd == CMD_COPY_URL)
+            app_->copy_to_clipboard(station.path);
+        else if (cmd == CMD_REMOVE)
+            app_->remove_user_radio(station.path);
+        else if (cmd == CMD_ADD_USER) {
+            std::wstring error;
+            if (!app_->add_radio_to_liked_songs(station, &error) && !error.empty())
+                app_->report_status_error(error);
+        }
+        return;
+    }
+    if (hit.kind == SidebarHit::RadioUser) {
+        // Liked Radios row: Play only.
+        enum { CMD_PLAY = 1 };
+        const std::vector<ThemedMenuSpec> specs = {
+            { L"Play", CMD_PLAY },
+        };
+        if (show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt,
+                             specs) == CMD_PLAY) {
+            app_->open_user_radios();
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+        }
+        return;
+    }
+    if (hit.kind == SidebarHit::AllTracks) {
+        const std::shared_ptr<const std::vector<Track>> snapshot =
+            app_->library_snapshot();
+        if (!snapshot || snapshot->empty())
+            return;
+        enum { CMD_PLAY = 1, CMD_ADD_QUEUE };
+        const std::vector<ThemedMenuSpec> specs = {
+            { L"Play", CMD_PLAY },
+            { L"Add to Queue", CMD_ADD_QUEUE },
+        };
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                         screen_pt, specs);
+        if (cmd == CMD_PLAY)
+            app_->play_tracks(*snapshot, 0);
+        else if (cmd == CMD_ADD_QUEUE)
+            app_->add_to_queue_tracks(*snapshot);
+        return;
+    }
+    if (hit.kind == SidebarHit::LastSearch) {
+        show_recent_search_menu(screen_pt, hit.last_source, hit.last_index);
+        return;
+    }
+    {
+        // Exception to "section headers have no menu": MUSIC FOLDERS,
+        // COUNTRIES, CATEGORIES and LIGHTMUSIC FAVS open a menu holding
+        // only Collapse All / Expand All for their subtree (no visible
+        // collapse-all icon; right-click alone never folds anything).
+        SidebarTree tree = SidebarTree::Folders;
+        bool has_tree = true;
+        if (hit.kind == SidebarHit::FoldersHeader)
+            tree = SidebarTree::Folders;
+        else if (hit.kind == SidebarHit::CountriesHeader)
+            tree = SidebarTree::Countries;
+        else if (hit.kind == SidebarHit::CategoriesHeader)
+            tree = SidebarTree::Categories;
+        else if (hit.kind == SidebarHit::FavsHeader)
+            tree = SidebarTree::Favs;
+        else
+            has_tree = false;
+        if (has_tree) {
+            enum { CMD_COLLAPSE_ALL = 1, CMD_EXPAND_ALL };
+            const std::vector<ThemedMenuSpec> specs = {
+                { L"Collapse All", CMD_COLLAPSE_ALL },
+                { L"Expand All", CMD_EXPAND_ALL },
+            };
+            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+                                             screen_pt, specs);
+            if (cmd == CMD_COLLAPSE_ALL)
+                sidebar_.set_tree_expanded(tree, false);
+            else if (cmd == CMD_EXPAND_ALL)
+                sidebar_.set_tree_expanded(tree, true);
+            hover_sidebar_ = SidebarHit{};
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            return;
+        }
+    }
+    if (hit.kind == SidebarHit::SmartList ||
+        hit.kind == SidebarHit::RadioGroupHeader ||
+        hit.kind == SidebarHit::YouTubeHeader ||
+        hit.kind == SidebarHit::FavsGroupHeader ||
+        hit.kind == SidebarHit::LastSearchClear ||
         hit.kind == SidebarHit::TabLocal ||
         hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube) {
         return;
@@ -6569,17 +7412,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         show_saved_playlist_row_menu(screen_pt, static_cast<int>(hit.playlist));
         return;
     }
-    if (hit.kind == SidebarHit::SmartHeader) {
-        // Right-clicking a smart section header toggles its expansion.
-        sidebar_.toggle_smart_expanded(hit.smart_kind);
-        hover_sidebar_ = SidebarHit{};
-        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-        return;
-    }
-    if (hit.kind == SidebarHit::SmartGroup) {
-        show_smart_group_menu(screen_pt, hit);
-        return;
-    }
+
     if (hit.kind == SidebarHit::Root || hit.kind == SidebarHit::Child) {
         const std::vector<std::wstring> folders = selected_sidebar_folder_paths();
         const std::wstring clicked = sidebar_folder_path(hit);
@@ -6620,17 +7453,17 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
     std::vector<ThemedMenuSpec> specs;
     if (on_folder) {
-        specs.push_back({ L"Play", CMD_PLAY_FOLDER });
-        specs.push_back({ L"Add to Queue", CMD_ADD_QUEUE_FOLDER });
-        specs.push_back(make_add_to_playlist_spec(playlists));
-        specs.push_back({ L"", 0, true });
+        append_menu_group(specs,
+                          { { L"Play", CMD_PLAY_FOLDER },
+                            { L"Add to Queue", CMD_ADD_QUEUE_FOLDER } });
+        append_menu_group(specs, { make_add_to_playlist_spec(playlists) });
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Reveal in Explorer", CMD_REVEAL } }) });
         if (on_root)
-            specs.push_back({ L"Rescan", CMD_RESCAN });
-        specs.push_back({ L"Reveal in Explorer", CMD_REVEAL });
-        if (on_root) {
-            specs.push_back({ L"", 0, true });
-            specs.push_back({ L"Remove Folder", CMD_REMOVE_ROOT });
-        }
+            append_menu_group(specs, { { L"Rescan", CMD_RESCAN } });
+        if (on_root)
+            append_menu_group(specs, { { L"Remove from Library", CMD_REMOVE_ROOT } });
     } else {
         specs = {
             { L"Add Folder", CMD_ADD_FOLDER },
@@ -6678,36 +7511,38 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
     }
 }
 
-void MainWindow::show_smart_group_menu(POINT screen_pt, const SidebarHit& hit)
+void MainWindow::show_smart_group_menu(POINT screen_pt, SmartGroupKind kind,
+                                       const std::wstring& name,
+                                       const std::wstring& artist)
 {
     if (!app_)
         return;
-    const std::wstring name = sidebar_.smart_group_name(hit.smart_kind, hit.smart_index);
     if (name.empty())
         return;
-    const std::wstring artist = sidebar_.smart_group_artist(hit.smart_kind, hit.smart_index);
-    const std::vector<Track> tracks = app_->smart_group_tracks(hit.smart_kind, name, artist);
+    const std::vector<Track> tracks = app_->smart_group_tracks(kind, name, artist);
     if (tracks.empty())
         return;
     const std::wstring sample_path = tracks.front().path;
 
     enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REVEAL };
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
-    const std::vector<ThemedMenuSpec> specs = {
-        { L"Play", CMD_PLAY },
-        { L"Add to Queue", CMD_ADD_QUEUE },
-        make_add_to_playlist_spec(playlists),
-        { L"", 0, true },
-        { L"Reveal in Explorer", CMD_REVEAL, false, false, !sample_path.empty() },
-    };
+    std::vector<ThemedMenuSpec> specs;
+    append_menu_group(specs,
+                      { { L"Play", CMD_PLAY },
+                        { L"Add to Queue", CMD_ADD_QUEUE },
+                        make_add_to_playlist_spec(playlists) });
+    if (!sample_path.empty())
+        append_menu_group(specs,
+                          { make_submenu_spec(L"Share",
+                                              { { L"Reveal in Explorer", CMD_REVEAL } }) });
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY:
-        app_->play_smart_group(hit.smart_kind, name, artist);
+        app_->play_smart_group(kind, name, artist);
         break;
     case CMD_ADD_QUEUE:
-        app_->add_smart_group_to_queue(hit.smart_kind, name, artist);
+        app_->add_smart_group_to_queue(kind, name, artist);
         break;
     case CMD_REVEAL:
         if (!sample_path.empty())
@@ -7327,6 +8162,14 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
 
+    case WM_XBUTTONDOWN: {
+        const WORD xbutton = GET_XBUTTON_WPARAM(wparam);
+        if (xbutton == XBUTTON1)
+            go_history(-1);
+        else if (xbutton == XBUTTON2)
+            go_history(1);
+        return TRUE;
+    }
     case WM_LBUTTONDOWN: {
         SetFocus(hwnd_);
         POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };

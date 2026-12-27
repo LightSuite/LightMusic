@@ -226,6 +226,49 @@ void test_youtube_store()
     CHECK(parsed.empty());
     CHECK(parse_youtube_playlists("LMYOUTUBE 1\n", parsed));
     CHECK(parsed.empty());
+
+    // Curated-default merge: only missing ids are appended, existing order
+    // and content are untouched, and a second merge adds nothing.
+    YouTubePlaylist mtv2000;
+    mtv2000.id = L"local_mtv2000";
+    mtv2000.url = kYouTubeLocalPlaylistUrl;
+    mtv2000.title = L"MTV 2000";
+    mtv2000.entries = { first };
+    std::vector<YouTubePlaylist> merged{ playlist };
+    CHECK_EQ(merge_missing_youtube_playlists(merged, { playlist, mtv2000 }), 1);
+    CHECK_EQ(merged.size(), size_t{2});
+    CHECK_EQ(merged[0].id, playlist.id);
+    CHECK_EQ(merged[1].id, mtv2000.id);
+    CHECK_EQ(merged[1].entries.size(), size_t{1});
+    CHECK_EQ(merge_missing_youtube_playlists(merged, { playlist, mtv2000 }), 0);
+    CHECK_EQ(merged.size(), size_t{2});
+
+    // LightMusic Favs section membership: the seeded MTV year ids only.
+    CHECK(is_default_youtube_playlist_id(L"local_mtv2000"));
+    CHECK(is_default_youtube_playlist_id(L"local_mtv2005"));
+    CHECK(!is_default_youtube_playlist_id(L"local_mtv1999"));
+    CHECK(!is_default_youtube_playlist_id(L"local_mtv2006"));
+    CHECK(!is_default_youtube_playlist_id(L"local_mtv200"));
+    CHECK(!is_default_youtube_playlist_id(L"local_liked"));
+    CHECK(!is_default_youtube_playlist_id(L"local_favs"));
+    CHECK(!is_default_youtube_playlist_id(L"PL123abcDEF"));
+    CHECK(is_tatw_playlist_id(L"local_tatw200_249"));
+    CHECK(is_tatw_playlist_id(L"local_tatw350_400"));
+    CHECK(!is_tatw_playlist_id(L"local_mtv2000"));
+    CHECK(!is_tatw_playlist_id(L"local_liked"));
+    CHECK(is_numetal_playlist_id(L"PLPwcQHNSUbNw"));
+    CHECK(is_numetal_playlist_id(L"PLWZ1UDW1ir0k"));
+    CHECK(!is_numetal_playlist_id(L"PL123abcDEF"));
+    CHECK(!is_numetal_playlist_id(L"local_tatw200_249"));
+    CHECK(is_pop_playlist_id(L"PL9tY0BWXOZFu4vlBOzIOmvT6wjYb2jNiV"));
+    CHECK(!is_pop_playlist_id(L"PLPwcQHNSUbNw"));
+    CHECK(is_dnb_playlist_id(L"PLAEfXHuNOsEaRu0IaaAuBOR-CNAPpE1jW"));
+    CHECK(is_dnb_playlist_id(L"PLIEeU_WHsjR3pdp5ClA9j_mcvsonRQNw_"));
+    CHECK(!is_dnb_playlist_id(L"PL9tY0BWXOZFu4vlBOzIOmvT6wjYb2jNiV"));
+    CHECK(is_liquid_playlist_id(L"PLAEfXHuNOsEZu0Y42QOQ_GN88aUglZ8vN"));
+    CHECK(is_liquid_playlist_id(L"PLiRVPTuEEcvEq3Krc2cY4XdlpdXq_vkK7"));
+    CHECK(!is_liquid_playlist_id(L"PLAEfXHuNOsEaRu0IaaAuBOR-CNAPpE1jW"));
+    CHECK(!is_dnb_playlist_id(L"PLAEfXHuNOsEZu0Y42QOQ_GN88aUglZ8vN"));
 }
 
 void test_youtube_stream_url()

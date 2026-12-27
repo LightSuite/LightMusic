@@ -202,18 +202,17 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
 
     const int bw = bm.bmWidth;
     const int bh = bm.bmHeight;
-    int dw = bw;
-    int dh = bh;
-    if (bw > avail_w || bh > avail_h) {
-        const double scale =
-            std::min(static_cast<double>(avail_w) / bw, static_cast<double>(avail_h) / bh);
-        dw = std::clamp(static_cast<int>(std::lround(bw * scale)), 1, avail_w);
-        dh = std::clamp(static_cast<int>(std::lround(bh * scale)), 1, avail_h);
-    }
+    // Cover-fit: fill the box edge-to-edge from the centered square
+    // crop of the source (never letterboxed, never deformed).
+    const int side = std::min(bw, bh);
+    const int sx = (bw - side) / 2;
+    const int sy = (bh - side) / 2;
+    const int dw = avail_w;
+    const int dh = avail_h;
     const int ox = canvas.origin_x();
     const int oy = canvas.origin_y();
-    const int dx = static_cast<int>(rect.left) + (avail_w - dw) / 2 - ox;
-    const int dy = static_cast<int>(rect.top) + (avail_h - dh) / 2 - oy;
+    const int dx = static_cast<int>(rect.left) - ox;
+    const int dy = static_cast<int>(rect.top) - oy;
 
     HRGN rgn = CreateRoundRectRgn(rect.left - ox, rect.top - oy, rect.right - ox,
                                   rect.bottom - oy, radius * 2, radius * 2);
@@ -235,9 +234,9 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
             bf.BlendOp = AC_SRC_OVER;
             bf.SourceConstantAlpha = 255;
             bf.AlphaFormat = AC_SRC_ALPHA; // premultiplied BGRA source
-            blend(target, dx, dy, dw, dh, mem, 0, 0, bw, bh, bf);
+            blend(target, dx, dy, dw, dh, mem, sx, sy, side, side, bf);
         } else {
-            StretchBlt(target, dx, dy, dw, dh, mem, 0, 0, bw, bh, SRCCOPY);
+            StretchBlt(target, dx, dy, dw, dh, mem, sx, sy, side, side, SRCCOPY);
         }
         if (saved_dc != 0) {
             RestoreDC(target, saved_dc);

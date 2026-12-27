@@ -19,6 +19,14 @@ public:
     virtual const Track* queue_track(size_t index) const = 0;
     virtual int queue_current_index() const = 0;
     virtual bool queue_row_is_liked(size_t index) const { (void)index; return false; }
+    // Theme tracks enqueued while radio sounds, shown after the queue
+    // rows under an "Up Next" header (they start on Next).
+    virtual size_t pending_queue_size() const { return 0; }
+    virtual const Track* pending_queue_track(size_t index) const
+    {
+        (void)index;
+        return nullptr;
+    }
 };
 
 struct PlaylistHit {
@@ -56,11 +64,14 @@ public:
     void set_bounds(const RECT& bounds);
     // Rebuilds automatic album/folder section headers when the queue changes.
     void sync_rows(const QueueRowModel& model, uint64_t revision);
+    // Queue context name shown as the header title (empty = generic label).
+    void set_queue_title(const std::wstring& title) { queue_title_ = title; }
     void set_full_mode(bool on);
     // Optional secondary header action (e.g. Save Playlist for a YouTube
     // playlist preview), placed left of Clear.
     void set_header_action(const std::wstring& label);
     RECT header_action_rect() const { return header_action_rect_; }
+    RECT title_rect() const { return title_rect_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
@@ -83,9 +94,11 @@ public:
     RECT rows_rect() const;
     RECT full_column_rect(int column) const;
     RECT queue_row_rect(int queue_row) const;
-    // Full-width queue: inline liked check / hover "+" button right after the
-    // title (same liked-songs UX as the library rows).
+    // Liked check / hover "+" button: fixed anchor right before the
+    // Duration column (else Format, else right edge) in the full-width
+    // queue; same anchor before the duration text in compact mode.
     RECT full_like_rect(int queue_row, const QueueRowModel& model) const;
+    RECT like_rect(int queue_row, const QueueRowModel& model) const;
     int like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const;
     RECT clear_rect() const { return clear_rect_; }
     int visible_rows() const;
@@ -119,15 +132,18 @@ private:
     struct DisplayRow {
         bool header = false;
         int queue_index = -1;
+        int pending_index = -1; // >= 0: pending-theme row (view only)
         std::wstring label;
     };
     int total_rows(size_t count) const;
     int display_index_for_queue(int queue_row) const;
+    RECT compact_like_rect(int queue_row, const QueueRowModel& model) const;
 
     std::vector<DisplayRow> display_rows_;
     std::vector<int> queue_to_display_;
     uint64_t synced_revision_ = 0;
     size_t synced_count_ = 0;
+    size_t synced_pending_count_ = 0;
     bool synced_ = false;
 
     int dpi_ = 96;
@@ -136,7 +152,9 @@ private:
     RECT bounds_{};
     RECT clear_rect_{};
     RECT header_action_rect_{};
+    mutable RECT title_rect_{};
     std::wstring header_action_label_;
+    std::wstring queue_title_;
     RECT columns_rect_{};
     RECT full_cols_[FCOL_COUNT]{};
     bool full_mode_ = false;

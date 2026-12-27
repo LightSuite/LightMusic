@@ -1,155 +1,114 @@
 ---
 name: lightmusic-ux-regression
-description: Mandatory matrix of UX invariants and regression tests distilled from the long YouTube/liked/Player/Explorer iteration. Load before touching playback context, liked actions, search/save flows, playlists, drag affordances, header actions, artwork or list row states.
+description: LightMusic regression cases only. Each case cites the UX contract in lightmusic-ui; no rules live here. Load before verifying playback context, liked actions, search/save, playlists, drag, header actions, artwork or row states.
 ---
 
-# LightMusic UX Regression - Hard Rules & Test Matrix
+# LightMusic UX Regression - Cases
 
-These rules exist because small per-surface fixes caused repeated two-hour
-iteration cycles. Any change in these areas must implement and verify the whole
-matrix in one pass, not only the surface named in the request.
+Rules: `skills\lightmusic-ui\SKILL.md` (UI §n); invariants:
+`lightmusic-engineering`. Execution method: canonical elevated QA in
+`windows_tools\AGENTS.md` + UI §12 gate; phase 1 stops at build/tests
+and reports the matrix as not verified live.
 
-## 1. Playback context matrix (hard)
+Preconditions per run: back up mutated user files
+(`youtube_playlists.txt`, playlists dir, `config.ini`, liked state,
+drag order, session) and restore them afterwards.
 
-| Surface | Single track/result | Multi-selection (Ctrl/Shift) |
-|---|---|---|
-| Library: All Tracks / Folder / Smart views | Queue **only that track** | Queue **only selected tracks** |
-| YouTube **song** search results | Queue **only that song** | Queue selected songs |
-| Saved local playlist (custom) | Queue the **whole playlist**, current = clicked | Queue selected tracks |
-| YouTube playlist (saved or preview) | Queue the **whole playlist**, current = clicked | Queue selected tracks |
-| YouTube playlist search results | Open/preview playlist (never play as a track) | n/a |
-| Radio / Radio search | Replace queue with that one station | n/a |
-| Explorer file row | Queue that file (folder row enters folder) | selected files |
+## Playback context (UI §3)
 
-- Double-click on a row that is part of a multi-selection must preserve the
-  selection and play the selection (do not collapse it on the first click of
-  the double-click).
-- `Enter` / Play Selected / context-menu `Play` use the same selection-aware
-  helper (`App::play_visible_rows`), never a stale "play whole visible view"
-  path.
-- Right-click outside the selection selects only that row first.
+1. Library: single play -> queue count 1; Ctrl-select several ->
+   queue = selection only; Enter, double-click and context Play agree.
+2. Double-click a row inside a multi-selection -> selection preserved,
+   queue = selection (not collapsed, not whole list).
+3. YouTube song search: play one result -> queue count 1.
+4. Saved local playlist + YouTube playlist (saved and preview): play
+   one row -> queue = whole playlist, current = clicked; multi ->
+   selected only.
+5. YouTube playlist search: double-click -> preview opens, nothing
+   saved (no sidebar entry) until Save Playlist in the queue header.
+6. Radio search: play -> queue = that single station. Radio catalog/
+   group: play -> queue = visible group; Next/Prev walk it; a
+   queue-row jump keeps radio state; Stop keeps the list displayed.
+7. Explorer: file row plays the file; folder row enters the folder;
+   with `explorer_view=0` Library is untouched.
 
-## 2. Row action semantics (`+` / check at far right)
+## Row actions and menus (UI §4, §5)
 
-- Every song-like row uses the **same trailing action strip at the far right**
-  (before the scrollbar): hover shows neutral `+`, liked shows accent check.
-  Keep this position in Library, custom/YouTube playlists, Player queue and
-  right playlist sidebar; never move the check inline after title/artist.
-- `+` adds to the source's saved list (`Liked Songs`, or `Liked Radios` for
-  radio stations); check opens the multi-playlist picker.
-- **YouTube playlist search rows are playlists, not songs/stations**:
-  - `+` = Save Playlist: import/save in background **without navigating away
-    from search results** (`open_after=false`), so several playlists can be
-    saved in consecutive clicks;
-  - check = playlist is already in the YouTube sidebar; clicking it opens that
-    playlist;
-  - never add a playlist URL to radio `user_radios` or local Liked Songs;
-  - context menu offers `Save Playlist` when not saved.
-- Playlist preview `Save Playlist` action lives in the **right queue/sidebar
-  header** (left of Clear), not in the library pane header.
-- Saved YouTube playlist management (`Rename...`, `Remove`) lives in the
-  sidebar right-click menu, not as pane-header buttons. Keep `Rename...` on
-  the YouTube sidebar context menu; `Liked Songs` stays protected.
-- Local and YouTube sidebar playlist rows support Ctrl+click toggle and
-  Shift+click range multi-selection (skipping protected `Liked Songs`); the
-  multi-item context menu (`Delete N Playlists` / `Remove N Playlists`) and
-  `Delete` key confirm once and remove only the selected playlists. Right-click
-  outside the selection clears it and targets only that row.
-- All context menus derive their label from live state: `Remove from Liked
-  Songs` when the clicked track/selection is liked, otherwise `Add to Liked
-  Songs`; the action must toggle/remove/add accordingly. Check row text, album
-  art right-click, queue menu, transport now-playing menu and Player menu.
+8. Hover `+` adds to Liked Songs (radio: Liked Radios); the check
+   appears at the same fixed anchor (§4/§9) in Library, playlists,
+   Player queue and right sidebar.
+9. Clicking the check opens the picker; toggle several playlists and
+   Done -> membership applied at once (track in several lists, or
+   removed from several).
+10. Right-click liked track (text and album art, queue, transport
+    menus) -> `Remove from Liked Songs`; unliked -> `Add to...`.
+    Player chip label swaps `Add to Liked Songs`/`Liked` and its
+    picker opens above-right of the chip.
+11. YouTube playlist search: `+` on several results saves each without
+    leaving results; each flips to check; check opens the saved
+    playlist; unsaved rows show `Save Playlist` in the menu; no
+    playlist URL ever lands in Liked Songs/user_radios.
+12. Preview save from the right queue header (left of Clear); saved
+    YouTube Rename/Remove only in the sidebar menu; no pane-header
+    Rename/Delete for YouTube playlists.
 
-## 3. Liked UI consistency
+## Sidebar, drag, batches (UI §2)
 
-- Liked indicator is a compact circular accent check with `glyph::kCheck`.
-- List/queue rows: trailing action strip (section 2), click opens picker.
-- Transport now-playing block: compact check inline after title/artist line,
-  never wrapping to a second floating badge.
-- Player workspace big chip: `Liked` / `Add to Liked Songs` (`Add to Liked
-  Radios` for radio); its playlist picker opens **above-right** of the chip (left aligned, extending right)
-  with below fallback only when there is no room above; never drop over the
-  album art/bottom edge.
-- Row `+`/check hit rects, cursor, hover repaint, click and double-click guards
-  must all use the same geometry as paint.
+13. Local + YouTube tabs, short list and scrolling list: grip visible,
+    insertion line paints at every drop position (incl. no-scrollbar
+    tab), cursor `IDC_SIZEALL`, reorder persists; restore test order.
+14. Playlist batch: Ctrl-toggle + Shift-range over visible rows
+    (hidden FAVS rows not swept), Liked Songs skipped, tinted count
+    == menu/Delete count, one confirmation removes all selected.
+15. Folder batch: hold-drag range, Ctrl (seeded from open folder),
+    Shift range; `Play N Folders` queues the deduplicated union;
+    short click still opens the single folder.
+16. Expand/Collapse All only on MUSIC FOLDERS / COUNTRIES /
+    CATEGORIES / LIGHTMUSIC FAVS header menus; right-click elsewhere
+    never folds, navigates or plays.
 
-## 4. Drag affordances (sidebar playlists, queue rows)
+## Markers, rows, artwork (UI §2, §9)
 
-- Local and YouTube sidebar playlist rows show a **2x3 dot drag grip** at the
-  far right, always visible (stronger on hover/selection, accent while
-  dragging). Reserve space from the count/label so nothing overlaps.
-- During drag show an **accent insertion line** at the drop position for every
-  list type, **regardless of whether the current tab needs a scrollbar**.
-  Never put insertion-line painting inside `if (need_scrollbar_)`.
-- Dragging shows `IDC_SIZEALL`; release commits the reorder and persists it
-  (local `saved_playlist_order`, YouTube store). Test both tabs with a short
-  list (no scrollbar) and a long scrolling list; restore original test order.
+17. Playing row: accent title + rail + EQ beside `#`; paused: EQ
+    frozen; stopped: number only. Section headers: band + top border,
+    no rail. Rail/EQ alignment matches between list and queue.
+18. Selected fill clearly stronger than hover; marquee border-only
+    while held, single tint per row, gone on release.
+19. Artwork edge-to-edge, no halo/ring on alternate/hover/selected
+    rows; covers sharp at varied embedded sizes; Player cover
+    center-cropped square, no bands.
+20. Origin marker (current behavior, UI §2): speaker on the origin
+    row/header while a queue is loaded, even paused and after
+    restart; header reads `Queue · <origin>`; playing-source accent
+    marker also present. Single-indicator target: `docs\pending.md`.
 
-## 5. Artwork rendering (rows, transport, Player cover)
+## Queue, radio pending, navigation (UI §6, §7)
 
-- Paint artwork **edge-to-edge** with a rounded clip; no `card`/`border` ring
-  around thumbnails or covers (it creates a pale halo on alternate/hover/
-  selected/colored surfaces).
-- Decode once at the target edge with WIC Fant; paint **1:1** when the decoded
-  bitmap fits (do not inset by a border and resample again). Preserve aspect
-  ratio for non-square art; varied embedded sizes must stay sharp/no halo.
-- Row artwork stays visible-first: `begin_paint()` drops pending off-screen
-  requests; worker pool (2-4 threads); persistent sidecar worker cache; LRU
-  cache large enough for visible rows (256); never block paint.
-- Placeholder tile/music note only when no artwork is available.
+21. Enqueue/Play-Next themes during radio -> pending list shown under
+    "Up Next (starts with Next)", station keeps playing; Next starts
+    themes, Prev walks stations; playing a theme/station or Stop/
+    Clear discards pending.
+22. Back/forward (buttons, Alt+arrows, side buttons) restores views
+    with scroll/selection, skips dead views, playback/queue untouched.
+    Breadcrumb segments list children in main.
+23. Tab switch away and back restores each tab's last view with
+    results; first visit shows the tab default, never blank main.
 
-## 6. List visual hierarchy
+## Columns, search, theme, dialogs (UI §8, §10, §11)
 
-- Section/album headers: subtle band + top border only, **no vertical rail**.
-- Accent vertical rail is exclusive to the currently playing row, together
-  with animated equalizer bars beside the track number and accent title.
-- Align the rail inset between TrackList and PlaylistSidebar full-width rows
-  (4 logical px row inset); equalizer bars/number must not collide with it.
-- No decorative discs/glows behind covers unless explicitly requested; hard
-  circles read as plates and eat surrounding space.
-- Player workspace (`player_mode`, replaces old Minimal): standard Full layout
-  is the single shell; the caption bar carries a text-only `Player`/`Library`
-  switch left of minimize with a wide gap to avoid misclicks (queue toggle
-  hidden in Player transport), large cover + now-playing info + liked chip
-  left, queue right; responsive stacked strip below ~860 logical px. Do not
-  reintroduce `minimal_mode` or Full|Minimal switch.
-
-## 7. Mandatory live verification before reporting done
-
-Phase 2 only (parent session with the user present, or the user live): for any change in the areas above, build (`TEST_OK`, `BUILD_OK`), copy the exe
-to `%LOCALAPPDATA%\Programs\LightMusic\LightMusic.exe`, relaunch and test the
-actual running app (not just code reading). Agents in phase 1 stop at build/tests and report the matrix as not verified live. Use screenshots for both themes
-and resize states when relevant. Cover the full matrix:
-
-1. Library single play -> queue count 1; Ctrl-click several -> queue count =
-   selection; Enter, double-click, context `Play` all agree.
-2. YouTube song search: play one result -> queue count 1 (not all hits).
-3. YouTube playlist (saved + preview via playlist search): play one -> queue =
-   playlist length, current = clicked.
-4. Custom saved playlist: play one -> queue = playlist length; Liked row
-   actions/menus behave like Library.
-5. YouTube playlist search: click `+` on several results -> stay in results,
-   each becomes saved/check; click check -> opens saved playlist; right-click
-   shows `Save Playlist`; playlist URL never lands in radio/liked.
-6. Right-click row text and album art of a liked track -> menu says `Remove
-   from Liked Songs`; clicking it removes; unliked says `Add...`. Check queue
-   and transport menus too.
-7. Sidebar Local and YouTube tabs: grip visible, drag shows accent insertion
-   line with and without scrollbar, cursor changes, reorder persists.
-8. Player workspace wide and stacked: no white circles, big cover no halo,
-   chip opens picker above-right, liked check in queue at far right.
-9. Section header vs playing row: no rail on header, single accent rail on
-   playing row aligned across list and queue.
-10. Save/Rename/Remove playlist preview flows from their new locations.
-
-## 8. Safe live-testing rules for agents
-
-- Never send `Esc`/keys or clicks to `GetForegroundWindow()` / the desktop in
-  general: the foreground window may be the agent's own UI and stops the agent or
-  corrupts state. Target only the specific LightMusic/picker HWND with
-  `PostMessageW`, or kill/relaunch LightMusic to dismiss popups.
-- Before mutating user data during tests (liked songs, playlist files,
-  `youtube_playlists.txt`, drag order, config), back up the exact files and
-  restore them afterwards. Do not delete pre-existing playlists/tracks/config.
-- Clean up only temp captures/scripts/logs you created; leave the app running
-  on the latest build only in phase 2.
+24. Every table: drag-resize a border, toggle columns via header menu,
+    reflow correct, values persist in `config.ini` after restart;
+    last visible column cannot be hidden.
+25. Search lifecycle per source: running indicator, preview/play
+    without saving, explicit save, rename/delete with confirm,
+    empty/error states; YouTube default kind is Songs and the
+    segmented switch re-runs the same query.
+26. Theme: Options > Appearance > Theme — System follows Windows
+    (change OS theme, app follows), Light/Dark force and persist
+    across restart; accent stays the Windows accent.
+27. Prompt dialog with a long prefilled name shows the full text
+    (not scrolled to tail); confirm dialogs work for destructive
+    actions.
+28. Player workspace wide and stacked (<860px): no decorative
+    circles/glows, queue toggle hidden, caption switch gap respected,
+    Liked chip picker placement correct in both layouts.

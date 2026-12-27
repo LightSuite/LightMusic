@@ -2,282 +2,53 @@
 
 Short internal handoff between models, chats and sessions. Newest entry first. Add date, commit/tag, files touched, summary, verification and open follow-ups. No secrets or machine-specific data.
 
-Governance: this file is a non-normative log. Only the newest/current handoff entries are operative reading; older entries are history and may describe superseded behavior. Current truth lives in `AGENTS.md`, skills and code — promote any lasting invariant learned here into those files instead of leaving it only in an entry. When entries accumulate, archive superseded ones rather than leaving contradictions in place.
+Governance: this file is a non-normative log. Only the newest/current handoff entries are operative reading; older entries are history and may describe superseded behavior. Current truth lives in `AGENTS.md`, skills and code — promote any lasting invariant learned here into those files instead of leaving it only in an entry. Superseded entries and executed plans are archived under `docs\history\` rather than left in place.
 
 ## Current state
 
 - Truth lives in `AGENTS.md`, skills and code. This file records recent verified work and open follow-ups only; it does not restate the spec.
+- 2026-12-27 rules purges (docs only, no code): one home per rule —
+  `AGENTS.md` <=8 KB; UX contract/measures in `lightmusic-ui`;
+  invariants in `lightmusic-engineering`; cases only in
+  `lightmusic-ux-regression`; delivery recipe in release Steps.6;
+  pending items in `docs\pending.md`. Executed plans in
+  `docs\history\`; older entries in
+  `docs\history\memory-archive-pre-2026-12-27.md`.
 
 ## Open follow-ups
 
-- None recorded yet.
+See `docs\pending.md` (single "playing from" indicator;
+`plan-groups-and-liked.md` Part A; live/visual matrix unverified).
+
 
 ## Recent handoff
 
-<!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
+- 2026-12-27 (Part B: fixed Liked indicator before Duration, local
+  uncommitted on feat/menu-standardization) —
+  `plan-groups-and-liked.md` Part B executed, Part A untouched.
+  Main table + Player full queue: 20px box, right edge 8px (scaled)
+  left of Duration (else Format, else right-edge fallback), `sy(28)`
+  layout spacer before the anchor column in both relayout branches
+  and both `resize_column_to_px` avail computations; trailing 34px
+  reserve removed. Compact queue sidebar: same widget at 16px before
+  the duration text — always reserved, hover `+`, clickable
+  (`compact_like_rect`/`like_rect`; `main_window` picker anchor goes
+  through `like_rect`). Semantics unchanged: `+` adds, `✓` still
+  opens the playlist picker selector. No tooltips. Files:
+  `src/ui/track_list.cpp`, `src/ui/playlist_sidebar.cpp/.h`,
+  `src/ui/main_window.cpp`, `docs/pending.md`, this entry.
+  Gate: `scripts\build.bat` -> `TEST_OK 3209 checks`, `BUILD_OK`.
+  Live on own instance: captures `build\qa\partb-*.png` (default +
+  min 1200x650 physical, compact click, Player full click, picker
+  opened from `✓` — user clicked Done); click/pixel checks confirm
+  hit rect == painted box at the new anchor in all three surfaces.
+  Test likes added during QA were rolled back by restoring the
+  pre-run `%APPDATA%\LightMusic` backup. Dark theme and remaining
+  `lightmusic-ux-regression` matrix not captured (see pending.md).
+  Follow-up: Part A only. Stopped per instruction after Part B.
 
-- 2026-12-26 (cue sheet support, uncommitted on top of search-history) —
-  New `src/core/cue.*` (UTF-8/1252 decode, FILE/TRACK/INDEX 01 parse,
-  `expand_cue_tracks`), `list_cue_files` in scan, expansion inside the
-  scan worker (smart groups from expanded list, cache saves physical
-  tracks only). Virtual tracks carry `#cueNN` fragment paths plus
-  `cue_start_sec`/`cue_end_sec` (Track fields, runtime-only). Playback:
-  `resolved_play_path` strips the fragment, session-restore mechanism
-  seeks to segment start after open, App timer advances at segment end,
-  transport/seek are segment-relative, artwork cache normalizes cue
-  paths, M3U export writes the real file. Setting `cue_import_mode`
-  (0 ignore / 1 replace default / 2 add) in config.ini + Options segmented
-  control (System card; changing it rescans).
-  Tasking note: F:\SoulseekQt scan slowness was NOT investigated (user
-  deferred it to another agent; cue-covered files re-inspect per scan
-  because snapshot virtuals are skipped in the worker cache index).
-  Verified: `TEST_OK 3099 checks` + `BUILD_OK`; live with a temp root
-  holding one real Soulseek cue+MP3 (hardlinks): scan expanded 1 physical
-  file to exactly 10 segments, playback logged `open ok` + `seek to
-  2703s` (segment INDEX), a 96% seek landed at 3071s, and playback stopped
-  at the segment end (3088s) — replay re-seeked to the segment start.
-  Full-library scan expanded 241 sheets.
-
-- 2026-12-26 (sidebar order, search cache, refresh button, caret blink) —
-  Sidebar order per user spec: Local = LIBRARY (All Tracks + Liked Songs),
-  one collapsible SMART VIEWS container (`SectionSmartViews`, named after
-  the existing smart_views domain) holding Artists/Albums/Genres,
-  PLAYLISTS (Liked excluded), MUSIC FOLDERS. Radio = Liked Radios,
-  LightMusic Radios, LAST SEARCHES. YouTube = Liked Songs, LAST SEARCHES
-  (songs + PLAYLISTS subheader), SAVED PLAYLISTS subheader + rest. Liked
-  row indices are passed into the sidebar setters (local by name, YouTube
-  by `local_liked` id) so drag-reorder cannot strand them. Per-query
-  result caches in App (`youtube_*_result_cache_`, `radio_result_cache_`,
-  cap 10): history clicks reopen instantly, typed searches and the new
-  in-field refresh button (`ID_SEARCH_REFRESH`, online views only) always
-  run fresh. Caret blink now derives from `GetCaretBlinkTime()/2`
-  (floored 200 ms) instead of a hardcoded 530 ms half-phase. Verified:
-  `TEST_OK 3062 checks` + `BUILD_OK` warning-free; live via logs
-  (history recorded, tab restore without re-search); sidebar visuals and
-  refresh glyph not screenshot-verified (user tests live).
-
-- 2026-12-26 (search history + tab restore, uncommitted) —
-  Sidebar `Search YouTube...`/`Search stations...` rows removed. YouTube
-  and Radio tabs now show a persisted `LAST SEARCHES` section (YouTube:
-  songs list + `PLAYLISTS` subheader/list, 10+10; Radio: 10; most recent
-  first, case-insensitive dedupe in `push_last_search`,
-  `src/core/settings.*`). Completed searches record on drain
-  (`drain_one_youtube_search` per kind, `drain_radio_search`);
-  switching source tabs restores the last search view+results
-  (`restore_youtube_search`/`restore_radio_search` in the tab handlers)
-  instead of clearing via `open_*_search`. Clicking a history entry
-  restores instantly when its results are in memory, else re-runs
-  (`App::open_last_search`). Local search unchanged (no history).
-  Files: `src/core/settings.*`, `src/app.*`, `src/ui/source_sidebar.*`,
-  `src/ui/main_window.cpp`, tests in `test_core.cpp`, `AGENTS.md` + UI
-  skill. Verified: `TEST_OK 3062 checks` + `BUILD_OK`; live check via
-  logs (recording in config.ini, no re-search on tab restore) — sidebar
-  visuals not screenshot-verified (user asked to stop screen captures;
-  user tests live).
-
-- 2026-12-26 (first-play HTTP 403 self-heals, uncommitted) —
-  Root cause from logs + CLI repro: IPv4 egress is deterministically
-  botgated on this machine ("Sign in to confirm"), IPv6 works but returns
-  intermittent media-stage 403 (yt-dlp #18323 pattern); the rotating
-  runner broke on "unable to download video data" and capped attempts at
-  the endpoint count (2), then the SABR fallback failed silently because
-  `winhttp_download` rejected every payload under 1 MB (the SHA256SUMS
-  and plugin .py files) and never retried connect failures on a
-  default-proxy session. Fix in `src/platform/youtube_ytdlp.cpp`:
-  attempts = up to 4 (each endpoint twice, fresh resolves), no break on
-  media 403, break on `cancelled` (superseded plays were burning the
-  shared egress index), `winhttp_download` gained `min_bytes`, per-stage
-  `lm_log` lines and AUTOMATIC→DEFAULT proxy session retry; small-payload
-  SABR calls pass lower bounds; SABR stack-unavailable now logged.
-  Verified: `TEST_OK 3048 checks` + `BUILD_OK`; live in-session proof at
-  18:08:38 — one play press: attempt 0 media 403 → attempt 1 fresh
-  resolve exit 0 → `open ok`, no second press. SABR bootstrap live check
-  pending the next deterministic 403 (stage logs will show it).
-
-- 2026-12-26 (YouTube thumbnails in rows/covers/sidebar, uncommitted) —
-  Files: `src/core/youtube.*` (`youtube_thumbnail_url/candidates`,
-  `jpeg_dimensions`, `youtube_thumbnail_acceptable`, synthetic
-  `youtubepl:` keys, OLAK cover URL), new `src/platform/youtube_thumbnails.*`
-  (WinHTTP GET + validated disk cache under
-  `%LOCALAPPDATA%\LightMusic\youtube\thumbs\`, `_sm`/`_lg` tiers, atomic
-  temp+replace), `src/platform/artwork_cache.*` (file-less synthetic keys;
-  worker-only download branch), `src/app.cpp` (YouTube rows keep their
-  `youtube:<id>` art path; tray panel uses it too),
-  `src/ui/source_sidebar.*` (playlist rows paint first-track/album thumb in
-  the icon slot via own `RowArtwork`; accent glyph remains the playing
-  marker), `src/ui/main_window.cpp` (art path plumbing + ready callback),
-  tests in `test_youtube.cpp`/`test_artwork.cpp`, docs in `AGENTS.md` + UI
-  skill. Right queue sidebar stays art-free per existing invariant;
-  playlist-search result rows have no cover (first video unknown without an
-  extra yt-dlp call). Verified: `TEST_OK 3048 checks` + `BUILD_OK`; live
-  phase-2 check: song-search rows and the transport cover paint downloaded
-  thumbnails (disk cache populated under `youtube\thumbs\`). First-play
-  HTTP 403 during the check is the known intermittent upstream yt-dlp
-  failure (see entry below), not thumbnail-related; second play worked.
-
-- 2026-12-26 (YouTube long-track progressive playback, UNRESOLVED hang) —
-  uncommitted. Files: `src/core/youtube.*` (+`parse_youtube_stream_url` +1
-  test), `src/platform/youtube_ytdlp.*` (resolve_youtube_stream_url `-g`,
-  download timeout INT_MAX, search lane mutex + 25 s timeouts, play lane
-  mutex for resolve+download — two independent yt-dlp lanes),
-  `src/platform/decoder_mf.cpp` (HttpRangeByteStream IMFByteStream over
-  WinHTTP Range used only for googlevideo URLs via
-  MFCreateSourceReaderFromByteStream; `abort_pending_audio_opens()` global
-  flag checked in open/Read/GetLength; MfDecoder::seek Flush+retry for
-  MF_E_INVALIDREQUEST), `src/platform/player.cpp` (play_file_async aborts
-  in-flight opens; stop() waits 250 ms; play_file_sync supersede-aware
-  wait 60 s http / 15 s local; sticky pending_pause_ so a stream reopen
-  while paused stays paused), `src/platform/decoder_internal.h` (+abort
-  decl), `src/app.h/.cpp` (stream-first playback: resolve stream URL, play
-  it, START download only after stream opened; serial download retries <4;
-  seek_to on YouTube stream REOPENS the stream instead of decoder seek —
-  jumps to cache file when cache complete; mid-play stream failure falls
-  back to cache at current position; stall detector 10 s frozen position
-  → cache fallback or ≤2 stream restarts; pending_play_youtube_stream_
-  flag), `src/ui/main_window.cpp/.h` + `src/ui/transport.*` (drag seek
-  preview fraction seek_drag_fraction_ shown while dragging instead of the
-  stale stream position). Search-bar caret work same session: click places
-  caret (search_text_rect/search_caret_at), caret-aware insert/backspace/
-  delete, arrows/Home/End move caret, click clears select-all.
-  Verified: `TEST_OK 3002 checks` + `BUILD_OK` clean; live test with a
-  9:15:37 track (youtube Dsp0o3N1lKM): streams and plays within ~1 s
-  without cache, cache downloaded fully in background (539 MB m4a),
-  music keeps playing while searching (lanes), Open/Quit no longer leave
-  zombie when stream open in flight. RESOLVED (same day, Claude review +
-  redesign): far seek on uncached stream now works via FfmpegDecoder
-  (ffmpeg pipe decoder; seek = kill + relaunch -ss; verified live: seek
-  click landed at 1:06:06 of 9:15:37 and kept playing). Root cause of the
-  old freeze: MF http source + reopen-seek blocking the player worker,
-  plus yt-dlp lanes blocking resolve behind downloads. Also fixed:
-  JobRunner-style per-kind yt-dlp jobs (per-process job objects, cancel
-  previous of same kind), player request tickets (req/done ids), search
-  launches only the active kind, Quit never joins threads (detach + leak,
-  window destroyed first, ExitProcess). NOTE: ffmpeg -reconnect flags
-  cause googlevideo 403 — do not re-add. FfmpegDecoder added in
-  `src/platform/decoder_ffmpeg.cpp`. Follow-up: A/B audio quality vs
-  cached file at range boundaries not yet done. PAUSED 2026-12-26 night:
-  intermittent stream-start failures remain (ffmpeg open exits 403-ish
-  ~1 of 3 attempts → silent stop at 0:00, fallback to download also
-  throttled sometimes). Desktop handoff refreshed at
-  `Desktop\LightMusic-YT-handoff\` (HANDOFF.md v2 + changes.patch) for a
-  second external review. Test playlist entry + cache for Dsp0o3N1lKM
-  were restored/cleaned; re-add the test playlist from memory.md history
-  or the zip when resuming live tests. ROUND 2 (Claude fix_stream.patch,
-  applied + `TEST_OK 3002 checks`/`BUILD_OK`): root bug was
-  `FfmpegDecoder::open` calling `close()` (re-locks `ring_mutex_`) while
-  holding it → player worker wedged forever on any open failure; fixed
-  (unlock first, ffmpeg stderr appended to the error). Also: yt-dlp
-  User-Agent forwarded to ffmpeg (`-user_agent` in probe + playback),
-  up to 2 fresh-resolve retries before download fallback,
-  `preload_next` no longer cancels the current download, partial-frame
-  and late-exit-code handling in the reader. Live aggressive test PASSED
-  end-to-end: 9:15:37 stream → seek ~1 h (1:05:50) → seek ~4 h (3:51:17)
-  → search "trance around the world" (47 songs, playback continued) →
-  2 h podcast played + instant seek (58:02). 403s are upstream:
-  yt-dlp issue #18323 (intermittent 403 with `visionos` client formats;
-  workaround `--extractor-args youtube:player_client=...,-visionos`,
-  best with a JS runtime). User took over manual testing 2026-12-26
-  night: app left running; test playlist entry + downloaded cache left
-  in place on purpose; original cache copy also at
-  `%TEMP%\opencode\Dsp0o3N1lKM.m4a.bak`. Follow-up fix (same night):
-  seek-bar thumb visually jumped back to the pre-seek position after
-  mouse-up while the decoder relaunched; `MainWindow` now holds the
-  committed seek fraction as a preview until the reported position
-  catches up (10 s failsafe, cleared on track change/stop). State
-  committed on `main` for the round-2 external review; zip with
-  player.h/main.cpp/playlist/session_store/util/track_list/gfx at
-  `Desktop\LightMusic-round2.zip`. ROUND 3 (round-2 feedback applied,
-  external reviewer out of quota): seek commits ONCE on mouse-up (press
-  and 100 ms drag commits removed — they relaunched ffmpeg repeatedly
-  and favoured upstream 403s); `Player::seek` publishes the target
-  position immediately and the render loop does not overwrite it while
-  a seek is requested/pending (thumb fixed at the source); mid-stream
-  403/error now re-resolves and resumes at the same position (max 2,
-  `pending_stream_resume_sec_`) instead of skipping the track; Quit
-  uses `TerminateProcess` (ExitProcess DLL teardown could hang on
-  cut-mid-flight threads and leave a windowless zombie blocking the
-  single-instance check). Search box normalized to a single
-  anchor+caret selection state with mouse drag-select (type replaces,
-  Backspace/Delete delete, arrows collapse, Shift+arrows extend,
-  Ctrl+A all, double-click word); `search_all_selected_` deleted.
-  Next step if pursued: single playback session (B5) — one request
-  object carrying URL + User-Agent + duration + start position;
-  kills the extra ffmpeg duration probe, the global UA variable, and
-  the A→B→A stale-cancelled-work case. Follow-ups merged for v1.4.3:
-  egress endpoints also rotate for listing/search calls (not just
-  resolve/download) and stop rotating on media-stage 403/unavailable;
-  the local egress proxy no longer sets socket timeouts (a 15 s idle
-  timeout under ring-buffer backpressure killed streams mid-song,
-  surfacing as premature natural end); search drains always clear the
-  "Searching..." status, and searching from a playlist view now jumps
-  to the results view; results page in batches of 25 (shown rows grow
-  on scroll-to-bottom, next batch prefetched in background) for YouTube
-  and radio, and YouTube search uses a direct Innertube POST with
-  continuation tokens (~0.7 s/page) falling back to yt-dlp; paging
-  appends must keep scroll position (`on_view_changed(..., false)`).
-  Also: search drains always clear the stale “Searching…” status even
-  when completing outside the search view, searching from a playlist
-  view jumps to results, tab switches to YouTube/Radio land focused in
-  the search box, and the search caret blinks (530 ms, reset on edit). B5 DONE (same night, fallback
-  point was `7bf7a3a`): one `App::PlaySession` owns the in-flight play
-  request plus the opened stream's transport (URL/UA/duration/retries/
-  resume position); resolver returns `YoutubeStreamInfo` (URL + UA +
-  duration in one resolve) threaded through `Player::play_file_async`
-  into `DecoderOpenInfo` — global UA deleted, ffmpeg duration probe is
-  fallback-only. `start_youtube_stream` drops finished entries so
-  A→B→A re-resolves instead of falling to download. Verified live:
-  9:15:38 stream (duration from resolver), seek 1:05:53, seek 3:51:17,
-  search in parallel (47 songs, playback continued), 2 h podcast play
-  + seek. `TEST_OK 3002 checks` + `BUILD_OK`.
-- 2026-12-26 — uncommitted. Files: `src/ui/source_sidebar.h/.cpp`,
-  `src/ui/main_window.h/.cpp`, `AGENTS.md`, `skills/lightmusic-ui/SKILL.md`.
-  MUSIC FOLDERS multi-select for playback (hold-drag range, Ctrl toggle,
-  Shift range, edge auto-scroll) with context menu `Play N Folders` /
-  `Add to Queue` over the de-duplicated track union; short plain click still
-  opens the folder on mouse-up. Fixed viewport jump on child-folder click:
-  `selected_row_index()` returned the expanded root row for a `Child`
-  selection, so `ensure_visible()` scrolled to the root. Verification:
-  `scripts\build.bat` full gate passed before the final capture-ordering fix
-  (`TEST_OK 2996 checks`, `BUILD_OK`); live click test caught that
-  `ReleaseCapture`'s synchronous `WM_CAPTURECHANGED` cleared the folder
-  press before mouse-up read it — press state is now snapshotted first.
-  Follow-up fixes after user testing: drag range is finalized with the
-  release point (mouse-move coalescing dropped the last row), and folder
-  paint shows only the multi-selection while one exists so tinted count
-  matches the menu count. Live-verified on the rebuilt instance: hold-drag
-  tinted exactly 2 folders (held and after release) and the context menu
-  read `Play 2 Folders`; the Play action itself was not clicked (audio/
-  queue side effects left to the user). Follow-up: Ctrl+click on a second
-  folder dropped the single open folder from the tint (multi started
-  empty); the batch now seeds from the single selection
-  (`sidebar_folder_seed()`), range/toggle logic was deduplicated into
-  `select_sidebar_folder_range(...)/toggle_sidebar_folder()`, and live
-  re-verification covered click-open, Ctrl add (2 tinted, menu
-  `Play 2 Folders`), Ctrl add third, Ctrl toggle-off back to 2, and plain
-  drag replacement.
-- 2026-12-26 — stabilization plan P0+P1 after a 4-way read-only audit
-  (sidebar / tracklist / view derivations / menus). Files: `src/app.cpp`,
-  `src/ui/main_window.h/.cpp`, `src/ui/source_sidebar.h/.cpp`, `AGENTS.md`.
-  Fixes: playlists paint multi-only + Ctrl seed from the open playlist;
-  marquee header-sentinel resolution and release-point finalize, live
-  by-path capture, cancel on kill-focus/deactivate/resize;
-  `on_view_changed(false,false)` re-snapshots paths; header actions derive
-  from selection and refresh on finish/select_to/Ctrl+A/marquee; playlist
-  anchor invalidated when its list is replaced (sidebar change bitmask);
-  folder batch pruned on root removal (containment) and collapse (exact),
-  batch/anchors cleared on outside clicks and tab switches; Folder-view
-  Child derivation by folded containment (nested folders resolve to their
-  immediate child) and folder seed from the real view path; YouTube
-  sidebar playlist `Play` now opens AND plays; SmartGroup section-header
-  fallback in `selected_row_index`, `restore_anchor` smart-kind cases,
-  and smart-view reconciliation in `recompute_view`. Verification:
-  full build `TEST_OK 2996 checks`/`BUILD_OK`; live on own instance:
-  folder seed (2 tinted), marquee held (border-only) and after release
-  (tint persists), YouTube playlist menu present — its Play item was not
-  clicked (audio side effect), and playlist multi tint/count could not be
-  exercised live (only one non-protected playlist exists locally/YouTube:
-  Liked Songs is protected). Open follow-ups (P2/P3 from the audit):
-  playing-source provenance recorded at play time (YouTube/radio
-  membership derivation, stale queue `root_id`), by-path duplicate
-  occurrence matching + persisted anchor path, Reveal/Liked-toggle/Delete
-  key/Play Next enabled-state sweeps, `switch_view` reset asymmetry.
+Executed-plan summaries (2026-12-27: `plan.md`, `plan-adjustments.md`,
+`plan-navigation.md`, `plan-sidebar.md`) were pruned in the rules purge:
+canonical records are the plans in `docs\history\`, the code, and git.
+New entries: date, files touched, summary, verification, open follow-ups.
+No secrets or machine-specific data.
