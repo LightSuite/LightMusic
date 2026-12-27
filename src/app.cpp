@@ -2024,9 +2024,9 @@ SidebarSelection App::derive_origin_selection(const TabViewMemory& memory) const
     return sel;
 }
 
-void App::capture_queue_origin()
+void App::capture_queue_origin(const TabViewMemory* origin_override)
 {
-    queue_origin_view_ = capture_current_view();
+    queue_origin_view_ = origin_override ? *origin_override : capture_current_view();
     queue_origin_selection_ = derive_origin_selection(queue_origin_view_);
     has_queue_origin_ = true;
 }
@@ -2140,10 +2140,74 @@ std::wstring App::queue_header_title() const
     return L"Queue · " + queue_origin_view_.title;
 }
 
-void App::restore_queue_origin_view()
+bool App::origin_view_resolvable(const TabViewMemory& memory) const
 {
-    if (has_queue_origin_)
-        restore_view_memory(queue_origin_view_);
+    switch (memory.kind) {
+    case TabViewKind::None:
+        return false;
+    case TabViewKind::SavedPlaylist:
+        return memory.playlist_index >= 0 &&
+               static_cast<size_t>(memory.playlist_index) < saved_playlists_.size();
+    case TabViewKind::YTPlaylist:
+        return memory.playlist_index >= 0 &&
+               static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size();
+    case TabViewKind::SmartGroup:
+        return !smart_group_tracks(static_cast<SmartGroupKind>(memory.smart_kind),
+                                   memory.smart_name, memory.smart_artist)
+                    .empty();
+    case TabViewKind::RadioGroup: {
+        for (const RadioCategory& category : radio_catalog()) {
+            if (category.id == memory.radio_group_id)
+                return true;
+        }
+        return false;
+    }
+    case TabViewKind::RadioSearch:
+        // Only the cached search still active: never trigger a fresh fetch.
+        return radio_query_ == memory.query && !memory.query.empty();
+    case TabViewKind::YTSongsSearch:
+    case TabViewKind::YTPlaylistsSearch:
+        // Only the cached in-memory results of the same query/kind.
+        return youtube_query_ == memory.query && !memory.query.empty() &&
+               static_cast<int>(youtube_search_kind_) == memory.search_kind;
+    case TabViewKind::AllTracks:
+    case TabViewKind::Folder:
+    case TabViewKind::SmartList:
+    case TabViewKind::RadioCatalog:
+    case TabViewKind::RadioUser:
+    case TabViewKind::YTPreview:
+    case TabViewKind::CollectionList:
+        return true;
+    }
+    return false;
+}
+
+bool App::can_go_to_playing_origin() const
+{
+    if (!has_queue_origin_ || !origin_view_resolvable(queue_origin_view_))
+        return false;
+    if (radio_active_)
+        return !radio_track_.path.empty();
+    return !queue_.empty() && queue_.current_index() >= 0;
+}
+
+const wchar_t* App::go_to_playing_origin_label() const
+{
+    // F5: one label for every source/view kind; hidden without a resolvable origin.
+    return can_go_to_playing_origin() ? L"Go to song" : nullptr;
+}
+
+bool App::queue_origin_view_is_current() const
+{
+    return has_queue_origin_ &&
+           tab_view_equal(capture_current_view(), queue_origin_view_);
+}
+
+bool App::restore_queue_origin_view()
+{
+    if (!has_queue_origin_ || !origin_view_resolvable(queue_origin_view_))
+        return false;
+    return restore_view_memory(queue_origin_view_);
 }
 
 void App::switch_view(ViewStateSpec spec)
@@ -3623,10 +3687,30 @@ int App::remove_youtube_playlists(const std::vector<int>& indices)
         ++it;
     }
 
+    // Keep the queue-origin view pointing at the same playlist (or drop it
+    // when that playlist itself was removed) so "Go to song" can never
+    // resolve to a different playlist after index shifts.
+    bool origin_removed = false;
+    int origin_shift = 0;
+    if (queue_origin_view_.kind == TabViewKind::YTPlaylist) {
+        for (size_t pos : remove) {
+            if (static_cast<int>(pos) == queue_origin_view_.playlist_index)
+                origin_removed = true;
+            else if (static_cast<int>(pos) < queue_origin_view_.playlist_index)
+                ++origin_shift;
+        }
+    }
     for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
         youtube_playlists_.erase(
             youtube_playlists_.begin() +
             static_cast<std::vector<YouTubePlaylist>::difference_type>(*it));
+    }
+    if (origin_removed) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    } else if (origin_shift > 0) {
+        queue_origin_view_.playlist_index -= origin_shift;
     }
     save_youtube_playlists(youtube_playlists_);
     if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_) {
@@ -4140,6 +4224,13 @@ void App::play_radio_station(const Track& station)
     if (station.path.empty())
         return;
     play_radio_context(std::vector<Track>{ station }, 0, false);
+}
+
+void App::play_liked_radios()
+{
+    if (radio_user_tracks_.empty())
+        return;
+    play_radio_context(radio_user_tracks_, 0, true, L"Liked Radios");
 }
 
 void App::play_radio_context(const std::vector<Track>& stations, int current,
@@ -4986,7 +5077,15 @@ void App::play_smart_group(SmartGroupKind kind, const std::wstring& name,
     }
     if (indices.empty())
         return;
-    play_snapshot_tracks(library_.snapshot(), indices, 0);
+    TabViewMemory origin;
+    origin.kind = TabViewKind::SmartGroup;
+    origin.smart_kind = static_cast<int>(kind);
+    origin.smart_name = name;
+    origin.smart_artist = kind == SmartGroupKind::Album ? artist : std::wstring();
+    origin.title = kind == SmartGroupKind::Album && !artist.empty()
+                       ? name + L" \u00B7 " + artist
+                       : name;
+    play_snapshot_tracks(library_.snapshot(), indices, 0, &origin);
 }
 
 void App::add_smart_group_to_queue(SmartGroupKind kind, const std::wstring& name,
@@ -5829,10 +5928,30 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
     removed_names.reserve(remove.size());
     for (size_t pos : remove)
         removed_names.push_back(saved_playlists_[pos].name);
+    // Keep the queue-origin view pointing at the same playlist (or drop it
+    // when that playlist itself was removed) so "Go to song" can never
+    // resolve to a different playlist after index shifts.
+    bool origin_removed = false;
+    int origin_shift = 0;
+    if (queue_origin_view_.kind == TabViewKind::SavedPlaylist) {
+        for (size_t pos : remove) {
+            if (static_cast<int>(pos) == queue_origin_view_.playlist_index)
+                origin_removed = true;
+            else if (static_cast<int>(pos) < queue_origin_view_.playlist_index)
+                ++origin_shift;
+        }
+    }
     for (auto it = remove.rbegin(); it != remove.rend(); ++it) {
         saved_playlists_.erase(
             saved_playlists_.begin() +
             static_cast<std::vector<SavedPlaylist>::difference_type>(*it));
+    }
+    if (origin_removed) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    } else if (origin_shift > 0) {
+        queue_origin_view_.playlist_index -= origin_shift;
     }
     for (const std::wstring& name : removed_names)
         delete_playlist(name);
@@ -5949,7 +6068,11 @@ void App::play_saved_playlist(int index)
     std::vector<Track> items = saved_playlists_[static_cast<size_t>(index)].tracks;
     if (items.empty())
         return;
-    play_tracks(std::move(items), 0);
+    TabViewMemory origin;
+    origin.kind = TabViewKind::SavedPlaylist;
+    origin.playlist_index = index;
+    origin.title = saved_playlists_[static_cast<size_t>(index)].name;
+    play_tracks(std::move(items), 0, &origin);
 }
 
 void App::play_folder(const std::wstring& folder)
@@ -6492,7 +6615,7 @@ void App::play_visible_row(int row)
         const std::vector<Track>& tracks = active_tracks();
         if (index >= tracks.size())
             return;
-        if (view_mode_ == ViewMode::RadioSearch) {
+        if (view_mode_ == ViewMode::RadioSearch || radio_view_user_) {
             play_radio_station(tracks[index]);
             return;
         }
@@ -6665,7 +6788,8 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
     play_snapshot_tracks(snapshot, indices, current);
 }
 
-void App::play_tracks(std::vector<Track> items, int current)
+void App::play_tracks(std::vector<Track> items, int current,
+                      const TabViewMemory* origin_override)
 {
     if (items.empty())
         return;
@@ -6674,7 +6798,7 @@ void App::play_tracks(std::vector<Track> items, int current)
     radio_group_queue_ = false;
     clear_pending_theme_queue(); // playing themes replaces the radio context
     clear_autoplay_recommendations(); // a fresh user queue drops the old mix
-    capture_queue_origin();
+    capture_queue_origin(origin_override);
     queue_title_.clear();
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
@@ -6688,7 +6812,8 @@ void App::play_tracks(std::vector<Track> items, int current)
 }
 
 void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
-                               const std::vector<uint32_t>& indices, int current)
+                               const std::vector<uint32_t>& indices, int current,
+                               const TabViewMemory* origin_override)
 {
     if (!snapshot || snapshot->empty() || indices.empty())
         return;
@@ -6706,7 +6831,7 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     radio_group_queue_ = false;
     clear_pending_theme_queue(); // playing themes replaces the radio context
     clear_autoplay_recommendations(); // a fresh user queue drops the old mix
-    capture_queue_origin();
+    capture_queue_origin(origin_override);
     // The queue header names its context (playlist/group/view title).
     queue_title_.clear();
     switch (view_mode_) {
@@ -6782,7 +6907,19 @@ void App::explorer_play_all(const std::wstring& folder_path)
     const std::vector<uint32_t> indices = track_indices_under_folder(*snapshot, folder_path);
     if (indices.empty())
         return;
-    play_snapshot_tracks(snapshot, indices, 0);
+    const std::wstring normalized = normalize_root(folder_path);
+    if (normalized.empty())
+        return;
+    TabViewMemory origin;
+    origin.kind = TabViewKind::Folder;
+    origin.root_id = find_root_for_path(normalized);
+    origin.folder_prefix = normalized;
+    if (origin.folder_prefix.back() != L'\\' && origin.folder_prefix.back() != L'/')
+        origin.folder_prefix.push_back(L'\\');
+    origin.title = path_display_name(normalized);
+    if (origin.title.empty())
+        origin.title = origin.folder_prefix;
+    play_snapshot_tracks(snapshot, indices, 0, &origin);
 }
 
 void App::play_queue_row(int row)
@@ -7060,6 +7197,11 @@ void App::remove_queue_row(int row)
     const bool was_active =
         !radio_active_ && player_.info_fast().state != PlayerState::Stopped;
     queue_.remove_at(static_cast<size_t>(row));
+    if (queue_.empty()) {
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
+    }
     update_current_row();
     if (was_current && was_active) {
         if (queue_.has_current())
@@ -7080,6 +7222,10 @@ void App::clear_queue()
     clear_pending_theme_queue();
     queue_title_.clear();
     queue_.clear();
+    // The queue origin lasts exactly as long as the queue itself.
+    has_queue_origin_ = false;
+    queue_origin_view_ = TabViewMemory{};
+    queue_origin_selection_ = SidebarSelection{};
     clear_autoplay_recommendations(); // Clear drops the autoplay section too
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
@@ -7357,6 +7503,9 @@ void App::next_track()
         radio_active_ = false;
         radio_group_queue_ = false;
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         status_error_.clear();
         status_note_.clear();
         update_current_row();
@@ -7389,6 +7538,9 @@ void App::prev_track()
         radio_active_ = false;
         radio_group_queue_ = false;
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         status_error_.clear();
         status_note_.clear();
         update_current_row();
@@ -7426,6 +7578,9 @@ void App::stop_playback()
     was_active_ = false;
     if (was_radio && !was_group_queue) {
         queue_.clear();
+        has_queue_origin_ = false;
+        queue_origin_view_ = TabViewMemory{};
+        queue_origin_selection_ = SidebarSelection{};
         main_window_.on_queue_changed();
     }
     update_current_row();

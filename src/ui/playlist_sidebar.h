@@ -85,6 +85,10 @@ public:
     // Optional secondary header action (e.g. Save Playlist for a YouTube
     // playlist preview), placed left of Clear.
     void set_header_action(const std::wstring& label);
+    // Pixel inset reserved at the right of the header row (full mode):
+    // room for the main window's Options gear (UI §1/§9).
+    void set_header_trailing_reserve(int px);
+    int header_height() const { return header_h_; }
     RECT header_action_rect() const { return header_action_rect_; }
     RECT title_rect() const { return title_rect_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
@@ -200,6 +204,7 @@ private:
     bool drag_active_ = false;
     int drag_source_row_ = -1;
     int drag_drop_index_ = -1;
+    int trailing_reserve_px_ = 0;
     int row_h_ = 42;
     int header_h_ = 40;
     int columns_h_ = 0;

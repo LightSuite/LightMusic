@@ -122,6 +122,10 @@ inline constexpr int kSegmentPad = 3;
 inline constexpr int kSegmentTextPad = 24;
 inline constexpr int kSegmentMinHeight = 32;
 inline constexpr int kSegmentTextVPad = 10;
+// Segmented buttons (Local|Radio|YouTube tabs, Library|Explorer view switch):
+// standard button corners, never a capsule/pill (UI §9 F6).
+inline constexpr int kSegmentRadius = kRadiusControl;      // outer track 8
+inline constexpr int kSegmentInnerRadius = kRadiusSmall;   // selected segment 6
 } // namespace ui_metrics
 
 // Theme-derived colours shared by every custom-drawn surface.
@@ -149,7 +153,8 @@ inline COLORREF style_selected_focus_card(const Theme& t)
 }
 inline COLORREF style_selected_side(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.26 : 0.14);
+    // Sidebar selected row: neutral gray like the main list selected rows.
+    return blend_color(t.bg, t.text, t.dark ? 0.22 : 0.14);
 }
 inline COLORREF style_current_row(const Theme& t)
 {
@@ -157,7 +162,8 @@ inline COLORREF style_current_row(const Theme& t)
 }
 inline COLORREF style_current_side(const Theme& t)
 {
-    return blend_color(t.bg, t.accent, t.dark ? 0.15 : 0.10);
+    // Sidebar playing row: subtle accent tint like the main list current row.
+    return blend_color(t.bg, t.accent, t.dark ? 0.11 : 0.07);
 }
 inline COLORREF style_alt_row(const Theme& t)
 {
@@ -298,8 +304,9 @@ struct SegmentButton {
     int id = 0;
 };
 
-// Two-segment pill (Library|Explorer, YouTube Songs|Playlists) with accent active pill and
-// hover/press states for both segments.
+// Two-segment button (Library|Explorer, YouTube Songs|Playlists) with accent
+// active segment and hover/press states. Corners use the standard button
+// radii (8 outer track / 6 inner segment, UI §9 F6), never a capsule pill.
 inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const UiFont& font,
                                     const RECT& outer, const SegmentButton& first,
                                     const SegmentButton& second, int hover_id, int pressed_id,
@@ -307,14 +314,13 @@ inline void paint_segmented_control(Canvas& canvas, const Theme& theme, const Ui
 {
     if (outer.right <= outer.left)
         return;
-    const int outer_h = outer.bottom - outer.top;
-    canvas.boxed(outer.left, outer.top, outer.right, outer.bottom, outer_h / 2, theme.control,
-                 theme.border);
+    canvas.boxed(outer.left, outer.top, outer.right, outer.bottom,
+                 canvas.s(ui_metrics::kSegmentRadius), theme.control, theme.border);
     const int pad = std::max(1, canvas.s(ui_metrics::kSegmentPad));
+    const int inner_r = canvas.s(ui_metrics::kSegmentInnerRadius);
     auto draw_segment = [&](const SegmentButton& segment) {
         RECT sr = segment.rect;
         InflateRect(&sr, -pad, -pad);
-        const int inner_r = (sr.bottom - sr.top) / 2;
         const bool hot = hover_id == segment.id;
         const bool down = hot && pressed_id == segment.id;
         const wchar_t* label = segment.label ? segment.label : L"";

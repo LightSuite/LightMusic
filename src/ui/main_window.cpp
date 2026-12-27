@@ -558,6 +558,7 @@ void MainWindow::layout()
     rc_yt_toggle_ = RECT{};
     rc_yt_songs_ = RECT{};
     rc_yt_playlists_ = RECT{};
+    rc_options_ = RECT{};
     const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
     const int cap_btn_w = MulDiv(kCaptionButtonLogicalWidth, dpi_, 96);
     const int icon_sz = MulDiv(kCaptionIconLogical, dpi_, 96);
@@ -571,8 +572,7 @@ void MainWindow::layout()
     rc_caption_min_ = { std::max(0, W - 3 * cap_btn_w), 0, std::max(0, W - 2 * cap_btn_w),
                         caption_h };
     // Player / Library switch in the caption, left of minimize with a wide
-    // 32 logical px gap (the options gear sits in it, right of the switch)
-    // so window buttons are hard to hit by mistake.
+    // 32 logical px gap so window buttons are hard to hit by mistake.
     const int switch_gap = s(32);
     const int switch_h = s(24);
     const SIZE player_sz = text_measure(fonts_.button, L"Player");
@@ -589,8 +589,7 @@ void MainWindow::layout()
     // no room for it). The chip uses the switch font (fonts_.button). At
     // narrow widths (<= 960 logical px) or when the full label does not fit
     // beside the title, the chip shortens to its EQ state before it can
-    // crowd the title or the caption buttons. The options gear sits
-    // immediately right of the switch, inside its gap to minimize.
+    // crowd the title or the caption buttons.
     rc_chip_ = RECT{};
     chip_text_.clear();
     {
@@ -623,11 +622,6 @@ void MainWindow::layout()
                              (caption_h + switch_h) / 2 };
             }
         }
-        const int gear_w = switch_h;
-        const int gear_left =
-            std::max(switch_right, static_cast<int>(rc_caption_min_.left) - s(4) - gear_w);
-        rc_options_ = { gear_left, (caption_h - switch_h) / 2, gear_left + gear_w,
-                        (caption_h + switch_h) / 2 };
     }
     const int caption_controls_left =
         rc_chip_.right > rc_chip_.left ? rc_chip_.left : rc_caption_mode_.left;
@@ -638,8 +632,9 @@ void MainWindow::layout()
                  caption_controls_left - s(12)));
     rc_caption_title_ = { cap_title_left, 0, std::max(cap_title_left, cap_title_right),
                           caption_h };
-    // Player mode has no toolbar contents any more (the gear moved to the
-    // caption): drop the empty strip so the body starts at the caption.
+    // Player mode has no toolbar contents any more: drop the empty strip so
+    // the body starts at the caption (the Options gear then lives in the
+    // queue panel's header row, see below).
     rc_toolbar_ = { 0, caption_h, W, caption_h + (player ? 0 : s(56)) };
     rc_transport_ = { 0, H - s(92), W, H };
     const int body_top = rc_toolbar_.bottom;
@@ -748,9 +743,15 @@ void MainWindow::layout()
         left_group_right = rc_btn_rescan_.right;
     }
 
-    // The options gear now lives in the caption bar (see rc_options_ above);
-    // the search field keeps its previous right anchor so the Library
-    // toolbar layout is unchanged.
+    // Options gear (UI §1/§9): never in the caption bar. Library: far right
+    // of the toolbar strip (24px square, 16px right margin, centered on the
+    // 56px strip); the search field keeps its previous right anchor so it
+    // always clears the gear by 20px+. Player: far right of the queue
+    // panel header row (computed after the queue panel is laid out, with
+    // the header's Clear button shifted left by a 32px reserve).
+    if (!player)
+        rc_options_ = { W - s(16) - s(24), cy - s(12), W - s(16), cy + s(12) };
+    playlist_.set_header_trailing_reserve(player ? s(32) : 0);
     const int gap = s(12);
     const int right_cursor = W - s(16) - s(32) - gap;
 
@@ -860,6 +861,12 @@ void MainWindow::layout()
             ? L"Save Playlist"
             : L"");
     playlist_.set_bounds(rc_playlist_);
+    if (player && rc_playlist_.right > rc_playlist_.left) {
+        const int qh = playlist_.header_height();
+        const int top = rc_playlist_.top + std::max(0, (qh - s(24)) / 2);
+        rc_options_ = { rc_playlist_.right - s(16) - s(24), top,
+                        rc_playlist_.right - s(16), top + s(24) };
+    }
     if (app_) {
         playlist_.set_queue_title(app_->queue_header_title());
         playlist_.sync_rows(*app_, app_->queue_revision());
@@ -973,6 +980,8 @@ void MainWindow::layout_player_pane()
     const RECT pane = rc_now_playing_;
     const int pane_w = static_cast<int>(pane.right - pane.left);
     const int pane_h = static_cast<int>(pane.bottom - pane.top);
+    // The liked chip only exists for a current track (empty Player hides it).
+    const bool has_track = app_->transport_state().has_track;
     if (player_stacked_) {
         const int pad = s(16);
         const int art = std::clamp(std::min(pane_h - 2 * pad, s(104)), s(48), s(104));
@@ -983,7 +992,7 @@ void MainWindow::layout_player_pane()
         int text_right = pane.right - s(24);
         const int liked_w = s(190);
         const int liked_h = s(30);
-        if (text_right - text_left >= liked_w + s(220)) {
+        if (has_track && text_right - text_left >= liked_w + s(220)) {
             rc_player_liked_ = { text_right - liked_w, pane.top + (pane_h - liked_h) / 2,
                                  text_right, pane.top + (pane_h + liked_h) / 2 };
             text_right = rc_player_liked_.left - s(16);
@@ -994,7 +1003,7 @@ void MainWindow::layout_player_pane()
         const int meta_bottom =
             std::max<int>(y0 + s(42), static_cast<int>(pane.bottom) - s(6));
         rc_player_meta_ = RECT{ text_left, y0 + s(26), text_right, meta_bottom };
-        if (rc_player_liked_.right <= rc_player_liked_.left) {
+        if (has_track && rc_player_liked_.right <= rc_player_liked_.left) {
             const int chip_top = rc_player_meta_.bottom - s(30);
             if (chip_top >= rc_player_meta_.top + s(28) &&
                 text_right - text_left >= s(150)) {
@@ -1022,8 +1031,10 @@ void MainWindow::layout_player_pane()
     const int text_right = rc_player_art_.right;
     rc_player_title_ = { text_left, text_top, text_right, text_top + s(38) };
     rc_player_meta_ = { text_left, text_top + s(40), text_right, text_top + s(98) };
-    rc_player_liked_ = { text_left, text_top + s(100),
-                         std::min(text_right, text_left + s(190)), text_top + s(130) };
+    if (has_track) {
+        rc_player_liked_ = { text_left, text_top + s(100),
+                             std::min(text_right, text_left + s(190)), text_top + s(130) };
+    }
 }
 
 void MainWindow::init_artwork_ready_callback()
@@ -2176,6 +2187,51 @@ void MainWindow::reveal_queue_origin()
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
 }
 
+bool MainWindow::go_to_playing_origin()
+{
+    if (!app_ || !app_->can_go_to_playing_origin())
+        return false;
+    if (app_->player_mode())
+        app_->set_player_mode(false);
+    if (!app_->queue_origin_view_is_current() && !app_->restore_queue_origin_view())
+        return false;
+    reveal_queue_origin();
+    // F5c: mark the origin row in the sidebar (when the origin has one) and
+    // center it in the sidebar viewport; skip gracefully for transient
+    // origins without a sidebar row (search query, preview without saving).
+    const SidebarSelection view_sel = current_sidebar_selection();
+    sidebar_.set_selection(view_sel);
+    bool sidebar_marked = sidebar_.center_selected_row();
+    if (!sidebar_marked) {
+        const SidebarSelection origin_sel = app_->queue_origin_selection();
+        sidebar_.set_selection(origin_sel);
+        sidebar_marked = sidebar_.center_selected_row();
+        if (!sidebar_marked)
+            sidebar_.set_selection(view_sel);
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+    const Track* current =
+        app_->radio_active()
+            ? app_->current_radio_track()
+            : (app_->queue_current_index() >= 0
+                   ? app_->queue_track(static_cast<size_t>(app_->queue_current_index()))
+                   : nullptr);
+    if (current) {
+        layout();
+        const int row = app_->find_visible_row_by_path(current->path);
+        const size_t count = app_->row_count();
+        if (row >= 0) {
+            track_list_.set_selection({ row }, row, row, count);
+            track_list_.scroll_to_show(row, count);
+            capture_selection_paths();
+        }
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    return true;
+}
+
 void MainWindow::reveal_radio_group(const std::wstring& category_id)
 {
     for (const RadioCategory& category : radio_catalog()) {
@@ -2612,7 +2668,14 @@ void MainWindow::invalidate_for_control(int id)
     case ID_YOUTUBE_PLAYLISTS:
         InvalidateRect(hwnd_, &rc_toolbar_, FALSE);
         break;
-    case ID_OPTIONS:
+    case ID_OPTIONS: {
+        if (rc_options_.right > rc_options_.left) {
+            RECT r{ rc_options_.left - s(4), rc_options_.top - s(4), rc_options_.right + s(4),
+                    rc_options_.bottom + s(4) };
+            InvalidateRect(hwnd_, &r, FALSE);
+        }
+        break;
+    }
     case ID_CHIP:
     case ID_TOGGLE_PLAYER:
         InvalidateRect(hwnd_, &rc_caption_, FALSE);
@@ -2716,15 +2779,6 @@ void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
         canvas.text(fonts_.button, chip_text_, tr, DT_CENTER | DT_END_ELLIPSIS,
                     on ? theme.accent : theme.text);
     }
-    // Options gear in the caption bar, immediately left of the chip (or of
-    // the switch when LightAPO is absent), at the chip height.
-    if (rc_options_.right > rc_options_.left) {
-        const auto S = [&canvas](int v) { return canvas.s(v); };
-        const bool hot = hover_id_ == ID_OPTIONS;
-        const bool down = pressed_id_ == ID_OPTIONS && hot;
-        paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_options_, glyph::kSettings, hot,
-                                down, true, S(ui_metrics::kRadiusControl), true);
-    }
     auto paint_button = [&](const RECT& r, int id, const wchar_t* glyph, bool close) {
         if (r.right <= r.left)
             return;
@@ -2745,6 +2799,17 @@ void MainWindow::paint_caption(Canvas& canvas, const Theme& theme)
     paint_button(rc_caption_max_, 2, hwnd_ && IsZoomed(hwnd_) ? glyph::kRestore : glyph::kMaximize,
                  false);
     paint_button(rc_caption_close_, 3, glyph::kChromeClose, true);
+}
+
+void MainWindow::paint_options_gear(Canvas& canvas, const Theme& theme) const
+{
+    if (rc_options_.right <= rc_options_.left || rc_options_.bottom <= rc_options_.top)
+        return;
+    const auto S = [&canvas](int v) { return canvas.s(v); };
+    const bool hot = hover_id_ == ID_OPTIONS;
+    const bool down = pressed_id_ == ID_OPTIONS && hot;
+    paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_options_, glyph::kSettings, hot, down,
+                            true, S(ui_metrics::kRadiusControl), true);
 }
 
 void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
@@ -2942,7 +3007,14 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
             canvas.ring(rc_player_art_.left, rc_player_art_.top, rc_player_art_.right,
                         rc_player_art_.bottom, radius_r, std::max(1, S(1)), theme.border, fill);
             RECT ir = rc_player_art_;
-            canvas.text(fonts_.icons_large, glyph::kMusicNote, ir, DT_CENTER,
+            // Placeholder glyph scales with the cover tile (UI §9: 28% of the
+            // tile edge, floor 18 logical px) instead of the 18px transport icon.
+            const int art_edge = static_cast<int>(rc_player_art_.right - rc_player_art_.left);
+            const int glyph_px = std::max(
+                S(18), static_cast<int>(std::lround(art_edge * 28 / 100.0)));
+            UiFont note_font = fonts_.icons_large;
+            note_font.pixel_size = static_cast<float>(glyph_px);
+            canvas.text(note_font, glyph::kMusicNote, ir, DT_CENTER,
                         st.has_track ? theme.text2 : style_disabled_glyph(theme));
         }
     }
@@ -3009,7 +3081,7 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
         }
     }
 
-    if (rc_player_liked_.right > rc_player_liked_.left &&
+    if (st.has_track && rc_player_liked_.right > rc_player_liked_.left &&
         rc_player_liked_.bottom > rc_player_liked_.top) {
         const RECT chip = rc_player_liked_;
         const int h = static_cast<int>(chip.bottom - chip.top);
@@ -3501,6 +3573,10 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     if (rc_sidebar_.right > rc_sidebar_.left && hits(rc_sidebar_)) {
         sidebar_.paint(canvas, theme, fonts_, hover_sidebar_);
     }
+    // Options gear (UI §1/§9): on top of the toolbar strip (Library) or of
+    // the queue panel header row (Player).
+    if (rc_options_.right > rc_options_.left && hits(rc_options_))
+        paint_options_gear(canvas, theme);
     // Right-splitter accent line lives outside the sidebar block: during a
     // right drag the dirty rect starts at the sidebar edge, so the sidebar
     // itself is not repainted but the line still must draw.
@@ -4221,7 +4297,7 @@ void MainWindow::on_mouse_down(POINT pt)
 
     // Player workspace: big cover toggles playback, liked chip mirrors row "+".
     if (app_->player_mode() && point_in(rc_now_playing_, pt)) {
-        if (point_in(rc_player_liked_, pt)) {
+        if (app_->transport_state().has_track && point_in(rc_player_liked_, pt)) {
             POINT anchor{ rc_player_liked_.left, rc_player_liked_.top };
             ClientToScreen(hwnd_, &anchor);
             toggle_current_liked(anchor);
@@ -4913,8 +4989,7 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         if (hit.kind == SidebarHit::RadioUser) {
             playlist_active_ = false;
             app_->open_user_radios();
-            if (app_->row_count() > 0)
-                app_->play_visible_rows({ 0 }, 0);
+            app_->play_liked_radios();
             return;
         }
         // Local rows: double-click plays whatever the row is (playlist,
@@ -4932,8 +5007,14 @@ void MainWindow::on_mouse_dblclk(POINT pt)
             if (app_->explorer_mode())
                 app_->set_explorer_view(false);
             app_->set_view_all();
-            if (app_->row_count() > 0)
-                app_->play_visible_rows({ 0 }, 0);
+            const std::shared_ptr<const std::vector<Track>> snapshot =
+                app_->library_snapshot();
+            if (snapshot && !snapshot->empty()) {
+                TabViewMemory origin;
+                origin.kind = TabViewKind::AllTracks;
+                origin.title = L"All Tracks";
+                app_->play_tracks(*snapshot, 0, &origin);
+            }
             return;
         }
         if (hit.kind == SidebarHit::SmartList) {
@@ -6316,9 +6397,11 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
         CMD_GO_ALBUM,
         CMD_OPEN_FOLDER,
         CMD_COPY,
-        CMD_REVEAL
+        CMD_REVEAL,
+        CMD_GO_ORIGIN
     };
     const bool now_liked = app_->is_track_liked(copy);
+    const wchar_t* go_label = app_->go_to_playing_origin_label();
     std::vector<ThemedMenuSpec> specs;
     if (radio_track) {
         // Radio current item: the radio menu (no queue/play-next for stations).
@@ -6327,6 +6410,8 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
                           { { now_liked ? L"Remove from Liked Radios"
                                         : L"Add to Liked Radios",
                               CMD_ADD_LIKED } });
+        if (go_label)
+            append_menu_group(specs, { { go_label, CMD_GO_ORIGIN } });
         append_menu_group(specs,
                           { make_submenu_spec(L"Share",
                                               { { L"Copy Stream URL", CMD_COPY } }) });
@@ -6350,7 +6435,13 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
             };
             if (can_open_folder)
                 go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
-            append_menu_group(specs, { make_submenu_spec(L"Go to", std::move(go_items)) });
+            std::vector<ThemedMenuSpec> go_group = {
+                make_submenu_spec(L"Go to", std::move(go_items)) };
+            if (go_label)
+                go_group.push_back({ go_label, CMD_GO_ORIGIN });
+            append_menu_group(specs, std::move(go_group));
+        } else if (go_label) {
+            append_menu_group(specs, { { go_label, CMD_GO_ORIGIN } });
         }
         std::vector<ThemedMenuSpec> share_items = {
             { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY },
@@ -6414,6 +6505,9 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
     case CMD_REVEAL:
         if (local_track)
             app_->reveal_in_explorer(copy.path);
+        break;
+    case CMD_GO_ORIGIN:
+        go_to_playing_origin();
         break;
     case kMenuNewPlaylist: {
         const int index = prompt_create_saved_playlist();
@@ -6563,6 +6657,11 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         app_->view_mode() == ViewMode::SavedPlaylist && !app_->explorer_mode();
     const bool in_youtube_playlist =
         app_->view_mode() == ViewMode::YouTubePlaylist && !app_->youtube_preview_active();
+    const bool in_playlist_view =
+        in_saved_playlist ||
+        (app_->view_mode() == ViewMode::YouTubePlaylist && !app_->explorer_mode());
+    const wchar_t* go_label =
+        in_playlist_view ? app_->go_to_playing_origin_label() : nullptr;
     const bool can_open_folder = app_->can_open_track_folder(copy.path);
     const std::vector<SavedPlaylist>& playlists = app_->saved_playlists();
 
@@ -6577,6 +6676,7 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         CMD_OPEN_FOLDER,
         CMD_COPY_PATH,
         CMD_REVEAL,
+        CMD_GO_ORIGIN,
     };
 
     const bool liked = app_->is_track_liked(copy);
@@ -6602,7 +6702,13 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         };
         if (can_open_folder)
             go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
-        append_menu_group(specs, { make_submenu_spec(L"Go to", std::move(go_items)) });
+        std::vector<ThemedMenuSpec> go_group = {
+            make_submenu_spec(L"Go to", std::move(go_items)) };
+        if (go_label)
+            go_group.push_back({ go_label, CMD_GO_ORIGIN });
+        append_menu_group(specs, std::move(go_group));
+    } else if (go_label) {
+        append_menu_group(specs, { { go_label, CMD_GO_ORIGIN } });
     }
     std::vector<ThemedMenuSpec> share_items = {
         { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH },
@@ -6691,6 +6797,9 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         app_->reveal_in_explorer(path.empty() ? copy.path : path);
         break;
     }
+    case CMD_GO_ORIGIN:
+        go_to_playing_origin();
+        break;
     case kMenuNewPlaylist: {
         const int index = prompt_create_saved_playlist();
         if (index >= 0)
@@ -6726,13 +6835,16 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
 
     enum {
         CMD_PLAY = 1,
+        CMD_PLAY_NEXT,
+        CMD_ADD_QUEUE,
         CMD_ADD_LIKED,
         CMD_REMOVE,
         CMD_COPY_PATH,
         CMD_REVEAL,
         CMD_OPEN_FOLDER,
         CMD_OPEN_ARTIST,
-        CMD_OPEN_ALBUM
+        CMD_OPEN_ALBUM,
+        CMD_GO_ORIGIN
     };
     const std::wstring lower_path = to_lower_ascii(path);
     const bool local_track =
@@ -6744,6 +6856,7 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     const bool can_open_folder = app_->can_open_track_folder(path);
     const bool liked = app_->is_track_liked(copy);
     const std::vector<YouTubePlaylist>& youtube_playlists = app_->youtube_playlists();
+    const wchar_t* go_label = app_->go_to_playing_origin_label();
     std::vector<ThemedMenuSpec> specs;
     if (radio_track) {
         append_menu_group(specs, { { L"Play", CMD_PLAY } });
@@ -6751,12 +6864,20 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
                           { { liked ? L"Remove from Liked Radios"
                                     : L"Add to Liked Radios",
                               CMD_ADD_LIKED } });
+        if (go_label)
+            append_menu_group(specs, { { go_label, CMD_GO_ORIGIN } });
         append_menu_group(specs,
                           { make_submenu_spec(
                               L"Share", { { L"Copy Stream URL", CMD_COPY_PATH } }) });
         append_menu_group(specs, { { L"Remove from Queue", CMD_REMOVE } });
     } else {
-        append_menu_group(specs, { { L"Play", CMD_PLAY } });
+        // Same track-row menu as its row type (UI 5): Play, Play Next (with a
+        // queue target), Add to Queue first; Remove from Queue closes it.
+        std::vector<ThemedMenuSpec> play_group = { { L"Play", CMD_PLAY } };
+        if (app_->queue_count() > 0 || app_->radio_active())
+            play_group.push_back({ L"Play Next", CMD_PLAY_NEXT });
+        play_group.push_back({ L"Add to Queue", CMD_ADD_QUEUE });
+        append_menu_group(specs, std::move(play_group));
         std::vector<ThemedMenuSpec> liked_group = {
             { liked ? L"Remove from Liked Songs" : L"Add to Liked Songs", CMD_ADD_LIKED },
         };
@@ -6771,8 +6892,13 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
             };
             if (can_open_folder)
                 go_items.push_back({ L"Folder", CMD_OPEN_FOLDER });
-            append_menu_group(specs,
-                              { make_submenu_spec(L"Go to", std::move(go_items)) });
+            std::vector<ThemedMenuSpec> go_group = {
+                make_submenu_spec(L"Go to", std::move(go_items)) };
+            if (go_label)
+                go_group.push_back({ go_label, CMD_GO_ORIGIN });
+            append_menu_group(specs, std::move(go_group));
+        } else if (go_label) {
+            append_menu_group(specs, { { go_label, CMD_GO_ORIGIN } });
         }
         std::vector<ThemedMenuSpec> share_items = {
             { youtube_track ? L"Copy Link" : L"Copy Path", CMD_COPY_PATH },
@@ -6787,6 +6913,12 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
     switch (cmd) {
     case CMD_PLAY:
         app_->play_queue_row(row);
+        break;
+    case CMD_PLAY_NEXT:
+        app_->play_next_tracks(std::vector<Track>{ copy });
+        break;
+    case CMD_ADD_QUEUE:
+        app_->add_to_queue_tracks(std::vector<Track>{ copy });
         break;
     case CMD_ADD_LIKED:
         app_->toggle_track_liked_songs(copy);
@@ -6822,6 +6954,9 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
         break;
     case CMD_REVEAL:
         app_->reveal_in_explorer(path);
+        break;
+    case CMD_GO_ORIGIN:
+        go_to_playing_origin();
         break;
     case kMenuNewPlaylist: {
         const int index = prompt_create_saved_playlist();
@@ -7491,7 +7626,14 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
 {
     if (!app_)
         return;
-    if (hit.kind == SidebarHit::PlaylistsAdd || hit.kind == SidebarHit::PlaylistsHeader) {
+    // Section headers (LIBRARY, MY RADIOS, RECENT, PLAYLISTS) and the bare
+    // add action buttons have no context menu; only the four tree headers
+    // (MUSIC FOLDERS / COUNTRIES / CATEGORIES / LIGHTMUSIC FAVS) do.
+    if (hit.kind == SidebarHit::None || hit.kind == SidebarHit::PlaylistsHeader ||
+        hit.kind == SidebarHit::RadioAdd || hit.kind == SidebarHit::AddFolder) {
+        return;
+    }
+    if (hit.kind == SidebarHit::PlaylistsAdd) {
         show_playlists_header_menu(screen_pt);
         return;
     }
@@ -7536,8 +7678,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         if (show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt,
                              specs) == CMD_PLAY) {
             app_->open_user_radios();
-            if (app_->row_count() > 0)
-                app_->play_visible_rows({ 0 }, 0);
+            app_->play_liked_radios();
         }
         return;
     }
@@ -7553,10 +7694,14 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         };
         const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
                                          screen_pt, specs);
-        if (cmd == CMD_PLAY)
-            app_->play_tracks(*snapshot, 0);
-        else if (cmd == CMD_ADD_QUEUE)
+        if (cmd == CMD_PLAY) {
+            TabViewMemory origin;
+            origin.kind = TabViewKind::AllTracks;
+            origin.title = L"All Tracks";
+            app_->play_tracks(*snapshot, 0, &origin);
+        } else if (cmd == CMD_ADD_QUEUE) {
             app_->add_to_queue_tracks(*snapshot);
+        }
         return;
     }
     if (hit.kind == SidebarHit::LastSearch) {
@@ -7846,7 +7991,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     if (point_in(rc_caption_, pt))
         return IDC_ARROW;
     if (app_->player_mode() && point_in(rc_now_playing_, pt)) {
-        if (point_in(rc_player_liked_, pt) || point_in(rc_player_art_, pt))
+        if ((app_->transport_state().has_track && point_in(rc_player_liked_, pt)) ||
+            point_in(rc_player_art_, pt))
             return IDC_HAND;
         return IDC_ARROW;
     }
@@ -8042,7 +8188,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         }
         if (point_in(rc_caption_, pt)) {
             if (caption_button_at(pt) != 0 || point_in(rc_caption_mode_, pt) ||
-                point_in(rc_chip_, pt) || point_in(rc_options_, pt))
+                point_in(rc_chip_, pt))
                 return HTCLIENT;
             return HTCAPTION;
         }

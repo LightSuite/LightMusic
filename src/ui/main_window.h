@@ -89,6 +89,9 @@ public:
     void reveal_radio_favs();
     void reveal_radio_group(const std::wstring& category_id);
     void reveal_queue_origin();
+    // "Go to <origin>" menu action (UI §5): navigate the main pane to the
+    // loaded queue's origin view and reveal/select the current track.
+    bool go_to_playing_origin();
     // Liked-chip action for the current track/station (Player chip and tray
     // panel share this path): adds to the source default list when not
     // liked, otherwise opens the playlist picker above the chip anchor.
@@ -176,6 +179,7 @@ private:
     void paint(HDC target, int width, int height, const RECT& dirty);
     void paint_caption(Canvas& canvas, const Theme& theme);
     void paint_toolbar(Canvas& canvas, const Theme& theme);
+    void paint_options_gear(Canvas& canvas, const Theme& theme) const;
     int caption_button_at(POINT pt) const;
     void paint_pane_header(Canvas& canvas, const Theme& theme);
     void paint_mode_toggle(Canvas& canvas, const Theme& theme) const;

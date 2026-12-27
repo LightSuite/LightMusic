@@ -77,10 +77,29 @@ drag order, session) and restore them afterwards.
 19. Artwork edge-to-edge, no halo/ring on alternate/hover/selected
     rows; covers sharp at varied embedded sizes; Player cover
     center-cropped square, no bands.
-20. Origin marker (current behavior, UI §2): speaker on the origin
-    row/header while a queue is loaded, even paused and after
-    restart; header reads `Queue · <origin>`; playing-source accent
-    marker also present. Single-indicator target: `docs\pending.md`.
+20. Sidebar marker (UI §2, F1''): NO icon glyph/EQ bars on the playing
+    source or queue origin; the marked row uses accent label + subtle
+    accent-tinted background + 3px left accent rail with its leading
+    cover/icon untouched (collapsed section header: accent label + tinted
+    background, no label shift); a selected row uses the main-list neutral
+    gray background (selected wins the background; label stays accent when
+    also marked); NO right-edge glyph and no label overlap at minimum
+    sidebar width (160 logical); present after restart, absent when not
+    marked; header reads `Queue · <origin>`.
+20b. Options gear (UI §1/§9, F4): never in the caption bar; Library =
+    far right of the toolbar strip, Player = far right of the queue
+    header with Clear shifted left; no overlap with search field,
+    window controls or queue Clear, at default and minimum sizes; opens
+    Options in both modes.
+20c. `Go to song` (UI §5, F5): one literal label (no playlist / station /
+    collection variants) in now-playing (transport + Player art),
+    playlist-view track row and queue row menus for local/radio/YouTube;
+    restores the origin view, selects + scrolls the playing row, and
+    marks the origin row in the sidebar selecting it and centering it in
+    the sidebar viewport (fully visible; skipped gracefully when the
+    origin has no sidebar row); hidden when no resolvable origin (empty
+    queue, deleted origin playlist, stale radio/YouTube search query,
+    origin playlist deleted).
 
 ## Queue, radio pending, navigation (UI §6, §7)
 

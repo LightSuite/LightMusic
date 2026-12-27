@@ -29,19 +29,9 @@ void paint_liked_check(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
 void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
 {
-    const int cx = (area.left + area.right) / 2;
-    const int cy = (area.top + area.bottom) / 2;
-    static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
-    const int bar = canvas.s(2);
-    const int gap = canvas.s(2);
-    const int total = bar * 3 + gap * 2;
-    const int x0 = cx - total / 2;
-    const int bottom = cy + canvas.s(6);
-    for (int i = 0; i < 3; ++i) {
-        const int h = canvas.s(kBarHeights[(phase + i * 3) % 8]);
-        canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom,
-                          canvas.s(1), theme.accent);
-    }
+    // Shared 3-bar indicator (row_paint.h): sidebar marker and queue rows
+    // use the exact same glyph.
+    paint_eq_bars(canvas, theme, area, phase);
 }
 
 } // namespace
@@ -108,6 +98,14 @@ void PlaylistSidebar::set_header_action(const std::wstring& label)
     relayout();
 }
 
+void PlaylistSidebar::set_header_trailing_reserve(int px)
+{
+    if (trailing_reserve_px_ == px)
+        return;
+    trailing_reserve_px_ = px;
+    relayout();
+}
+
 void PlaylistSidebar::relayout()
 {
     const double fs = font_scale_;
@@ -130,8 +128,9 @@ void PlaylistSidebar::relayout()
     const int cy = bounds_.top + header_h_ / 2;
     const int bw = std::max(MulDiv(54, dpi_, 96), sy(54));
     const int bh = sy(26);
-    clear_rect_ = { bounds_.right - margin - bw, cy - bh / 2,
-                    bounds_.right - margin, cy + bh / 2 };
+    const int reserve = full_mode_ ? trailing_reserve_px_ : 0;
+    clear_rect_ = { bounds_.right - margin - reserve - bw, cy - bh / 2,
+                    bounds_.right - margin - reserve, cy + bh / 2 };
     if (!header_action_label_.empty()) {
         const int gap = MulDiv(8, dpi_, 96);
         const int max_left = bounds_.left + margin;

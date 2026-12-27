@@ -420,10 +420,12 @@ public:
     void play_visible_rows(const std::vector<int>& rows, int current_row);
     void explorer_play_row(int row);
     void explorer_play_all(const std::wstring& folder_path);
-    void play_tracks(std::vector<Track> items, int current);
+    void play_tracks(std::vector<Track> items, int current,
+                     const TabViewMemory* origin_override = nullptr);
     void play_radio_context(const std::vector<Track>& stations, int current,
                             bool group_queue,
                             const std::wstring& queue_title = std::wstring());
+    void play_liked_radios();
     const std::wstring& queue_title() const { return queue_title_; }
     void play_radio_queue_current();
     // Starts the pending theme queue (enqueued during radio) as the
@@ -431,15 +433,17 @@ public:
     bool start_pending_theme_queue();
     TabViewMemory capture_current_view() const;
     SidebarSelection derive_origin_selection(const TabViewMemory& memory) const;
-    void capture_queue_origin();
+    void capture_queue_origin(const TabViewMemory* origin_override = nullptr);
     void apply_restored_origin(const QueueSession& session);
     void clear_pending_theme_queue();
     bool restore_view_memory(const TabViewMemory& memory);
+    bool origin_view_resolvable(const TabViewMemory& memory) const;
     void build_collection_entries();
     bool pending_search_settled(int source, const std::wstring& query) const;
     void settle_pending_search_action();
     void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
-                              const std::vector<uint32_t>& indices, int current);
+                              const std::vector<uint32_t>& indices, int current,
+                              const TabViewMemory* origin_override = nullptr);
     void play_queue_row(int row);
     void play_next_track(const Track& track);
     void play_next_tracks(const std::vector<Track>& tracks);
@@ -533,7 +537,14 @@ public:
     const std::wstring& queue_origin_title() const { return queue_origin_view_.title; }
     // "Queue · <origin>" while a queue with a known origin is loaded.
     std::wstring queue_header_title() const;
-    void restore_queue_origin_view();
+    bool restore_queue_origin_view();
+    // "Go to <origin>" (UI §5): the loaded queue's origin view, when it can
+    // be restored offline and the queue has a current track. The label is
+    // always "Go to song" (single label for every origin source);
+    // nullptr = the menu item is hidden (no resolvable origin).
+    bool can_go_to_playing_origin() const;
+    const wchar_t* go_to_playing_origin_label() const;
+    bool queue_origin_view_is_current() const;
     const SmartGroup& smart_list_group(size_t row) const;
     // Collection lists (breadcrumb section children in main).
     void open_collection_list(CollectionKind kind, int param = -1);

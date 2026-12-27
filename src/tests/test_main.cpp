@@ -50,6 +50,7 @@ int main(int argc, char** argv)
     run_radio_search_tests();
     run_assoc_hash_tests();
     run_cue_tests();
+    run_track_list_tests();
 
     if (g_test_failures != 0) {
         std::printf("TEST_FAILED %d/%d checks failed\n", g_test_failures, g_test_checks);

@@ -13,8 +13,8 @@ Incomplete until the §12 gate passes or is reported not visually verified.
 
 | Zone | Contents | Notes |
 |---|---|---|
-| Caption bar | Title, LightAPO chip (installed only), `Player`/`Library` switch, options gear, min/max/close | Switch left of minimize (§9); chip left of the switch, click opens LightAPO; gear immediately right of the switch (inside its gap to minimize), both modes. Rest of the bar drags/maximizes on double-click |
-| Toolbar | Search box; YouTube `Songs \| Playlists` switch right of box, YouTube views only | Local filters live; YouTube/Radio search on Enter. Absent in Player mode (empty strip removed, body shifts up) |
+| Caption bar | Title, LightAPO chip (installed only), `Player`/`Library` switch, min/max/close | Switch left of minimize with a 32px gap (§9); chip left of the switch, click opens LightAPO; no options gear in the caption. Rest of the bar drags/maximizes on double-click |
+| Toolbar | Search box; YouTube `Songs \| Playlists` switch right of box, YouTube views only; options gear at the far right of the strip (Library mode) | Local filters live; YouTube/Radio search on Enter. Absent in Player mode (empty strip removed, body shifts up); the options gear then sits at the far right of the right queue panel's header row (§9) |
 | Source sidebar | `Local \| Radio \| YouTube` tabs (fixed top), then that source's sections; only rows below tabs scroll | See §2 |
 | Pane header | Breadcrumb, back/forward, `Library \| Explorer` (local views only), view actions | Actions right-aligned, hidden when not applicable |
 | Main pane | Virtual track table or Player workspace | Sidebars yield first (§9) |
@@ -61,16 +61,26 @@ uniform rows. Order per tab:
   LIGHTMUSIC FAVS headers, whose menu holds only Collapse All /
   Expand All for that subtree.
 
-### Playing / origin markers (current behavior)
+### Playing / origin markers (current behavior, user decision F1'')
 
-Two independent markers exist today: (1) **playing source** — sidebar
-icon in `theme.accent`, label semibold, no filled row background
-(YouTube playlist rows also swap cover for the accent glyph); (2)
-**queue origin** — speaker glyph (`kVolume`, accent) at the row's right
-edge via `set_queue_origin`, captured at queue creation, surviving
-pause/tab/mode switches and restarts via the persisted origin; a
-collection inside a collapsed section marks that header instead,
-expanding nothing. Single-indicator target: `docs\pending.md`.
+ONE sidebar marker with NO icon glyph: the **playing source** (the row
+matching the current track: folder root/child, playlist / YouTube
+playlist / Liked Songs / Liked Radios / radio station, LastSearch row,
+All Tracks) and the **queue origin** (`set_queue_origin`, captured at
+queue creation, surviving pause/tab/mode switches and restarts via the
+persisted origin) use the main-list current-row treatment: accent label
+(`theme.accent`), subtle accent-tinted row background
+(`style_current_side`, light 7% / dark 11% accent) and a 3px left accent
+rail. Leading covers/icons stay untouched (no EQ bars, no speaker glyph
+at the right edge). A **selected** row is neutral gray
+(`style_selected_side`, `blend(bg, text, light 14% / dark 22%)`) like
+the main list selected rows; selected wins the background while the
+label stays accent when the row is also playing/origin. A collection
+inside a collapsed section marks that section header with the same
+accent label + tinted background (no icon, no label shift), expanding
+nothing. The old right-edge speaker (`kVolume`) stays gone at every
+width. This supersedes the two-marker / speaker-only notes in
+`docs\pending.md`.
 
 ## 3. Clicks and playback context
 
@@ -136,16 +146,39 @@ Shared order everywhere; inapplicable items are hidden.
 
 | Menu | Order |
 |---|---|
-| Track row (local) | Play, Play Next (hidden with no queue target), Add to Queue · Add/Remove from Liked Songs, Add to Playlist ▸ · Go to ▸ (Artist, Album, Folder; local only) · Share ▸ (Copy Link youtube / Copy Path local, Reveal in Explorer local) · Remove from Playlist (last, only inside an editable saved playlist) |
-| Track row (YouTube song) | Play, Play Next, Add to Queue · Add/Remove from Liked Songs, Add to YouTube Playlist ▸ · Share ▸ (Copy Link) |
+| Track row (local) | Play, Play Next (hidden with no queue target), Add to Queue · Add/Remove from Liked Songs, Add to Playlist ▸ · Go to ▸ (Artist, Album, Folder; local only) + `Go to song` (only inside a playlist view, hidden when no resolvable origin) · Share ▸ (Copy Link youtube / Copy Path local, Reveal in Explorer local) · Remove from Playlist (last, only inside an editable saved playlist) |
+| Track row (YouTube song) | Play, Play Next, Add to Queue · Add/Remove from Liked Songs, Add to YouTube Playlist ▸ · `Go to song` (only inside a playlist view; its own group) · Share ▸ (Copy Link) |
 | Playlist-search row | Play (opens preview), Add to Queue, Save Playlist (only when unsaved) · Share ▸ (Copy Link) |
-| Now-playing (transport) | Same as track row for the current track. Radio current: Play, Add/Remove Liked Radios, Share ▸ (Copy Stream URL) |
+| Now-playing (transport / Player art) | Same as track row for the current track, plus `Go to song` from every source. Radio current: Play, Add/Remove Liked Radios, `Go to song` (hidden when no resolvable origin), Share ▸ (Copy Stream URL) |
 | Radio row / station | Play, Add/Remove Liked Radios, Share ▸ |
 | Sidebar saved playlist | Play, Add to Queue, Share ▸ (Reveal/Export) , Rename, Delete (Liked Songs system row: Play/Add to Queue only) |
 | Sidebar YouTube playlist | Play, Add to Queue, Share ▸ (Copy Link), Refresh, Rename, Remove |
 | Sidebar folder | Play, Add to Queue, Add to Playlist ▸, Share ▸ (Reveal), Rescan, Remove from Library |
 | Recent search | Play, Add to Queue (YouTube only), Refresh, Rename, Remove |
-| Queue row | Same track/radio menu as its row type |
+| Queue row | Same track/radio menu as its row type, including `Go to song` |
+
+`Go to song` (F5; ONE literal label for every origin source — no
+playlist/station/collection variants) takes the user TO THE CURRENTLY
+PLAYING SONG: it resolves the loaded queue's origin view, exits Player
+mode, switches to that source tab, restores the origin view (never
+triggering a network search: a radio/YouTube search origin resolves
+only while its cached query+kind still match), marks the origin row in
+the sidebar when the origin has one (saved playlist, Liked Songs, MUSIC
+FOLDERS root/child, Smart collection row, Liked Radios, radio group /
+station row, saved YouTube playlist, recent search row) selecting it
+and scrolling the sidebar so that row is centered in the viewport (at
+least fully visible), and selects + scrolls the playing track's row in
+the main pane. Origins without a sidebar entry (transient search query,
+preview without saving, collection lists) skip the sidebar part
+gracefully. If the origin view is already current it only
+reveals/selects in place (no view rebuild); if the playing track was
+removed from the origin playlist the view still opens with no row
+selected. Hidden (not greyed) when the queue has no origin, the origin
+playlist was deleted (delete remaps surviving origin indexes and drops
+the origin when the origin playlist itself is removed), the origin view
+is no longer resolvable, or the queue is empty. Contexts: now-playing
+menu (transport and Player art), track row menu inside a playlist view,
+queue row menu.
 
 Destructive actions confirm once via `confirm_dialog`; renames use
 `prompt_text`. Dialogs are borderless themed windows (never
@@ -201,6 +234,10 @@ Destructive actions confirm once via `confirm_dialog`; renames use
   at the current view. Every earlier segment lists its children in
   main (collection-list view) instead of only revealing the sidebar.
 - `Library | Explorer` is only ever painted for local views.
+- `Go to song` (§5) is a view jump: it restores the queue origin view,
+  marks + centers the origin row in the sidebar when one exists, selects
+  + scrolls the playing row and pushes one history entry when the view
+  actually changed; playback and the queue are untouched.
 - Clicking a RECENT entry reopens cached results instantly; typing
   the query (or the in-field refresh button, online views) always
   runs a fresh search.
@@ -214,7 +251,7 @@ Paint, hit-test, menu and persistence share one per-view source.
 
 | View | Persistence keys | Default visible |
 |---|---|---|
-| Local library | `visible_columns` + `library_column_widths` | `# Title Album Duration Format Bitrate Size Path` (Artist available hidden; Explorer shares these + `explorer_column_widths`) |
+| Local library | `visible_columns` + `library_column_widths` | `# Title Album Duration Format Bitrate Size Path` (Artist available hidden; Explorer shares these + `explorer_column_widths`). Narrow panes drop Size/Bitrate/Format from the layout only, per §9 "Library table columns"; the persisted mask is unchanged |
 | YouTube playlist | `youtube_visible_columns` + `youtube_column_widths` | `# Title Playlist Duration` |
 | YouTube playlist search | `youtube_search_visible_columns` + `youtube_search_column_widths` | `# Playlist Link` |
 | YouTube song search | `youtube_song_search_visible_columns` + `youtube_song_search_column_widths` | `# Title Duration` |
@@ -236,19 +273,22 @@ brings them back. Explorer default sort is Title, folders first.
 | Window | min 960x520 logical, default 1120x720; main pane min 600 |
 | Spacing scale | 4/8/12/16 logical px; >= 8px between controls/blocks |
 | Sidebar row | 40 logical px; tile 32x32 at left+22 (children +16), label at +62 (child rows past their parent label); section label at +28, chevron at +4, action button 24px at right edge (right-28..right-4); 16px gaps between sections |
-| Sidebar selection rail | 3px accent bar at row left+3, inset 7px top/bottom |
-| Source tabs | 32px pill, 13px label, accent fill when active |
-| `Library \| Explorer` | 26px pill, 12px label, soft gray selected fill, no accent |
+| Sidebar playing/origin rail | 3px accent bar at row left+3, inset 6px top/bottom; only marked (playing source/queue origin) rows draw it, selected non-playing rows do not |
+| Source tabs | 32px segmented button, 13px label, accent fill when active; corner radius 8 outer track / 6 selected segment (`ui_metrics::kSegmentRadius` = `kRadiusControl`, `kSegmentInnerRadius` = `kRadiusSmall`, standard button corners — never a capsule/pill; sizes and hit rects unchanged) |
+| `Library \| Explorer` | 26px segmented button, 12px label, soft gray selected fill, no accent; corner radius 8 outer track / 6 inner segment (same `kSegmentRadius`/`kSegmentInnerRadius` tokens as the source tabs — never a capsule/pill; hit rects unchanged) |
 | Track row | 46 logical px, two-line Title: 34px rounded thumbnail (edge-to-edge, 1:1 blit, rounded clip, no ring), bold title over artist/channel subtitle |
 | Queue rows | Same two-line treatment and row states, without album art (compact sidebar row 42 logical px) |
-| Liked `+`/✓ anchor | Main + Player full queue: 20x20 box, right edge 8px (scaled) left of Duration (else Format; else right-edge fallback), `sy(28)` layout spacer before the anchor column. Compact queue sidebar: 16px box, right edge 6px left of the duration text, reserved on every row. Explorer folder chevron shares the main-table rect |
+| Liked `+`/✓ anchor | Main + Player full queue: 20x20 box, right edge 8px (scaled) left of Duration (else Format; else right-edge fallback), layout spacer = box + gap from the same rounding before the anchor column (box left edge lands on the previous column's right edge, never inside it). Compact queue sidebar: 16px box, right edge 6px left of the duration text, reserved on every row. Explorer folder chevron shares the main-table rect |
+| Library table columns | Fixed/compact logical widths: # 48/44, Duration 58/60, Format 56/48, Bitrate 72/62, Size 72/60. Flex weights: Title 40, Artist 18, Album 24, Path 20. When the flex width left for Title/Album/Path would drop below 430 logical px, Size, Bitrate, then Format drop out of the layout in that order (persisted visibility mask untouched) until it fits or no candidate remains; the anchor column never drops |
+| Player artwork placeholder | Music-note glyph at 28% of the cover tile edge (min 18 logical px), centered in the tile; `text2` when a track is loaded, disabled glyph when nothing is playing |
 | Drag grip | 2x3 dots at far right of playlist rows |
 | Fonts (`ui_style.h`) | Title/wordmark 15px 600; hero 24px 600; section 11px 600 uppercase via label; body 13px 400, body_strong 13px 600; small 11px; button 12px 600; icons 14/10/18/20. Zoom 90–110 (100 = classic 110% scale). All Segoe UI Variable |
 | Row states | Playing: accent title + rail + 3-bar EQ beside `#` (animated playing, frozen paused, absent stopped; `#` never replaced). Selected: stronger neutral fill (`selected > hover`); hover: subtle fill + `+`. Playing-row rail is exclusive — section headers get band + top border only, no rail |
 | Volume | 5-step snapping (drag/wheel), percentage pill while dragging and ~1.2s after |
 | Player switch | Caption bar, left of minimize, 32px gap; stacked layout below 860px window width |
 | LightAPO chip | Caption bar, 12px left of the Player switch, same height and font (button 12px 600) as the switch; absent LightAPO = no chip and no gap. Shortens to `EQ On`/`EQ Off` at <=960px window width or when the full label does not fit beside the title, before overlapping title/caption buttons |
-| Options gear | Caption bar, immediately right of the Player/Library switch (centered in the switch-to-minimize gap), 24px square at switch height, both modes; opens Options |
+| Options gear | NOT in the caption bar (F4). Library: far right of the toolbar strip, 24px square, right margin 16, vertically centered on the 56px strip; the search field's right anchor clears it by 20px+. Player: far right of the right queue panel header row, 24px square, right margin 16, vertically centered in the 40px header; the queue `Clear` button and header action shift left to leave a 32px reserve. Opens Options in both modes; hit/hover/press use the same stored rect |
+| Sidebar row states | Playing source / queue origin: accent label + subtle accent-tinted background (`style_current_side`) + 3px left accent rail; NO icon marker (leading icon/cover unchanged; no EQ bars, no right-edge glyph). Selected: neutral gray background (`style_selected_side`) like the main list; selected wins the background, label stays accent when the row is also playing/origin. Hover: subtle neutral fill. Counts/grips unchanged (text2, dragging accent) |
 | Toolbar strip | Library: 56px under the caption. Player: removed (0px; body starts at the caption, scanning bar rides the caption bottom edge) |
 | Setup window | 560x396 logical |
 | Tray panel | 324 logical px wide; card content inset 12px on both sides; one progress bar edge-to-edge with times below (current left, duration right); controls row: Shuffle at the left content edge, transport centered, speaker at the right edge opening an in-panel vertical volume popover (percent + slider on one center axis with the speaker; clicking the speaker again toggles mute, shown with the E74F mute glyph); Liked is an icon-only button at the title's right edge; Open row icon aligns with the card content's left border; radio shows LIVE instead of progress and no Shuffle |

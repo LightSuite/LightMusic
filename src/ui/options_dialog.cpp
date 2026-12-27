@@ -237,6 +237,19 @@ bool row_checked(const OptionsState* state, int id)
     }
 }
 
+// Numeric field of a row: follows the row's enabled state and, for combined
+// edit+switch rows, its own switch (greyed like the ReplayGain dependents
+// when the switch is off). The switch itself stays clickable when the row is
+// enabled (e.g. enabling Fade between tracks from off).
+bool row_edit_enabled(const OptionsState* state, const Row& row)
+{
+    if (!row.enabled)
+        return false;
+    if (row.kind == RowKind::EditToggle)
+        return row_checked(state, row.id);
+    return true;
+}
+
 void toggle_row(OptionsState* state, int id)
 {
     AppSettings& s = state->working;
@@ -462,7 +475,7 @@ void layout_dialog(OptionsState* state)
         add_edit_row(card, left_x, y_left, RowKind::EditToggle, R_FADE_EN, L"Fade between tracks",
                      L"Fade out and in on track change.", L"sec", true, true);
         add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Autoplay similar (YouTube)",
-                   L"Keep playing YouTube's similar mix when the queue ends.");
+                   L"Keep playing similar mixes when the queue ends.");
         end_card(card, y_left);
     }
     {
@@ -559,7 +572,7 @@ void layout_dialog(OptionsState* state)
         const int ex = f.left + inset_x;
         const int ey = f.top + (frame_h - eh) / 2;
         MoveWindow(edit, ex, ey, ew, std::max(1, eh), FALSE);
-        EnableWindow(edit, row.enabled ? TRUE : FALSE);
+        EnableWindow(edit, row_edit_enabled(state, row) ? TRUE : FALSE);
     }
 }
 
@@ -866,8 +879,9 @@ void paint_dialog(OptionsState* state, HDC dc)
         }
         if (row.edit_frame.right > row.edit_frame.left) {
             const int edit_index = edit_index_for_row(row.id);
+            const bool edit_enabled = row_edit_enabled(state, row);
             const bool focused = edit_index >= 0 && state->edits[edit_index] &&
-                                 GetFocus() == state->edits[edit_index];
+                                 GetFocus() == state->edits[edit_index] && edit_enabled;
             paint_edit_frame(canvas, theme, row.edit_frame, focused, S(4));
             if (!state->hwnd) {
                 // Windowless render: the real EDIT child does not exist, so
@@ -894,12 +908,12 @@ void paint_dialog(OptionsState* state, HDC dc)
                     const RECT tr{ row.edit_frame.left + S(8), row.edit_frame.top,
                                    row.edit_frame.right - S(8), row.edit_frame.bottom };
                     canvas.text(state->fonts.body, value, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                enabled ? theme.text : style_disabled(theme));
+                                edit_enabled ? theme.text : style_disabled(theme));
                 }
             }
             const wchar_t* suffix = row.id == R_FADE_EN ? L"sec" : L"dB";
             canvas.text(state->fonts.small, suffix, row.suffix_rect, DT_RIGHT,
-                        enabled ? theme.text2 : style_disabled(theme));
+                        edit_enabled ? theme.text2 : style_disabled(theme));
         }
     }
     canvas.end(0, 0);
@@ -1173,11 +1187,11 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 }
             } else {
                 const bool theme_clicked = is_theme_option(pressed);
-                const bool rg_clicked = pressed == R_RG_EN;
+                const bool edit_deps_clicked = pressed == R_RG_EN || pressed == R_FADE_EN;
                 toggle_row(state, pressed);
                 if (theme_clicked) {
                     apply_visual_state(state, false);
-                } else if (rg_clicked) {
+                } else if (edit_deps_clicked) {
                     layout_dialog(state);
                     InvalidateRect(hwnd, nullptr, FALSE);
                     for (HWND edit : state->edits) {

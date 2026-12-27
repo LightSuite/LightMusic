@@ -218,6 +218,11 @@ private:
     void relayout();
     void normalize_size(size_t row_count);
     bool column_visible(int column) const;
+    bool column_base_visible(int column) const;
+    double layout_scale() const;
+    int like_size_px() const;
+    int like_gap_px() const;
+    int like_spacer_px() const;
     void rebuild_display_rows(size_t row_count);
     int display_index_for_row(int row) const;
     int total_rows(size_t row_count) const;
@@ -231,6 +236,7 @@ private:
     int header_h_ = 28;
     int gutter_ = 12;
     uint32_t visible_mask_ = kAllColumnsMask;
+    uint32_t compact_hidden_mask_ = 0; // dropped for the current narrow layout only
     std::vector<int> custom_widths_; // logical px per active-mode column; empty = default
     std::vector<TrackListSection> sections_;
     std::vector<DisplayRow> display_rows_;
