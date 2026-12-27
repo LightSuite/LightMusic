@@ -43,6 +43,9 @@ Get `LightMusic-v*-win64-setup.exe` (recommended, all-users install) or the port
 ## Screenshots
 
 <p align="center">
+  <img src="docs/screenshots/demo.gif" alt="LightMusic library, radio, YouTube and player workspace" width="820">
+</p>
+<p align="center">
   <img src="docs/screenshots/main-window.png" alt="LightMusic main window" width="900">
 </p>
 <p align="center">
