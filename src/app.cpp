@@ -3494,10 +3494,11 @@ void App::play_radio_station(const Track& station)
 }
 
 void App::play_radio_context(const std::vector<Track>& stations, int current,
-                             bool group_queue)
+                             bool group_queue, const std::wstring& queue_title)
 {
     if (stations.empty())
         return;
+    queue_title_ = queue_title;
     current = std::clamp(current, 0, static_cast<int>(stations.size()) - 1);
     const Track& station = stations[static_cast<size_t>(current)];
     if (station.path.empty())
@@ -3573,7 +3574,7 @@ void App::play_radio_station_group(int flat_index)
     for (Track& track : tracks)
         track.album = category->name;
     open_radio_group(category->id);
-    play_radio_context(tracks, pos, true);
+    play_radio_context(tracks, pos, true, category->name);
 }
 
 void App::play_youtube_playlist_from_start(int index)
@@ -5419,7 +5420,10 @@ void App::play_visible_row(int row)
             play_radio_station(tracks[index]);
             return;
         }
-        play_radio_context(context, current, true);
+        play_radio_context(context, current, true,
+                           !radio_view_group_id_.empty() ? radio_view_group_name_
+                           : radio_view_user_              ? std::wstring(L"Liked Radios")
+                                                           : std::wstring(L"LightMusic Radios"));
         return;
     }
     if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
@@ -5558,6 +5562,7 @@ void App::play_tracks(std::vector<Track> items, int current)
         return;
     radio_active_ = false;
     radio_group_queue_ = false;
+    queue_title_.clear();
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
     queue_.set_shuffle(settings_.shuffle);
@@ -5585,6 +5590,34 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
         return;
     radio_active_ = false;
     radio_group_queue_ = false;
+    // The queue header names its context (playlist/group/view title).
+    queue_title_.clear();
+    switch (view_mode_) {
+    case ViewMode::SavedPlaylist:
+        if (saved_playlist_index_ >= 0 &&
+            saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
+            queue_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+        break;
+    case ViewMode::YouTubePlaylist:
+        if (youtube_preview_) {
+            queue_title_ = youtube_preview_playlist_.title;
+        } else if (youtube_playlist_index_ >= 0 &&
+                   youtube_playlist_index_ <
+                       static_cast<int>(youtube_playlists_.size())) {
+            queue_title_ =
+                youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].title;
+        }
+        break;
+    case ViewMode::SmartArtist:
+    case ViewMode::SmartAlbum:
+    case ViewMode::SmartGenre:
+    case ViewMode::Folder:
+    case ViewMode::AllTracks:
+        queue_title_ = view_title_;
+        break;
+    default:
+        break;
+    }
     clear_playlist_order_backup();
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -5885,6 +5918,7 @@ void App::clear_queue()
     clear_playlist_order_backup();
     const bool was_radio = radio_active_;
     radio_group_queue_ = false;
+    queue_title_.clear();
     queue_.clear();
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;

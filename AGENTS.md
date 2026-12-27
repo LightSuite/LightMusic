@@ -271,9 +271,12 @@ the external skills — treat them as accelerators, never as dependencies.
   radio catalog/group/liked -> the visible station list as station queue
   context (Next/Prev walk it, queue-row jumps keep radio state). Enter,
   double-click, Play Selected and context `Play` all share one helper.
-  Sidebar double-click plays (YouTube playlist from its first track, radio
-  station with its group context); sidebar radio station click opens its
-  group view. Breadcrumbs carry the real tree (`Radio > LIGHTMUSIC RADIO
+  Sidebar double-click plays whatever the row is (local saved playlist,
+  folder, smart group or All Tracks from its first row; YouTube playlist
+  from first track; radio station with its group context); sidebar radio
+  station single-click opens its group view. The queue header shows the
+  playing context's name (`queue_title_`: playlist/group/view title)
+  instead of the generic QUEUE/PLAYLIST label. Breadcrumbs carry the real tree (`Radio > LIGHTMUSIC RADIO
   FAVS > <group>`, `YouTube > LIGHTMUSIC YOUTUBE FAVS > <group> >
   <playlist> [> song]`) and every segment/up-arrow navigates or reveals
   that path in the sidebar.
@@ -484,9 +487,9 @@ the external skills — treat them as accelerators, never as dependencies.
   queues stop cleanly instead of looping.
 - UI theme follows Windows light/dark + accent automatically; no theme switch.
   Hierarchy by native accent: sidebar mother headers (LIBRARY/RADIOS/
-  YOUTUBE), the main pane header bar, track-list column headers and the
-  playlist/queue headers use the accent-tinted `style_header_bg` (mother
-  and current-crumb text in `theme.accent`); sub-sections below stay neutral.
+  YOUTUBE) use an accent tint plus accent text, and album/artist/folder
+  section header labels (center list and queue) paint in `theme.accent`;
+  sub-sections and pane/column/playlist header bars stay neutral.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab shows

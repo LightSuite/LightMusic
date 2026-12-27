@@ -765,8 +765,10 @@ void MainWindow::layout()
             ? L"Save Playlist"
             : L"");
     playlist_.set_bounds(rc_playlist_);
-    if (app_)
+    if (app_) {
+        playlist_.set_queue_title(app_->queue_title());
         playlist_.sync_rows(*app_, app_->queue_revision());
+    }
     if (app_)
         playlist_.set_sort_state(app_->playlist_sort_column(), app_->playlist_sort_descending());
     if (!player) {
@@ -2806,13 +2808,6 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
             layout_pane_header();
     }
 
-    // System-accent tinted header bar (same family as the sidebar mother
-    // headers and the column headers below it).
-    canvas.fill_rect(rc_pane_header_.left, rc_pane_header_.top, rc_pane_header_.right,
-                     rc_pane_header_.bottom, style_header_bg(theme));
-    canvas.fill_rect(rc_pane_header_.left, rc_pane_header_.bottom - 1,
-                     rc_pane_header_.right, rc_pane_header_.bottom, theme.border);
-
     const bool explorer = app_->explorer_mode();
     auto paint_crumbs = [&]() {
         if (rc_crumb_ellipsis_.right > rc_crumb_ellipsis_.left)
@@ -2837,7 +2832,7 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
             if (tr.right <= tr.left)
                 continue;
             const UiFont& font = crumb.current ? fonts_.body_strong : fonts_.body;
-            const COLORREF color = crumb.current ? theme.accent : (hot ? theme.text : theme.text2);
+            const COLORREF color = crumb.current ? theme.text : (hot ? theme.text : theme.text2);
             canvas.text(font, crumb.text, tr, DT_CENTER | DT_END_ELLIPSIS, color);
             if (hot) {
                 const int y = crumb.rect.bottom - S(3);
@@ -2865,7 +2860,7 @@ void MainWindow::paint_pane_header(Canvas& canvas, const Theme& theme)
     } else if (!explorer && rc_header_crumbs_.right > rc_header_crumbs_.left) {
         // Degenerate narrow header: keep the view title readable.
         canvas.text(fonts_.title, app_->view_title(), rc_header_crumbs_,
-                    DT_LEFT | DT_END_ELLIPSIS, theme.accent);
+                    DT_LEFT | DT_END_ELLIPSIS, theme.text);
     }
 
     if (rc_header_scan_.right > rc_header_scan_.left && !header_scan_text_.empty())
@@ -4533,10 +4528,50 @@ void MainWindow::on_mouse_dblclk(POINT pt)
                 app_->play_visible_rows({ 0 }, 0);
             return;
         }
-        if (hit.kind == SidebarHit::Root && !hit.chevron) {
-            sidebar_.toggle_expanded(hit.root);
-            sidebar_.ensure_visible();
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        // Local rows: double-click plays whatever the row is (playlist,
+        // smart group, All Tracks from its first row; folder recursively).
+        // The chevron zone keeps its toggle-expand meaning.
+        if (hit.kind == SidebarHit::Playlist) {
+            playlist_active_ = false;
+            app_->open_saved_playlist(static_cast<int>(hit.playlist));
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        if (hit.kind == SidebarHit::AllTracks) {
+            playlist_active_ = false;
+            if (app_->explorer_mode())
+                app_->set_explorer_view(false);
+            app_->set_view_all();
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        if (hit.kind == SidebarHit::SmartGroup) {
+            playlist_active_ = false;
+            app_->open_smart_group(hit.smart_kind,
+                                   sidebar_.smart_group_name(hit.smart_kind, hit.smart_index),
+                                   sidebar_.smart_group_artist(hit.smart_kind,
+                                                               hit.smart_index));
+            if (app_->row_count() > 0)
+                app_->play_visible_rows({ 0 }, 0);
+            return;
+        }
+        if (hit.kind == SidebarHit::Root) {
+            if (hit.chevron) {
+                sidebar_.toggle_expanded(hit.root);
+                sidebar_.ensure_visible();
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            } else {
+                playlist_active_ = false;
+                app_->play_folder(sidebar_.root_path(hit.root));
+            }
+            return;
+        }
+        if (hit.kind == SidebarHit::Child) {
+            playlist_active_ = false;
+            app_->play_folder(sidebar_.child_path(hit.root, hit.child));
+            return;
         }
         return;
     }

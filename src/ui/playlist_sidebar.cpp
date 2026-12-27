@@ -867,14 +867,12 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     if (!full_mode_) {
         canvas.fill_rect(bounds_.left, bounds_.top, bounds_.left + std::max(1, S(1)),
                          bounds_.bottom, theme.border);
-        canvas.fill_rect(header.left + 1, header.top, header.right, header.bottom,
-                         style_header_bg(theme));
+        canvas.fill_rect(header.left + 1, header.top, header.right, header.bottom, theme.bg);
         canvas.fill_rect(header.left + 1, header.bottom - 1, header.right, header.bottom,
                          theme.border);
         canvas.fill_rect(rows.left + 1, rows.top, rows.right, rows.bottom, theme.card);
     } else {
-        canvas.fill_rect(header.left, header.top, header.right, header.bottom,
-                         style_header_bg(theme));
+        canvas.fill_rect(header.left, header.top, header.right, header.bottom, theme.bg);
         canvas.fill_rect(header.left, header.bottom - 1, header.right, header.bottom, theme.border);
         if (columns_rect_.right > columns_rect_.left) {
             canvas.fill_rect(columns_rect_.left, columns_rect_.top, columns_rect_.right,
@@ -920,17 +918,24 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     // Header: small uppercase title, count, Clear text button.
     {
         const int left = header.left + S(full_mode_ ? 16 : 14);
-        const wchar_t* header_label = full_mode_ ? L"QUEUE" : L"PLAYLIST";
-        const SIZE title_sz = canvas.text_size(fonts.section, header_label);
-        RECT tr{ left, header.top, left + title_sz.cx + S(4), header.bottom };
-        canvas.text(fonts.section, header_label, tr, DT_LEFT, theme.accent);
-
-        const std::wstring count_text =
-            format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
-        const int count_left = left + title_sz.cx + S(10);
         const int meta_right =
             header_action_rect_.right > header_action_rect_.left ? header_action_rect_.left
                                                                  : clear_rect_.left;
+        // Queue context name as the header title (playlist/group name);
+        // generic QUEUE/PLAYLIST label only for untitled contexts.
+        const std::wstring header_label =
+            !queue_title_.empty() ? queue_title_
+                                  : std::wstring(full_mode_ ? L"QUEUE" : L"PLAYLIST");
+        const SIZE title_sz = canvas.text_size(fonts.section, header_label);
+        RECT tr{ left, header.top,
+                 std::min(left + static_cast<int>(title_sz.cx) + S(4),
+                          std::max(left + S(40), meta_right)),
+                 header.bottom };
+        canvas.text(fonts.section, header_label, tr, DT_LEFT | DT_END_ELLIPSIS, theme.accent);
+
+        const std::wstring count_text =
+            format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
+        const int count_left = tr.right + S(6);
         const int count_right = meta_right - S(8);
         if (count_right - count_left > S(28)) {
             RECT cr{ count_left, header.top, count_right, header.bottom };

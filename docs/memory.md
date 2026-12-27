@@ -81,6 +81,17 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   restart (the running instance needs a restart to load files dropped
   into the playlists folder).
 
+- 2026-12-26 (queue header title + sidebar local dblclick, uncommitted) —
+  The queue header shows the playing context's name (`queue_title_`:
+  saved/YouTube playlist, smart/folder/all-tracks view title, radio
+  group/liked/catalog label) instead of the generic QUEUE/PLAYLIST;
+  cleared on generic/context-less queue replacements. Sidebar
+  double-click plays local rows too (saved playlist, folder recursive,
+  smart group, All Tracks from first row). User correction applied:
+  pane/column/playlist header bars stay neutral; only album/artist/
+  folder section header labels paint in the system accent
+  (`paint_section_header`), mothers keep their accent tint.
+
 - 2026-12-26 (section-header hover fix, uncommitted) —
   All collapsible sidebar headers (LIBRARY, RADIO, RADIO FAVS groups,
   FAVS group/parent, SMART VIEWS, PLAYLISTS, FOLDERS, smart sections,

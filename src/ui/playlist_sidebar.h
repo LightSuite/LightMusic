@@ -56,6 +56,8 @@ public:
     void set_bounds(const RECT& bounds);
     // Rebuilds automatic album/folder section headers when the queue changes.
     void sync_rows(const QueueRowModel& model, uint64_t revision);
+    // Queue context name shown as the header title (empty = generic label).
+    void set_queue_title(const std::wstring& title) { queue_title_ = title; }
     void set_full_mode(bool on);
     // Optional secondary header action (e.g. Save Playlist for a YouTube
     // playlist preview), placed left of Clear.
@@ -137,6 +139,7 @@ private:
     RECT clear_rect_{};
     RECT header_action_rect_{};
     std::wstring header_action_label_;
+    std::wstring queue_title_;
     RECT columns_rect_{};
     RECT full_cols_[FCOL_COUNT]{};
     bool full_mode_ = false;

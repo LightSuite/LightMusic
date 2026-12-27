@@ -368,7 +368,9 @@ public:
     void explorer_play_all(const std::wstring& folder_path);
     void play_tracks(std::vector<Track> items, int current);
     void play_radio_context(const std::vector<Track>& stations, int current,
-                            bool group_queue);
+                            bool group_queue,
+                            const std::wstring& queue_title = std::wstring());
+    const std::wstring& queue_title() const { return queue_title_; }
     void play_radio_queue_current();
     void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
                               const std::vector<uint32_t>& indices, int current);
@@ -589,6 +591,7 @@ private:
     std::vector<Track> radio_group_tracks_;
     bool radio_active_ = false;
     bool radio_group_queue_ = false; // queue is a station list (group context)
+    std::wstring queue_title_; // queue context name shown as playlist header
     Track radio_track_;
     std::unordered_set<std::wstring> radio_failed_urls_;
     // Liked-membership caches for is_track_liked (called per visible row per

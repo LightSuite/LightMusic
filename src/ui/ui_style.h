@@ -167,10 +167,7 @@ inline COLORREF style_alt_row(const Theme& t)
 }
 inline COLORREF style_header_bg(const Theme& t)
 {
-    // Native system accent tint shared by every pane header (main pane
-    // bar, track-list columns, playlist/queue headers): the visual
-    // hierarchy anchor above the neutral surfaces below it.
-    return blend_color(t.card, t.accent, t.dark ? 0.28 : 0.20);
+    return blend_color(t.card, t.bg, 0.55);
 }
 inline COLORREF style_accent_hover(const Theme& t)
 {

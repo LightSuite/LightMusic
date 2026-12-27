@@ -56,5 +56,7 @@ inline void paint_section_header(Canvas& canvas, const Theme& theme, const UiFon
     canvas.fill_rect(left, top + canvas.s(1), right, bottom - canvas.s(1), style_header_bg(theme));
     canvas.fill_rect(left, top + canvas.s(1), right, top + canvas.s(2), theme.border);
     RECT lr{ left + canvas.s(14), top, right - canvas.s(8), bottom };
-    canvas.text(fonts.small_strong, label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.text);
+    // Section header label in the native system accent: album/artist/
+    // folder headers read as hierarchy anchors over their rows.
+    canvas.text(fonts.small_strong, label, lr, DT_LEFT | DT_END_ELLIPSIS, theme.accent);
 }
