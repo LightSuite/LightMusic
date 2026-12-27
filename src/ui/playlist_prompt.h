@@ -18,10 +18,14 @@
 bool prompt_text(HWND owner, const Theme& theme, const std::wstring& title,
                  const std::wstring& label, const std::wstring& initial,
                  const std::wstring& ok_label, std::wstring& out_text,
-                 size_t max_chars = 80);
+                 size_t max_chars = 80, bool label_as_placeholder = false);
 
-// Owner-modal confirmation dialog using the same themed borderless window
-// as prompt_text (no classic MessageBox). Enter/Esc/cancel dismiss as
-// "no" (former MB_DEFBUTTON2 default). Returns true on OK.
+// Owner-modal confirmation dialog using the shared dialog component.
+// Enter confirms, Esc/cancel/close dismiss as "no". Returns true on confirm.
 bool confirm_dialog(HWND owner, const Theme& theme, const std::wstring& title,
                     const std::wstring& message);
+
+// Owner-modal error/alert using the shared dialog component with a single
+// "Close" action (replaces native MessageBox for in-app errors).
+void error_dialog(HWND owner, const Theme& theme, const std::wstring& title,
+                  const std::wstring& message);

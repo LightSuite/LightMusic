@@ -8,6 +8,7 @@
 // Options is the only dialog of the requested set that lives in LightMusic
 // (presets/recordings/mixer/recorder-setup are LightAPO windows and are not
 // present under src\ui here), so this TU covers Options only.
+#include "../ui/dialog_component.h"
 #include "../ui/options_dialog.cpp"
 
 #include <cstdint>
@@ -288,6 +289,162 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     return ok;
 }
 
+bool finish_preview_png(HDC mem, void* bits, int w, int h, const std::wstring& path)
+{
+    const uint32_t* px = reinterpret_cast<const uint32_t*>(bits);
+    const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
+    const uint32_t bg = px[0];
+    size_t changed = 0;
+    std::unordered_set<uint32_t> colors;
+    colors.reserve(1024);
+    for (size_t i = 0; i < total; ++i) {
+        colors.insert(px[i]);
+        if (px[i] != bg)
+            ++changed;
+    }
+    if (changed * 100 < total || colors.size() < 16) {
+        std::printf("RENDER_FAIL preview ink %ls changed=%zu/%zu colors=%zu\n", path.c_str(),
+                    changed, total, colors.size());
+        return false;
+    }
+    return dg_write_png(path, w, h, reinterpret_cast<const uint8_t*>(bits), w * 4);
+}
+
+bool render_modal_preview(const DialogPreviewSpec& spec, int theme_mode, int dpi,
+                          const std::wstring& path)
+{
+    const Theme theme = load_theme(theme_mode);
+    const int w = dialogui::px(dpi, 560);
+    const int h = dialogui::px(dpi, 380);
+    HDC mem = CreateCompatibleDC(nullptr);
+    if (!mem)
+        return false;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) {
+        if (dib)
+            DeleteObject(dib);
+        DeleteDC(mem);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(mem, dib);
+    dialog_render_preview(mem, w, h, theme, dpi, spec);
+    const bool ok = finish_preview_png(mem, bits, w, h, path);
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    std::printf(ok ? "RENDER_OK %ls\n" : "RENDER_FAIL %ls\n", path.c_str());
+    return ok;
+}
+
+bool render_picker_preview(int theme_mode, int dpi, const std::wstring& path)
+{
+    const Theme theme = load_theme(theme_mode);
+    const int w = dialogui::px(dpi, 440);
+    const int h = dialogui::px(dpi, 540);
+    HDC mem = CreateCompatibleDC(nullptr);
+    if (!mem)
+        return false;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) {
+        if (dib)
+            DeleteObject(dib);
+        DeleteDC(mem);
+        return false;
+    }
+    HGDIOBJ old = SelectObject(mem, dib);
+    picker_render_preview(mem, w, h, theme, dpi, L"Add to playlist",
+                          { L"Liked Songs", L"Road Trip 2025", L"Workout Mix",
+                            L"Chill Evenings" },
+                          L"", true);
+    const bool ok = finish_preview_png(mem, bits, w, h, path);
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    std::printf(ok ? "RENDER_OK %ls\n" : "RENDER_FAIL %ls\n", path.c_str());
+    return ok;
+}
+
+struct ModalPreviewCase {
+    const wchar_t* name;
+    DialogPreviewSpec spec;
+};
+
+std::vector<ModalPreviewCase> modal_preview_cases()
+{
+    std::vector<ModalPreviewCase> cases;
+    {
+        DialogPreviewSpec s;
+        s.kind = 0;
+        s.title = L"Rename Playlist";
+        s.label = L"Playlist name";
+        s.initial = L"Road Trip 2025";
+        s.action_label = L"Rename";
+        cases.push_back({ L"text", s });
+    }
+    {
+        DialogPreviewSpec s;
+        s.kind = 0;
+        s.title = L"New YouTube Playlist";
+        s.label = L"Playlist name";
+        s.action_label = L"Create";
+        s.label_as_placeholder = true;
+        cases.push_back({ L"new-youtube-playlist", s });
+    }
+    {
+        DialogPreviewSpec s;
+        s.kind = 0;
+        s.title = L"New Playlist";
+        s.label = L"Playlist name";
+        s.action_label = L"Create";
+        s.has_error = true;
+        s.error_text = L"Enter a name.";
+        cases.push_back({ L"error-field", s });
+    }
+    {
+        DialogPreviewSpec s;
+        s.kind = 1;
+        s.title = L"Remove Recent Search";
+        s.body = L"Remove this recent search?";
+        s.action_label = L"Remove";
+        s.destructive = false;
+        cases.push_back({ L"confirm", s });
+    }
+    {
+        DialogPreviewSpec s;
+        s.kind = 1;
+        s.title = L"Delete Playlist";
+        s.body = L"Delete playlist \"Road Trip 2025\"?\n\nThe audio files will not be deleted.";
+        s.action_label = L"Delete";
+        s.destructive = true;
+        cases.push_back({ L"destructive", s });
+    }
+    {
+        DialogPreviewSpec s;
+        s.kind = 2;
+        s.title = L"Import M3U8";
+        s.body = L"None of the selected playlists could be imported.";
+        s.action_label = L"Close";
+        cases.push_back({ L"error", s });
+    }
+    return cases;
+}
+
 } // namespace
 
 int run_dialogs_render(const std::wstring& out_dir)
@@ -326,6 +483,24 @@ int run_dialogs_render(const std::wstring& out_dir)
                 ++failures;
             }
         }
+    }
+    for (const ModalPreviewCase& mc : modal_preview_cases()) {
+        for (const Variant& v : variants) {
+            const std::wstring path =
+                out_dir + L"\\dialog_" + mc.name + L"_" + v.suffix + L".png";
+            if (render_modal_preview(mc.spec, v.theme_mode, v.dpi, path))
+                ++written;
+            else
+                ++failures;
+        }
+    }
+    for (const Variant& v : variants) {
+        const std::wstring path =
+            out_dir + L"\\dialog_picker_" + v.suffix + L".png";
+        if (render_picker_preview(v.theme_mode, v.dpi, path))
+            ++written;
+        else
+            ++failures;
     }
     std::printf("RENDER_DONE written=%d failures=%d\n", written, failures);
     return failures == 0 ? 0 : 1;

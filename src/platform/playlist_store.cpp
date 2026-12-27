@@ -486,6 +486,12 @@ bool import_playlist_m3u8_from(const std::wstring& dir, const std::wstring& sour
         if (inspect_audio_file(entry.path, -1, track))
             out.tracks.push_back(std::move(track));
     }
+    if (out.tracks.empty()) {
+        // Broken/empty M3U8 or no resolvable audio entries: fail so the
+        // caller can report the import error instead of saving an empty list.
+        out = SavedPlaylist{};
+        return false;
+    }
     return true;
 }
 

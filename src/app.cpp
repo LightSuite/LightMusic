@@ -29,6 +29,7 @@
 #include "decoder_internal.h"
 #include "format.h"
 #include "options_dialog.h"
+#include "playlist_prompt.h"
 #include "radio_browser.h"
 #include "shell_integration.h"
 #include "scan.h"
@@ -6151,8 +6152,8 @@ void App::export_saved_playlist_dialog(int index)
     if (target.empty())
         return;
     if (!export_playlist_m3u8(target, playlist.tracks)) {
-        MessageBoxW(owner, L"The playlist could not be exported to the selected location.",
-                    L"Export M3U8", MB_OK | MB_ICONWARNING);
+        error_dialog(owner, theme_, L"Export M3U8",
+                     L"The playlist could not be exported to the selected location.");
     }
 }
 
@@ -6224,8 +6225,8 @@ void App::import_saved_playlist_dialog()
     if (imported_names.empty()) {
         if (!active_name.empty())
             main_window_.on_saved_playlists_changed();
-        MessageBoxW(owner, L"None of the selected playlists could be imported.", L"Import M3U8",
-                    MB_OK | MB_ICONWARNING);
+        error_dialog(owner, theme_, L"Import M3U8",
+                     L"None of the selected playlists could be imported.");
         return;
     }
     if (!settings_.saved_playlist_order.empty()) {

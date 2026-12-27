@@ -2909,24 +2909,13 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
                              rc_search_.bottom - S(8), theme.text);
         }
 
-        auto field_hover_rect = [&](RECT r) {
-            InflateRect(&r, -S(2), -S(2));
-            return r;
-        };
         if (!filter.empty()) {
-            const bool hot = hover_id_ == ID_SEARCH_CLEAR;
-            const bool down = hot && pressed_id_ == ID_SEARCH_CLEAR;
-            paint_ghost_icon_button(canvas, theme, fonts_.icons,
-                                    field_hover_rect(rc_search_clear_), glyph::kCancel, hot,
-                                    down, true, S(ui_metrics::kRadiusSmall), true);
+            canvas.text(fonts_.icons, glyph::kCancel, rc_search_clear_, DT_CENTER,
+                        theme.text2);
         }
 
         if (rc_search_go_.right > rc_search_go_.left) {
-            const bool go_hot = hover_id_ == ID_SEARCH_GO;
-            const bool go_down = pressed_id_ == ID_SEARCH_GO && go_hot;
-            paint_ghost_icon_button(canvas, theme, fonts_.icons,
-                                    field_hover_rect(rc_search_go_), glyph::kSearch, go_hot,
-                                    go_down, true, S(ui_metrics::kRadiusSmall), true);
+            canvas.text(fonts_.icons, glyph::kSearch, rc_search_go_, DT_CENTER, theme.text2);
         }
     }
 
@@ -2974,24 +2963,14 @@ void MainWindow::paint_youtube_toggle(Canvas& canvas, const Theme& theme) const
     // Borderless dropdown label: current mode text + chevron, no box/outline.
     // Clicking opens the themed Songs/Playlists menu (ID_YOUTUBE_KIND).
     const bool songs = app_->youtube_search_songs();
-    const bool hot = hover_id_ == ID_YOUTUBE_KIND;
-    const bool down = hot && pressed_id_ == ID_YOUTUBE_KIND;
-    if (hot) {
-        // Soft hover inset inside the search field so the field border stays
-        // intact on all four sides.
-        const int inset_x = canvas.s(4);
-        const int inset_y = canvas.s(3);
-        canvas.round_fill(rc_yt_toggle_.left - inset_x, rc_yt_toggle_.top + inset_y,
-                          rc_yt_toggle_.right + inset_x, rc_yt_toggle_.bottom - inset_y,
-                          canvas.s(6), down ? style_press_fill(theme) : style_hover_fill(theme));
-    }
-    const COLORREF label_color = hot ? theme.text : theme.text2;
+    // No hover background on the in-field selector (only the opened dropdown
+    // menu highlights items).
     RECT tr{ rc_yt_toggle_.left + canvas.s(2), rc_yt_toggle_.top,
              rc_yt_toggle_.right - canvas.s(20), rc_yt_toggle_.bottom };
-    canvas.text(fonts_.body_strong, songs ? L"Songs" : L"Playlists", tr, DT_LEFT, label_color);
+    canvas.text(fonts_.body_strong, songs ? L"Songs" : L"Playlists", tr, DT_LEFT, theme.text);
     RECT cr{ rc_yt_toggle_.right - canvas.s(20), rc_yt_toggle_.top,
              rc_yt_toggle_.right - canvas.s(2), rc_yt_toggle_.bottom };
-    canvas.text(fonts_.icons_small, glyph::kChevronDown, cr, DT_CENTER, label_color);
+    canvas.text(fonts_.icons_small, glyph::kChevronDown, cr, DT_CENTER, theme.text2);
 }
 
 void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
@@ -7424,7 +7403,7 @@ int MainWindow::prompt_create_youtube_playlist()
         return -1;
     std::wstring name;
     if (!prompt_text(hwnd_, app_->theme(), L"New YouTube Playlist", L"Playlist name",
-                     std::wstring(), L"Create", name)) {
+                     std::wstring(), L"Create", name, 80, true)) {
         return -1;
     }
     return app_->create_youtube_playlist(name);
