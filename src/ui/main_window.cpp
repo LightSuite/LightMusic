@@ -4670,8 +4670,18 @@ void MainWindow::on_mouse_down(POINT pt)
             if (action == TabRestoreAction::RestoreMemory) {
                 restored = app_->restore_tab_view(target);
             } else if (action == TabRestoreAction::OpenQueueOrigin) {
-                app_->restore_queue_origin_view();
-                restored = true;
+                restored = app_->restore_queue_origin_view();
+            }
+            // A stale/unresolvable memory must never leave the sidebar on one
+            // tab while the main pane still shows another tab's view.
+            if (restored) {
+                const bool on_target = tab == SidebarTab::Local
+                                           ? (!app_->radio_view_active() &&
+                                              !app_->youtube_view_active())
+                                       : tab == SidebarTab::Radio ? app_->radio_view_active()
+                                                                  : app_->youtube_view_active();
+                if (!on_target)
+                    restored = false;
             }
             if (!restored) {
                 const ViewMode mode = app_->view_mode();

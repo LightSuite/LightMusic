@@ -2089,10 +2089,12 @@ bool App::restore_view_memory(const TabViewMemory& memory)
         break;
     }
     case TabViewKind::RadioSearch:
+        if (memory.query.empty())
+            return false;
         if (radio_query_ == memory.query)
             restore_radio_search();
-        else
-            start_radio_search(memory.query);
+        else if (!start_radio_search(memory.query))
+            return false;
         break;
     case TabViewKind::YTPlaylist:
         if (memory.playlist_index < 0 ||
@@ -2110,10 +2112,13 @@ bool App::restore_view_memory(const TabViewMemory& memory)
         youtube_search_kind_ =
             memory.kind == TabViewKind::YTSongsSearch ? YouTubeSearchKind::Songs
                                                       : YouTubeSearchKind::Playlists;
-        if (youtube_query_ == memory.query)
+        if (memory.query.empty()) {
+            open_youtube_search();
+        } else if (youtube_query_ == memory.query) {
             restore_youtube_search();
-        else
-            start_youtube_search(memory.query);
+        } else if (!start_youtube_search(memory.query)) {
+            open_youtube_search();
+        }
         break;
     }
     if (!memory.explorer_root.empty() && settings_.explorer_view &&
