@@ -293,8 +293,20 @@ struct ModalState {
     HWND hwnd = nullptr;
     HWND edit = nullptr;
     HWND owner = nullptr;
-    HWND veil = nullptr;
     HWND prev_focus = nullptr;
+    HDC layer_dc = nullptr;
+    HBITMAP layer_bmp = nullptr;
+    HGDIOBJ layer_old = nullptr;
+    void* layer_bits = nullptr;
+    int layer_w = 0;
+    int layer_h = 0;
+    int win_x = 0;
+    int win_y = 0;
+    int win_w = 0;
+    int win_h = 0;
+    int card_x = 0;
+    int card_y = 0;
+    bool layered = false;
     ThemedEdit edit_helper;
     Theme theme;
     UiFonts fonts;
@@ -348,6 +360,27 @@ bool action_enabled(ModalState* s)
     if (s->kind != ModalKind::Prompt)
         return true;
     return !trim_ws(s->edit ? edit_text(s) : s->initial).empty();
+}
+
+void compute_modal_geometry(ModalState* s);
+
+void release_layer_surface(ModalState* s)
+{
+    if (!s)
+        return;
+    if (s->layer_dc) {
+        if (s->layer_old)
+            SelectObject(s->layer_dc, s->layer_old);
+        if (s->layer_bmp)
+            DeleteObject(s->layer_bmp);
+        DeleteDC(s->layer_dc);
+    }
+    s->layer_dc = nullptr;
+    s->layer_bmp = nullptr;
+    s->layer_old = nullptr;
+    s->layer_bits = nullptr;
+    s->layer_w = 0;
+    s->layer_h = 0;
 }
 
 void modal_layout(ModalState* s, bool apply)
@@ -404,8 +437,8 @@ void modal_layout(ModalState* s, bool apply)
                                 s->edit_helper.line_height() + dialogui::px(s->dpi, 2));
         const int ew = std::max(1, static_cast<int>(s->field_rect.right - s->field_rect.left) -
                                        2 * inset_x);
-        const int ex = s->field_rect.left + inset_x;
-        const int ey = s->field_rect.top + (frame_h - eh) / 2;
+        const int ex = s->card_x + s->field_rect.left + inset_x;
+        const int ey = s->card_y + s->field_rect.top + (frame_h - eh) / 2;
         MoveWindow(s->edit, ex, ey, ew, std::max(1, eh), TRUE);
     }
 }
@@ -435,16 +468,12 @@ void modal_set_error(ModalState* s, const std::wstring& error)
 {
     if (!s || s->error_text == error)
         return;
-    RECT wr{};
-    if (s->hwnd && IsWindow(s->hwnd))
-        GetWindowRect(s->hwnd, &wr);
     s->error_text = error;
     modal_layout(s, false);
     if (s->hwnd && IsWindow(s->hwnd)) {
-        const int cx = (wr.left + wr.right) / 2;
-        const int cy = (wr.top + wr.bottom) / 2;
-        SetWindowPos(s->hwnd, nullptr, cx - s->width_px / 2, cy - s->height_px / 2,
-                     s->width_px, s->height_px, SWP_NOZORDER | SWP_NOACTIVATE);
+        compute_modal_geometry(s);
+        SetWindowPos(s->hwnd, nullptr, s->win_x, s->win_y, s->win_w, s->win_h,
+                     SWP_NOZORDER | SWP_NOACTIVATE);
         modal_layout(s, true);
         InvalidateRect(s->hwnd, nullptr, FALSE);
     }
@@ -615,6 +644,125 @@ void paint_modal(Canvas& canvas, ModalState* s)
     }
 }
 
+bool ensure_layer_surface(ModalState* s, int w, int h)
+{
+    if (s->layer_dc && s->layer_w == w && s->layer_h == h && s->layer_bits)
+        return true;
+    release_layer_surface(s);
+    if (w <= 0 || h <= 0)
+        return false;
+    HDC dc = CreateCompatibleDC(nullptr);
+    if (!dc)
+        return false;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp)
+            DeleteObject(bmp);
+        DeleteDC(dc);
+        return false;
+    }
+    s->layer_dc = dc;
+    s->layer_bmp = bmp;
+    s->layer_old = SelectObject(dc, bmp);
+    s->layer_bits = bits;
+    s->layer_w = w;
+    s->layer_h = h;
+    return true;
+}
+
+bool inside_round_rect(int x, int y, int w, int h, int r)
+{
+    if (x < 0 || y < 0 || x >= w || y >= h)
+        return false;
+    const float fx = static_cast<float>(x) + 0.5f;
+    const float fy = static_cast<float>(y) + 0.5f;
+    const float rf = static_cast<float>(r);
+    float dx = 0.0f;
+    float dy = 0.0f;
+    if (fx < rf)
+        dx = rf - fx;
+    else if (fx > static_cast<float>(w) - rf)
+        dx = fx - (static_cast<float>(w) - rf);
+    if (fy < rf)
+        dy = rf - fy;
+    else if (fy > static_cast<float>(h) - rf)
+        dy = fy - (static_cast<float>(h) - rf);
+    return dx * dx + dy * dy <= rf * rf + 0.25f;
+}
+
+void modal_update_layered(ModalState* s)
+{
+    if (!s || !s->hwnd || !IsWindow(s->hwnd) || !s->layered)
+        return;
+    if (!ensure_layer_surface(s, s->win_w, s->win_h))
+        return;
+    const BYTE veil_alpha = static_cast<BYTE>(s->theme.dark ? 140 : 89);
+    const uint32_t veil_px = static_cast<uint32_t>(veil_alpha) << 24;
+    uint32_t* px = static_cast<uint32_t*>(s->layer_bits);
+    const size_t total = static_cast<size_t>(s->win_w) * static_cast<size_t>(s->win_h);
+    std::fill_n(px, total, veil_px);
+
+    Canvas canvas;
+    if (canvas.begin(s->layer_dc, s->width_px, s->height_px, s->theme.card, s->dpi)) {
+        paint_modal(canvas, s);
+        canvas.end(s->card_x, s->card_y);
+    }
+
+    const int radius = dialogui::px(s->dpi, dialogui::kRadiusLogical);
+    for (int y = 0; y < s->height_px; ++y) {
+        const int py = s->card_y + y;
+        if (py < 0 || py >= s->win_h)
+            continue;
+        uint32_t* row = px + static_cast<size_t>(py) * static_cast<size_t>(s->win_w);
+        for (int x = 0; x < s->width_px; ++x) {
+            const int px_x = s->card_x + x;
+            if (px_x < 0 || px_x >= s->win_w)
+                continue;
+            if (inside_round_rect(x, y, s->width_px, s->height_px, radius))
+                row[px_x] |= 0xFF000000u;
+            else
+                row[px_x] = veil_px;
+        }
+    }
+
+    POINT dst{ s->win_x, s->win_y };
+    SIZE size{ s->win_w, s->win_h };
+    POINT src{ 0, 0 };
+    BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+    UpdateLayeredWindow(s->hwnd, nullptr, &dst, &size, s->layer_dc, &src, 0, &blend,
+                        ULW_ALPHA);
+}
+
+bool modal_card_contains(const ModalState* s, LPARAM lparam)
+{
+    const int x = static_cast<short>(LOWORD(lparam));
+    const int y = static_cast<short>(HIWORD(lparam));
+    return x >= s->card_x && x < s->card_x + s->width_px && y >= s->card_y &&
+           y < s->card_y + s->height_px;
+}
+
+POINT modal_card_point(const ModalState* s, LPARAM lparam)
+{
+    return POINT{ static_cast<short>(LOWORD(lparam)) - s->card_x,
+                  static_cast<short>(HIWORD(lparam)) - s->card_y };
+}
+
+void modal_backdrop_click(ModalState* s)
+{
+    if (s->kind != ModalKind::Prompt || trim_ws(edit_text(s)).empty())
+        modal_cancel(s);
+    else if (s->edit)
+        SetFocus(s->edit);
+}
+
 LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     ModalState* s = reinterpret_cast<ModalState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -635,6 +783,11 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
+        if (s->layered) {
+            modal_update_layered(s);
+            ValidateRect(hwnd, nullptr);
+            return 0;
+        }
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd, &ps);
         Canvas canvas;
@@ -656,7 +809,7 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case WM_MOUSEMOVE: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const POINT pt = modal_card_point(s, lparam);
         const int hot = s->pressed_id == 0 ? modal_button_at(s, pt) : s->hover_id;
         if (hot != s->hover_id) {
             s->hover_id = hot;
@@ -680,7 +833,11 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case WM_LBUTTONDOWN: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        if (!modal_card_contains(s, lparam)) {
+            modal_backdrop_click(s);
+            return 0;
+        }
+        const POINT pt = modal_card_point(s, lparam);
         const int id = modal_button_at(s, pt);
         if (id != FocusNone) {
             s->pressed_id = id;
@@ -694,7 +851,7 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
     case WM_LBUTTONUP: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const POINT pt = modal_card_point(s, lparam);
         const int pressed = s->pressed_id;
         s->pressed_id = 0;
         if (GetCapture() == hwnd)
@@ -724,10 +881,7 @@ LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             modal_move_focus(s, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return 0;
     case kBackdropMessage:
-        if (s->kind != ModalKind::Prompt || trim_ws(edit_text(s)).empty())
-            modal_cancel(s);
-        else if (s->edit)
-            SetFocus(s->edit);
+        modal_backdrop_click(s);
         return 0;
     case WM_CLOSE:
         s->closing = true;
@@ -750,7 +904,7 @@ void register_modal_class()
         return;
     WNDCLASSEXW wc{};
     wc.cbSize = sizeof(wc);
-    wc.style = CS_DROPSHADOW | CS_DBLCLKS;
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = modal_proc;
     wc.hInstance = GetModuleHandleW(nullptr);
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
@@ -787,6 +941,35 @@ void center_window(HWND owner, int w, int h, int& x, int& y)
     }
 }
 
+void compute_modal_geometry(ModalState* s)
+{
+    RECT anchor{};
+    const bool has_owner = s->owner && IsWindow(s->owner);
+    if (has_owner)
+        GetWindowRect(s->owner, &anchor);
+    if (anchor.right <= anchor.left || anchor.bottom <= anchor.top) {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &anchor, 0);
+        if (anchor.right <= anchor.left || anchor.bottom <= anchor.top)
+            anchor = RECT{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    }
+    int x = 0, y = 0;
+    center_window(has_owner ? s->owner : nullptr, s->width_px, s->height_px, x, y);
+    int left = static_cast<int>(anchor.left);
+    int top = static_cast<int>(anchor.top);
+    int right = static_cast<int>(anchor.right);
+    int bottom = static_cast<int>(anchor.bottom);
+    left = std::min(left, x);
+    top = std::min(top, y);
+    right = std::max(right, x + s->width_px);
+    bottom = std::max(bottom, y + s->height_px);
+    s->win_x = left;
+    s->win_y = top;
+    s->win_w = right - left;
+    s->win_h = bottom - top;
+    s->card_x = x - left;
+    s->card_y = y - top;
+}
+
 bool run_modal(ModalState& state)
 {
     register_modal_class();
@@ -794,16 +977,17 @@ bool run_modal(ModalState& state)
     const bool has_owner = state.owner && IsWindow(state.owner);
     state.prev_focus = GetFocus();
     modal_prepare(state);
+    compute_modal_geometry(&state);
 
-    int x = 0, y = 0;
-    center_window(has_owner ? state.owner : nullptr, state.width_px, state.height_px, x, y);
-    HWND hwnd = CreateWindowExW(0, kModalClass, state.title.c_str(), WS_POPUP | WS_CLIPCHILDREN,
-                                x, y, state.width_px, state.height_px,
+    HWND hwnd = CreateWindowExW(WS_EX_LAYERED, kModalClass, state.title.c_str(),
+                                WS_POPUP | WS_CLIPCHILDREN, state.win_x, state.win_y,
+                                state.win_w, state.win_h,
                                 has_owner ? state.owner : nullptr, nullptr, instance, &state);
     if (!hwnd)
         return false;
     state.hwnd = hwnd;
-    dialogui::apply_frame(hwnd, state.width_px, state.height_px, state.dpi, state.theme);
+    state.layered = true;
+    apply_window_theme(hwnd, state.theme);
 
     if (state.kind == ModalKind::Prompt) {
         ThemedEditCallbacks callbacks;
@@ -823,11 +1007,10 @@ bool run_modal(ModalState& state)
         modal_layout(&state, true);
     }
 
+    modal_update_layered(&state);
     if (has_owner)
         EnableWindow(state.owner, FALSE);
-    dialogui::create_veil(has_owner ? state.owner : nullptr, state.theme, hwnd, &state.veil);
     ShowWindow(hwnd, SW_SHOWNORMAL);
-    UpdateWindow(hwnd);
     SetForegroundWindow(hwnd);
     if (state.kind == ModalKind::Prompt && state.edit) {
         state.focus_id = FocusEdit;
@@ -858,8 +1041,7 @@ bool run_modal(ModalState& state)
 
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
-    dialogui::destroy_veil(state.veil);
-    state.veil = nullptr;
+    release_layer_surface(&state);
     dialogui::restore_owner_focus(has_owner ? state.owner : nullptr, state.prev_focus);
     return state.confirmed;
 }
