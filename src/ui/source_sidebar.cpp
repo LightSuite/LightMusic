@@ -1933,10 +1933,17 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
         if (rc_collapse_all_.right <= rc_collapse_all_.left)
             return;
         const bool hot = hover.kind == SidebarHit::CollapseAllButton;
-        const RECT& br = rc_collapse_all_;
+        RECT br = rc_collapse_all_;
         if (hot)
             canvas.round_fill(br.left, br.top, br.right, br.bottom, S(6),
                               style_hover_fill(theme));
+        // DirectWrite centers the Fluent Icons line box, not the glyph ink:
+        // the chevron-up ink sits high in its em box, so nudge this icon's
+        // rect down to optically center it (chevron-down needs no nudge).
+        if (any_section_expanded()) {
+            br.top += S(3);
+            br.bottom += S(3);
+        }
         canvas.text(fonts.icons_small,
                     any_section_expanded() ? glyph::kChevronUp : glyph::kChevronDown, br,
                     DT_CENTER | DT_VCENTER, hot ? theme.text : theme.text2);
