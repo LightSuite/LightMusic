@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstdarg>
 #include <cstdio>
 #include <cwchar>
 
@@ -23,144 +22,6 @@
 #include "radio_catalog.h"
 #include "scan.h"
 #include "text_fold.h"
-
-// Temporary flash diagnostics: writes %TEMP%\lm-flash.log only between
-// lm_flash_trace_begin()/end() (modal open/close).
-static bool g_flash_trace = false;
-static HWINEVENTHOOK g_flash_hook = nullptr;
-
-static void flash_write_line(const char* text)
-{
-    wchar_t temp[MAX_PATH];
-    const DWORD n = GetTempPathW(MAX_PATH, temp);
-    if (n == 0 || n >= MAX_PATH)
-        return;
-    std::wstring path(temp, n);
-    path += L"lm-flash.log";
-    FILE* f = _wfopen(path.c_str(), L"a");
-    if (!f)
-        return;
-    SYSTEMTIME st{};
-    GetLocalTime(&st);
-    fprintf(f, "%02u:%02u:%02u.%03u %s\n", st.wHour, st.wMinute, st.wSecond, st.wMilliseconds,
-            text);
-    fclose(f);
-}
-
-static void flash_log(const char* fmt, ...)
-{
-    if (!g_flash_trace)
-        return;
-    char buf[768];
-    va_list ap;
-    va_start(ap, fmt);
-    vsnprintf(buf, sizeof(buf), fmt, ap);
-    va_end(ap);
-    flash_write_line(buf);
-}
-
-static void CALLBACK flash_foreground_proc(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG, LONG,
-                                           DWORD, DWORD)
-{
-    if (event != EVENT_SYSTEM_FOREGROUND)
-        return;
-    char cls[128] = {};
-    char title[256] = {};
-    if (hwnd) {
-        GetClassNameA(hwnd, cls, 128);
-        GetWindowTextA(hwnd, title, 256);
-    }
-    flash_log("FOREGROUND hwnd=%p class=%s title=%s", static_cast<void*>(hwnd), cls, title);
-}
-
-void lm_flash_trace_begin()
-{
-    wchar_t temp[MAX_PATH];
-    const DWORD n = GetTempPathW(MAX_PATH, temp);
-    if (n > 0 && n < MAX_PATH) {
-        std::wstring path(temp, n);
-        path += L"lm-flash.log";
-        if (FILE* f = _wfopen(path.c_str(), L"w"))
-            fclose(f);
-    }
-    g_flash_trace = true;
-    char buf[256];
-    snprintf(buf, sizeof(buf), "=== TRACE_BEGIN foreground=%p active=%p ===",
-             static_cast<void*>(GetForegroundWindow()), static_cast<void*>(GetActiveWindow()));
-    flash_write_line(buf);
-    if (!g_flash_hook) {
-        g_flash_hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, nullptr,
-                                       flash_foreground_proc, 0, 0, WINEVENT_OUTOFCONTEXT);
-    }
-}
-
-void lm_flash_trace_end()
-{
-    char buf[256];
-    snprintf(buf, sizeof(buf), "=== TRACE_END foreground=%p active=%p ===",
-             static_cast<void*>(GetForegroundWindow()), static_cast<void*>(GetActiveWindow()));
-    flash_write_line(buf);
-    g_flash_trace = false;
-    if (g_flash_hook) {
-        UnhookWinEvent(g_flash_hook);
-        g_flash_hook = nullptr;
-    }
-}
-
-static void flash_log_window_event(UINT msg, WPARAM wparam, LPARAM lparam)
-{
-    if (!g_flash_trace)
-        return;
-    switch (msg) {
-    case WM_ERASEBKGND:
-        flash_log("ERASE");
-        break;
-    case WM_ACTIVATE:
-        flash_log("ACTIVATE state=%d minimized=%d", LOWORD(wparam), HIWORD(wparam));
-        break;
-    case WM_NCACTIVATE:
-        flash_log("NCACTIVATE active=%d", wparam ? 1 : 0);
-        break;
-    case WM_ENABLE:
-        flash_log("ENABLE enabled=%d", wparam ? 1 : 0);
-        break;
-    case WM_WINDOWPOSCHANGED: {
-        const auto* wp = reinterpret_cast<const WINDOWPOS*>(lparam);
-        if (wp)
-            flash_log("WINDOWPOSCHANGED flags=0x%08lX x=%d y=%d cx=%d cy=%d",
-                      static_cast<unsigned long>(wp->flags), wp->x, wp->y, wp->cx, wp->cy);
-        else
-            flash_log("WINDOWPOSCHANGED null");
-        break;
-    }
-    case WM_SETTINGCHANGE:
-        flash_log("SETTINGCHANGE");
-        break;
-    case WM_THEMECHANGED:
-        flash_log("THEMECHANGED");
-        break;
-    case WM_SYSCOLORCHANGE:
-        flash_log("SYSCOLORCHANGE");
-        break;
-    case WM_DWMCOLORIZATIONCOLORCHANGED:
-        flash_log("DWMCOLORIZATIONCOLORCHANGED");
-        break;
-    case WM_APP_THEME_RECHECK:
-        flash_log("APP_THEME_RECHECK");
-        break;
-    case WM_SETFOCUS:
-        flash_log("FOCUS in");
-        break;
-    case WM_KILLFOCUS:
-        flash_log("FOCUS out");
-        break;
-    case WM_SHOWWINDOW:
-        flash_log("SHOWWINDOW show=%d reason=%d", wparam ? 1 : 0, static_cast<int>(lparam));
-        break;
-    default:
-        break;
-    }
-}
 
 namespace {
 
@@ -8315,8 +8176,6 @@ LRESULT CALLBACK MainWindow::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
 
 LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
 {
-    if (g_flash_trace && msg != WM_PAINT)
-        flash_log_window_event(msg, wparam, lparam);
     if (msg == WM_APP_SCAN_DONE) {
         if (app_)
             app_->on_scan_done();
@@ -8442,18 +8301,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         RECT dirty = ps.rcPaint;
         if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
             dirty = rect;
-        if (g_flash_trace)
-            flash_log("PAINT_BEGIN rect=%ld,%ld,%ld,%ld", dirty.left, dirty.top, dirty.right,
-                      dirty.bottom);
-        const uint64_t paint_t0 = g_flash_trace ? qpc_ticks() : 0;
         paint(dc, rect.right - rect.left, rect.bottom - rect.top, dirty);
-        if (g_flash_trace) {
-            const double ms =
-                static_cast<double>(qpc_ticks() - paint_t0) /
-                static_cast<double>(qpc_ms_ticks(1));
-            flash_log("PAINT_END rect=%ld,%ld,%ld,%ld ms=%.2f", dirty.left, dirty.top,
-                      dirty.right, dirty.bottom, ms);
-        }
         EndPaint(hwnd_, &ps);
         return 0;
     }

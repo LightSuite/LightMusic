@@ -9,9 +9,6 @@
 #include "format.h"
 #include "themed_edit.h"
 
-void lm_flash_trace_begin();
-void lm_flash_trace_end();
-
 namespace dialogui {
 
 int px(int dpi, int logical)
@@ -746,7 +743,6 @@ bool run_modal(ModalState& state)
         ReleaseDC(hwnd, dc);
     }
 
-    lm_flash_trace_begin();
     if (has_owner)
         EnableWindow(state.owner, FALSE);
     ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -786,7 +782,6 @@ bool run_modal(ModalState& state)
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
     dialogui::restore_owner_focus(has_owner ? state.owner : nullptr, state.prev_focus);
-    lm_flash_trace_end();
     return state.confirmed;
 }
 
