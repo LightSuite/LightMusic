@@ -27,8 +27,9 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   right-edge icon proved
   uncenterable (~2px low despite the optical nudge) and read as a
   duplicate of the header's left chevron, so it was removed entirely;
-  collapse/expand-all now lives on mother-header right-click — the
-  documented exception to "section headers have no menu". Mothers
+  collapse/expand-all now lives in the mother-header right-click menu
+  (single Collapse/Expand All Sections item) — the documented
+  exception to "section headers have no menu". Mothers
   keep 4px before their first content row. Same
   iteration: sidebar hierarchy ladder (mother 12px semibold `text` at
   +28 > sub-mother 11px semibold at +44 > sub-sub-mother 11px regular

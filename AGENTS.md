@@ -449,16 +449,17 @@ the external skills — treat them as accelerators, never as dependencies.
   The sidebar has a fixed top `Local | Radio | YouTube` tab switch
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
-  Right-clicking a mother header (LIBRARY / RADIOS / YOUTUBE) toggles
-  collapse/expand-all for its tab (`toggle_all_sections`): it
+  Right-clicking a mother header (LIBRARY / RADIOS / YOUTUBE) opens a
+  menu with a single Collapse All Sections / Expand All Sections item
+  (`toggle_all_sections`, label follows `any_section_expanded`): it
   collapses every collapsible section of the current tab (Local also
   folds folder roots and prunes the folder batch selection; expand-all
   leaves roots untouched to avoid mass child loading) or expands them
   all when none is expanded. There is intentionally no visible
   collapse-all icon (a second arrow on the mother row read as a
   duplicate of the header's own chevron and never centered cleanly);
-  this is the documented exception to "section headers have no menu"
-  in `show_sidebar_menu`. A mother keeps only 4 logical px before
+  this menu is the documented exception to "section headers have no
+  menu" in `show_sidebar_menu`. A mother keeps only 4 logical px before
   its first content row (LIBRARY -> All Tracks, RADIOS -> Liked
   Radios); the 16px gaps separate sections/sub-mothers, never a
   mother from its own first child.

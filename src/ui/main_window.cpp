@@ -6826,9 +6826,17 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         hit.kind == SidebarHit::RadioMotherHeader ||
         hit.kind == SidebarHit::YouTubeMotherHeader) {
         // Exception to "section headers have no menu": right-click on a
-        // mother header toggles collapse/expand-all for its tab (there
-        // is intentionally no visible collapse-all icon).
-        sidebar_.toggle_all_sections();
+        // mother header opens the collapse/expand-all menu for its tab
+        // (there is intentionally no visible collapse-all icon).
+        enum { CMD_TOGGLE_ALL = 1 };
+        const std::vector<ThemedMenuSpec> specs = {
+            { sidebar_.any_section_expanded() ? L"Collapse All Sections"
+                                              : L"Expand All Sections",
+              CMD_TOGGLE_ALL },
+        };
+        if (show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt,
+                             specs) == CMD_TOGGLE_ALL)
+            sidebar_.toggle_all_sections();
         hover_sidebar_ = SidebarHit{};
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
         return;

@@ -107,7 +107,7 @@ public:
                           int separator_after = -1);
     void toggle_radio_group(int group);
     // Collapse/expand all for the current tab's sections (mother
-    // header right-click; intentionally no visible icon).
+    // header right-click menu; intentionally no visible icon).
     void toggle_all_sections();
     bool any_section_expanded() const;
     // Breadcrumb reveals: switch to the tab and expand the path.
