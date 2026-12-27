@@ -328,44 +328,39 @@ Any new online source implements search -> play/preview unsaved ->
 explicit save -> rename -> delete (confirm) -> persistence ->
 empty/running/error states -> tests, in one pass.
 
-## 12. Visual verification gate (every UI change)
+## 12. Visual verification gate (risk-based; harness optional)
 
-Lean QA default per edit: one build/test pass and, for a UI change, inspect only the changed surface (at most 1-2 captures); rely on existing regression assertions; full matrices, pixel sweeps and coverage audits are pre-release only. Never weaken or delete a test to pass.
+Lean default per edit: one build/test pass; for visual/UI changes use the DEV sandbox or inspect only the changed surface (at most 1-2 captures/PNGs when useful) and rely on existing regression assertions. Render/flow harness modes below are optional self-check/debug/pre-release tools, never required per iteration or as pixel sweeps; full matrices and coverage audits are pre-release only. Never weaken or delete a test to pass.
 
-A UI change is incomplete until a reviewed capture passes. Capture
-source: your own test/sandbox instance when the phase allows it, or
-ask the user for a photo. Without a capture, report
-"not visually verified" — never claim done from compilation alone.
-Method: canonical elevated QA in `windows_tools\AGENTS.md`.
+If no capture was reviewed, report "not visually verified" — never claim visually verified from compilation alone. Method: canonical elevated QA in `windows_tools\AGENTS.md`.
 
 1. Build + tests (`scripts\build.bat` -> `TEST_OK`, `BUILD_OK`).
 2. Phase 2 only (parent session): delivery per `AGENTS.md` / release
    skill Steps.6 (fresh build to the launched copy, relaunch, verify
    process/title + hash vs `build\`).
-3. Capture changed surfaces at default, minimum (§9) and maximized
-   sizes: alignment, gutters, hierarchy, no overlap/clipping.
-4. Capture held states where relevant: marquee held/released, volume
+3. When capturing a visual change: changed surface at default size;
+   add minimum/maximized or light/dark only when the change touches
+   layout, responsive breakpoints or colors. Check alignment, gutters,
+   hierarchy, no overlap/clipping.
+4. Capture held states only when relevant: marquee held/released, volume
    indicator, transport hover, column resize/menu/persistence,
    search/save lifecycle, long-name prompt, Explorer toggle, app-icon
    surfaces after fresh relaunch when `app_icon.*` is touched.
-5. Check light and dark when colors/styles change (via the Appearance
-   selector above; never commit a forced theme).
-6. Verify hit rects match painted rects by clicking after
-   resize/DPI/mode switches.
-7. Run the cases in `lightmusic-ux-regression` for the touched areas
-   — full analogous matrix, not one surface.
-8. Safe testing per `windows_tools\AGENTS.md`; back up and restore
+5. Verify hit rects match painted rects after resize/DPI/mode switches
+   when touch/input handling changed.
+6. Run the cases in `lightmusic-ux-regression` for the touched areas;
+   full analogous matrix only at pre-release.
+7. Safe testing per `windows_tools\AGENTS.md`; back up and restore
    any user files mutated; remove only temp files created.
-9. Tray mini panel (windowless renders — required for every mini-panel
-   change before calling it done): the tests executable carries a
-   render mode that paints the real panel code with fake snapshots
-   and writes PNGs, creating no window, touching no user data, and
-   coexisting with the running app. Generate with
+8. Tray/window/dialog renders (optional tool, full matrix pre-release
+   only): the tests executable carries render modes that paint real
+   code with fake snapshots into PNGs without windows or user data.
+   Generate with
    `build\LightMusic-tests.exe --render-tray build\qa\renders` (default
-   light-96 pass; append `all` for the light/dark x 96/144 matrix)
-   (gitignored), then open and review every PNG (states: playing,
-   paused, volume popover open, radio, no queue, long texts, long
-   duration, liked, muted). The render
+   light-96 pass; append `all` for full matrix; states: playing, paused,
+   volume popover open, radio, no queue, long texts, long duration,
+   liked, muted). Review only changed-surface PNGs during iteration.
+   The render
    TU unity-includes `tray_panel.cpp`, so it always reflects the
    shipped painting code; it does not cover window placement,
    interactions, or real corner clipping (PNG corners are square). The
@@ -378,9 +373,8 @@ Method: canonical elevated QA in `windows_tools\AGENTS.md`.
    (populated, empty, scanning, long texts, volume 0/100; default
    light-96, `all` for full matrix). Windowless flows:
    `build\LightMusic-tests.exe --qa-ux build\qa\qa-ux` and
-   `--qa-clicks build\qa\clicks`; every main-window visual change is
-   reviewed through those PNGs before calling it done, in addition to
-   the phase-2 capture.
+   `--qa-clicks build\qa\clicks`; run them optionally for self-check or
+   pre-release, never as a mandatory per-iteration pixel sweep.
 
 Never ship with: misplaced controls after resize/DPI/mode change,
 double-tinted rows, stuck hover/drag/marquee states, unreadable
