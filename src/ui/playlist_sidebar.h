@@ -138,9 +138,14 @@ public:
     int hover_autoplay() const { return hover_autoplay_; }
     void set_hover_autoplay(int index) { hover_autoplay_ = index; }
     void set_scroll_row(int row, size_t count);
-    // Scrolls the queue panel so the "Recommended for you" section header is
-    // at the top of the viewport (no-op when the section is absent).
-    void reveal_autoplay(size_t count);
+    // Reveals the first "Recommended for you" row for a transport-line click:
+    // no scroll when it is already visible; if the current row and the first
+    // recommendation fit together, scroll minimally with the current row at
+    // the top; otherwise scroll to the recommended header.
+    void reveal_autoplay(size_t count, int current_queue_row = -1);
+    // First recommended row rect for the current scroll state (empty when the
+    // section is absent or the row is not fully visible); used by tests.
+    RECT autoplay_row_rect(int index) const;
     int scroll_row() const { return first_row_; }
     void scroll_rows(int delta, size_t count);
     void scroll_to_show(int row, size_t count);
@@ -157,7 +162,8 @@ public:
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                const QueueRowModel& model, bool clear_hover, bool clear_pressed,
                bool playing = false, int playing_phase = 0, bool action_hover = false,
-               bool action_pressed = false) const;
+               bool action_pressed = false, int autoplay_flash_index = -1,
+               double autoplay_flash_strength = 0.0) const;
 
 private:
     void relayout();
@@ -171,6 +177,11 @@ private:
     };
     int total_rows(size_t count) const;
     int display_index_for_queue(int queue_row) const;
+    int row_height_at(int display_row) const;
+    int row_top_at(int display_row) const;
+    int display_row_at_y(int y, size_t count) const;
+    int max_first_row(size_t count) const;
+    bool row_fully_visible(int display_row) const;
     RECT compact_like_rect(int queue_row, const QueueRowModel& model) const;
     RECT display_like_rect(int display_row, const QueueRowModel& model) const;
     RECT display_add_rect(int display_row, const QueueRowModel& model) const;
@@ -191,6 +202,7 @@ private:
     int dpi_ = 96;
     UiFonts fonts_{};
     double font_scale_ = 1.0;
+    int autoplay_header_h_ = 0;
     RECT bounds_{};
     RECT clear_rect_{};
     RECT header_action_rect_{};

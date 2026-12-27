@@ -335,8 +335,8 @@ private:
     RECT rc_btn_rescan_{};
     RECT rc_search_{};
     RECT rc_search_clear_{};
-    RECT rc_search_go_{}; // in-field magnifier button (YouTube views)
-    RECT rc_search_refresh_{}; // in-field re-search button (YouTube/Radio views)
+    RECT rc_search_go_{}; // in-field magnifier button (right end, all views)
+    RECT rc_search_divider_{}; // 1px separator between YouTube selector and text
     RECT rc_chip_{};
     std::wstring chip_text_; // caption chip label chosen by layout() (full or short)
     RECT rc_options_{};
@@ -364,6 +364,7 @@ private:
     RECT rc_header_crumbs_{};
     RECT rc_header_action1_{};
     RECT rc_header_action2_{};
+    RECT rc_header_refresh_{}; // results-header refresh button (online search views)
     std::wstring header_action1_label_;
     std::wstring header_action2_label_;
     RECT rc_header_count_{};
@@ -409,6 +410,8 @@ private:
     int last_sidebar_tab_ = -1;
     bool has_last_sidebar_tab_ = false;
     int playing_phase_ = 0;
+    int autoplay_flash_index_ = -1;
+    ULONGLONG autoplay_flash_until_ms_ = 0;
     double seek_drag_fraction_ = -1.0; // seek bar preview (drag + post-commit hold)
     double seek_preview_duration_ = 0.0; // duration at commit; mismatch clears preview
     ULONGLONG seek_preview_deadline_ms_ = 0; // failsafe: drop preview after this tick

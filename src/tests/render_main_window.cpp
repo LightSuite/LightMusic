@@ -113,6 +113,10 @@ struct FakeCase {
     int queue_current = -1;
     bool with_roots = true;
     int select_row = -1; // visible-list row after sort, -1 = none
+    bool youtube_view = false;
+    std::wstring youtube_query;
+    int recommended = 0;
+    bool recommended_enabled = true;
 };
 
 std::vector<FakeCase> fake_cases()
@@ -185,6 +189,37 @@ std::vector<FakeCase> fake_cases()
         c.player_mode = true;
         c.volume = 80;
         c.with_roots = false;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"youtube-search-empty" };
+        c.library = lib;
+        c.youtube_view = true;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"youtube-search-text" };
+        c.library = lib;
+        c.youtube_view = true;
+        c.youtube_query = L"Disturbed music";
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"recommended-on" };
+        c.library = lib;
+        c.queue.assign(lib.begin(), lib.begin() + 1);
+        c.queue_current = 0;
+        c.recommended = 20;
+        c.recommended_enabled = true;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"recommended-off" };
+        c.library = lib;
+        c.queue.assign(lib.begin(), lib.begin() + 1);
+        c.queue_current = 0;
+        c.recommended = 20;
+        c.recommended_enabled = false;
         cases.push_back(c);
     }
     return cases;
@@ -353,12 +388,24 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     app.settings_.player_mode = fc.player_mode;
     app.settings_.volume = fc.volume;
     app.settings_.playlist_sidebar = true;
+    app.settings_.autoplay_youtube = fc.recommended_enabled;
     if (fc.with_roots)
         app.settings_.library_roots = { L"C:\\__lm_render__\\music" };
     app.scan_active_ = fc.scanning;
 
     app.library_.set_tracks(std::vector<Track>(fc.library));
     app.queue_.set_items(fc.queue, fc.queue_current);
+    if (fc.recommended > 0) {
+        app.recommended_.clear();
+        for (int i = 0; i < fc.recommended; ++i) {
+            Track t = fake_track(100 + i,
+                                 (L"Recommended track " + std::to_wstring(i + 1)).c_str(),
+                                 L"Recommended Artist", L"Mix", L"webm", 213.0, 0, 0);
+            t.path = L"yt:rec" + std::to_wstring(i);
+            app.recommended_.push_back(t);
+        }
+        app.autoplay_seed_title_ = L"Seed track";
+    }
     if (!fc.library.empty()) {
         SavedPlaylist liked;
         liked.name = kLikedSongsName;
@@ -370,6 +417,10 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     }
     app.recompute_view();
     app.update_current_row();
+    if (fc.youtube_view) {
+        app.view_mode_ = ViewMode::YouTubeSearch;
+        app.youtube_query_ = fc.youtube_query;
+    }
 
     const int w = MulDiv(1120, dpi, 96);
     const int h = MulDiv(720, dpi, 96);

@@ -36,3 +36,4 @@ void run_radio_search_tests();
 void run_assoc_hash_tests();
 void run_cue_tests();
 void run_track_list_tests();
+void run_playlist_scroll_tests();
