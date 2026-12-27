@@ -39,3 +39,18 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
                COLORREF color);
 SIZE text_measure(const UiFont& font, const std::wstring& value);
+
+// Rasterization diagnostics (render test harness only): counts text draw calls
+// that reached the glyph pipeline so a render mode can fail loudly when text
+// silently stops rasterizing (missing factory/target, empty glyph coverage or
+// .notdef glyph runs). Disabled in production: only text_stats_reset enables
+// the counters, and the app never calls it.
+struct TextDrawStats {
+    unsigned long long draws = 0;          // text cells composited
+    unsigned long long glyph_pixels = 0;   // covered glyph pixels composited
+    unsigned long long zero_ink_draws = 0; // visible text drawn with no coverage
+    unsigned long long missing_glyph_draws = 0; // draws containing .notdef glyphs
+    unsigned long long rejected_draws = 0; // draws dropped before rasterizing
+};
+void text_stats_reset();
+TextDrawStats text_stats();

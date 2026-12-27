@@ -46,6 +46,11 @@ HMENU build_themed_menu(const std::vector<ThemedMenuSpec>& specs, COLORREF backg
 // Frees the per-item data (recursively for submenus) and destroys the menu.
 void destroy_themed_menu(HMENU menu);
 
+// Windowless QA seam: when set, show_themed_menu hands the item specs to the
+// hook instead of creating/showing a modal popup and returns its result.
+using ThemedMenuTestHook = int (*)(const std::vector<ThemedMenuSpec>& specs);
+void set_themed_menu_test_hook(ThemedMenuTestHook hook);
+
 // Builds, shows and destroys a themed popup menu; returns the chosen item id
 // (0 when dismissed), mirroring TrackPopupMenuEx with TPM_RETURNCMD.
 int show_themed_menu(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi, POINT screen_pt,
