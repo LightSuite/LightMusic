@@ -586,14 +586,17 @@ int PlaylistSidebar::like_button_row_at(POINT pt, const QueueRowModel& model, si
 void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
 {
     const size_t n = model.queue_size();
-    if (synced_ && revision == synced_revision_ && n == synced_count_)
+    const size_t pending_n = model.pending_queue_size();
+    if (synced_ && revision == synced_revision_ && n == synced_count_ &&
+        pending_n == synced_pending_count_)
         return;
     synced_ = true;
     synced_revision_ = revision;
     synced_count_ = n;
+    synced_pending_count_ = pending_n;
     display_rows_.clear();
     queue_to_display_.assign(n, -1);
-    if (n == 0) {
+    if (n == 0 && pending_n == 0) {
         first_row_ = 0;
         return;
     }
@@ -627,7 +630,7 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     const bool show_headers =
         groups.size() == 1 ||
         (groups.size() >= 2 && (groups.size() * 2 <= n || groups.size() <= 8));
-    display_rows_.reserve(n + (show_headers ? groups.size() : 0));
+    display_rows_.reserve(n + pending_n + (show_headers ? groups.size() : 0) + 1);
     size_t next_group = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
         if (show_headers && next_group < groups.size() && groups[next_group].start == i) {
@@ -641,6 +644,19 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
         row.queue_index = i;
         queue_to_display_[static_cast<size_t>(i)] = static_cast<int>(display_rows_.size());
         display_rows_.push_back(std::move(row));
+    }
+    if (pending_n > 0) {
+        // Themes enqueued during radio, waiting for Next: listed after
+        // the live queue so the enqueue is visibly accepted.
+        DisplayRow pending_header;
+        pending_header.header = true;
+        pending_header.label = L"Up Next (starts with Next)";
+        display_rows_.push_back(std::move(pending_header));
+        for (size_t i = 0; i < pending_n; ++i) {
+            DisplayRow row;
+            row.pending_index = static_cast<int>(i);
+            display_rows_.push_back(std::move(row));
+        }
     }
     const int total = static_cast<int>(display_rows_.size());
     const int max_first = std::max(0, total - visible_rows());
@@ -922,10 +938,9 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             header_action_rect_.right > header_action_rect_.left ? header_action_rect_.left
                                                                  : clear_rect_.left;
         // Queue context name as the header title (playlist/group name);
-        // generic QUEUE/PLAYLIST label only for untitled contexts.
+        // generic "Queue" label only for untitled contexts (both modes).
         const std::wstring header_label =
-            !queue_title_.empty() ? queue_title_
-                                  : std::wstring(full_mode_ ? L"QUEUE" : L"PLAYLIST");
+            !queue_title_.empty() ? queue_title_ : std::wstring(L"Queue");
         const SIZE title_sz = canvas.text_size(fonts.section, header_label);
         RECT tr{ left, header.top,
                  std::min(left + static_cast<int>(title_sz.cx) + S(4),
@@ -1013,6 +1028,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
             continue;
         int r = d;
+        bool pending_row = false;
+        int pending_index = -1;
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
             if (dr.header) {
@@ -1021,19 +1038,27 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 continue;
             }
             r = dr.queue_index;
+            pending_row = dr.pending_index >= 0;
+            pending_index = dr.pending_index;
         }
-        const Track* track = model.queue_track(static_cast<size_t>(r));
+        const Track* track =
+            pending_row
+                ? model.pending_queue_track(static_cast<size_t>(pending_index))
+                : model.queue_track(static_cast<size_t>(r));
         if (!track)
             continue;
-        const bool is_sel = (r == selected_);
-        const bool is_current = (r == current);
-        const bool is_hover = (r == hover_);
+        const bool is_sel = !pending_row && (r == selected_);
+        const bool is_current = !pending_row && (r == current);
+        const bool is_hover = !pending_row && (r == hover_);
+        // Pending rows continue the numbering after the live queue.
+        const int display_number =
+            pending_row ? static_cast<int>(model.queue_size()) + pending_index + 1 : r + 1;
 
         RowPaintState row_state;
         row_state.selected = is_sel;
         row_state.current = is_current;
         row_state.hover = is_hover;
-        row_state.alternate = (r & 1) != 0;
+        row_state.alternate = pending_row ? ((d & 1) != 0) : ((r & 1) != 0);
         paint_row_background(canvas, theme, content_left, y0, content_right, y1, row_state,
                              full_mode_);
 
@@ -1056,7 +1081,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             };
             if (col_visible(FCOL_NUMBER)) {
                 RECT nr = col_rect(FCOL_NUMBER);
-                swprintf(buf_number, 24, L"%d", r + 1);
+                swprintf(buf_number, 24, L"%d", display_number);
                 if (is_current && playing) {
                     // Bars and number share the cell: bars in a fixed left
                     // strip, number after a fixed gap. The number start is
@@ -1114,7 +1139,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 dr.right -= S(8);
                 canvas.text(fonts.small, buf_duration, dr, DT_RIGHT, theme.text2);
             }
-            const bool liked = model.queue_row_is_liked(static_cast<size_t>(r));
+            const bool liked =
+                !pending_row && model.queue_row_is_liked(static_cast<size_t>(r));
             if (liked || is_hover) {
                 const RECT b = full_like_rect(r, model);
                 if (b.right > b.left) {
@@ -1146,7 +1172,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const int num_left = content_left + pad;
         const int num_w = S(42);
         RECT nr{ num_left, y0, num_left + num_w, y1 };
-        swprintf(buf_number, 24, L"%d", r + 1);
+        swprintf(buf_number, 24, L"%d", display_number);
         if (is_current && playing) {
             // Bars in a fixed left strip; number start clamped past the bars
             // so alignment can never push it back into them.
@@ -1167,7 +1193,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         canvas.text(fonts.small, buf_duration, dr, DT_RIGHT, theme.text2);
 
         const int mid_left = num_left + num_w + S(6);
-        const bool liked = model.queue_row_is_liked(static_cast<size_t>(r));
+        const bool liked =
+            !pending_row && model.queue_row_is_liked(static_cast<size_t>(r));
         const int check_sz = S(16);
         int mid_right = dr.left - S(6);
         if (liked && mid_right - check_sz - S(4) > mid_left) {

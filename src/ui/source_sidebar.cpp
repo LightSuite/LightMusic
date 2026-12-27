@@ -434,8 +434,12 @@ bool SourceSidebar::any_section_expanded() const
 
 void SourceSidebar::toggle_all_sections()
 {
+    set_all_sections(!any_section_expanded());
+}
+
+void SourceSidebar::set_all_sections(bool expand)
+{
     const RowAnchor anchor = capture_anchor();
-    const bool expand = !any_section_expanded();
     switch (tab_) {
     case SidebarTab::Local:
         library_expanded_ = expand;

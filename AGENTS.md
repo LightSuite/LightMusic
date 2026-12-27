@@ -276,10 +276,19 @@ the external skills — treat them as accelerators, never as dependencies.
   from first track; radio station with its group context); sidebar radio
   station single-click opens its group view. The queue header shows the
   playing context's name (`queue_title_`: playlist/group/view title)
-  instead of the generic QUEUE/PLAYLIST label. Breadcrumbs carry the real tree (`Radio > LIGHTMUSIC RADIO
-  FAVS > <group>`, `YouTube > LIGHTMUSIC YOUTUBE FAVS > <group> >
-  <playlist> [> song]`) and every segment/up-arrow navigates or reveals
-  that path in the sidebar.
+  instead of the generic `Queue` label. Breadcrumbs carry the real
+  tree and end at the collection (`Radio > LIGHTMUSIC RADIO FAVS >
+  <group>`, `YouTube > LIGHTMUSIC YOUTUBE FAVS > <group> > <playlist>`)
+  and every segment/up-arrow navigates or reveals that path in the
+  sidebar. Radio never mixes with themes: enqueueing or Play-Nexting
+  theme tracks while a station sounds parks them in a pending theme
+  queue (the radio keeps playing; stations never enter a theme queue)
+  and Next starts that pending queue from its first track (Prev
+  keeps walking stations); the pending themes list in the queue
+  panel under an "Up Next (starts with Next)" header so the enqueue
+  is visibly accepted. Playing a theme or a station replaces the
+  context and discards the pending queue, explicit Stop/Clear
+  discard it too.
 - Drag affordances are complete only with **both** the 2x3 grip dots (Local and
   YouTube sidebar rows) **and** the accent insertion line, independent of
   whether the tab needs a scrollbar, plus `IDC_SIZEALL` during drag. Test short
@@ -403,16 +412,33 @@ the external skills — treat them as accelerators, never as dependencies.
   Cancel/Done. Done applies all membership changes at once so a track can be
   in several saved playlists or removed from several (`playlist_choice_data` /
   `apply_playlist_choice`), for local, YouTube and radio (Liked Songs only).
-  The track context menu (including right-click on the row/art area) mirrors
-  Spotify's: Play, Play Next, Add to Queue, Add to Liked Songs (or Remove from
-  Liked Songs when the clicked track is already liked), Add to
-  Playlist / Add to YouTube Playlist submenu, Remove from Playlist when inside
-  a saved playlist, Go to Artist / Go to Album / Open Folder for local tracks,
-  Copy Link / Copy Path and Reveal in Explorer. The bottom-left transport
-  now-playing block shows a green accent check when the current track is in
-  Liked Songs and right-clicking it opens the same style of menu for the
-  current track (`show_now_playing_menu`: Add to Playlist submenu, Add to
-  Liked Songs, Add to Queue, Go to Artist/Album/Open Folder, Copy, Reveal).
+  The track context menu (including right-click on the row/art area)
+  follows one shared order everywhere (hide what does not apply,
+  nothing greyed): Play, Play Next (hidden with no queue target),
+  Add to Queue; Add/Remove from Liked Songs and Add to Playlist /
+  Add to YouTube Playlist submenu; Go to ▸ (Artist, Album, Folder —
+  local only); Share ▸ (Copy Link / Copy Path / Copy Stream URL,
+  Reveal in Explorer for local files); Remove from Playlist last,
+  only inside an editable saved playlist. The bottom-left transport
+  now-playing block shows a green accent check when the current track
+  is in Liked Songs and right-clicking it opens the same builder for
+  the current track (`show_now_playing_menu`; a radio current item
+  gets the radio menu: Play, Add/Remove Liked Radios, Share ▸).
+  Sidebar menus follow the same order: saved playlists (Play,
+  Add to Queue, Share ▸ Reveal/Export, Rename, Delete; system Liked
+  Songs only Play/Add to Queue), YouTube playlists (Play, Add to
+  Queue, Share ▸ Copy Link, Refresh, Rename, Remove), folders (Play,
+  Add to Queue, Add to Playlist ▸, Share ▸ Reveal, Rescan,
+  Remove from Library), stations/Liked Radios, All Tracks and smart
+  groups, plus recent searches (Play, Add to Queue — YouTube only,
+  Refresh, Rename, Remove; entries store an optional display label as
+  `label<TAB>query`, legacy plain queries stay valid). Play/Add to
+  Queue on a recent search without cached results defer until the
+  search lands, cancelled when the user plays something else
+  meanwhile (`play_last_search`/`queue_last_search`). Right-click
+  never navigates, plays, or collapses/expands by itself — section
+  headers have no menu (mother headers excepted, above), Smart
+  included.
   The `YOUTUBE` sidebar order is a collapsible `LIGHTMUSIC YOUTUBE FAVS` section (collapsed by default)
   at the very top holding the curated default playlists in six
   collapsible subgroups (also collapsed by default): `MTV` (the seeded
@@ -450,8 +476,8 @@ the external skills — treat them as accelerators, never as dependencies.
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
   Right-clicking a mother header (LIBRARY / RADIOS / YOUTUBE) opens a
-  menu with a single Collapse All Sections / Expand All Sections item
-  (`toggle_all_sections`, label follows `any_section_expanded`): it
+  menu holding only Collapse All and Expand All
+  (`set_all_sections`): it
   collapses every collapsible section of the current tab (Local also
   folds folder roots and prunes the folder batch selection; expand-all
   leaves roots untouched to avoid mass child loading) or expands them

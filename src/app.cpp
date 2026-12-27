@@ -2240,6 +2240,217 @@ void App::clear_last_searches(int source)
     main_window_.on_saved_playlists_changed();
 }
 
+namespace {
+
+std::vector<std::wstring>* last_search_list(AppSettings& settings, int source)
+{
+    if (source == 0)
+        return &settings.youtube_last_song_searches;
+    if (source == 1)
+        return &settings.youtube_last_playlist_searches;
+    if (source == 2)
+        return &settings.radio_last_searches;
+    return nullptr;
+}
+
+} // namespace
+
+std::wstring App::last_search_label(int source, size_t index) const
+{
+    const std::vector<std::wstring>* list =
+        source == 0   ? &settings_.youtube_last_song_searches
+        : source == 1 ? &settings_.youtube_last_playlist_searches
+        : source == 2 ? &settings_.radio_last_searches
+                      : nullptr;
+    if (!list || index >= list->size())
+        return std::wstring();
+    return last_search_label_of((*list)[index]);
+}
+
+std::wstring App::last_search_query(int source, size_t index) const
+{
+    const std::vector<std::wstring>* list =
+        source == 0   ? &settings_.youtube_last_song_searches
+        : source == 1 ? &settings_.youtube_last_playlist_searches
+        : source == 2 ? &settings_.radio_last_searches
+                      : nullptr;
+    if (!list || index >= list->size())
+        return std::wstring();
+    return last_search_query_of((*list)[index]);
+}
+
+bool App::rename_last_search(int source, size_t index, const std::wstring& label)
+{
+    std::vector<std::wstring>* list = last_search_list(settings_, source);
+    if (!list || !rename_last_search_entry(*list, index, label))
+        return false;
+    save_settings_now();
+    main_window_.on_saved_playlists_changed();
+    return true;
+}
+
+bool App::remove_last_search(int source, size_t index)
+{
+    std::vector<std::wstring>* list = last_search_list(settings_, source);
+    if (!list || !remove_last_search_entry(*list, index))
+        return false;
+    save_settings_now();
+    main_window_.on_saved_playlists_changed();
+    return true;
+}
+
+void App::refresh_last_search(int source, size_t index)
+{
+    const std::wstring query = last_search_query(source, index);
+    if (query.empty())
+        return;
+    if (source == 2) {
+        start_radio_search(query);
+        return;
+    }
+    youtube_search_kind_ =
+        source == 1 ? YouTubeSearchKind::Playlists : YouTubeSearchKind::Songs;
+    start_youtube_search(query);
+}
+
+bool App::pending_search_settled(int source, const std::wstring& query) const
+{
+    if (row_count() == 0)
+        return false;
+    if (source == 2) {
+        return view_mode_ == ViewMode::RadioSearch && radio_query_ == query &&
+               !radio_search_running();
+    }
+    const YouTubeSearchKind kind =
+        source == 1 ? YouTubeSearchKind::Playlists : YouTubeSearchKind::Songs;
+    return view_mode_ == ViewMode::YouTubeSearch && youtube_search_kind_ == kind &&
+           youtube_query_ == query && !youtube_search_running();
+}
+
+void App::play_last_search(int source, size_t index)
+{
+    const std::wstring query = last_search_query(source, index);
+    if (query.empty())
+        return;
+    open_last_search(source, index);
+    if (pending_search_settled(source, query)) {
+        if (source == 1)
+            play_youtube_search_playlist(0);
+        else
+            play_visible_rows({ 0 }, 0);
+        return;
+    }
+    // Still loading: play automatically when the results land, unless
+    // the user chooses something else meanwhile (generation check).
+    pending_search_action_ = PendingSearchAction::Play;
+    pending_search_source_ = source;
+    pending_search_query_ = query;
+    pending_search_generation_ = user_play_generation_;
+}
+
+void App::queue_last_search(int source, size_t index)
+{
+    if (source == 2)
+        return; // stations never enter a theme queue
+    const std::wstring query = last_search_query(source, index);
+    if (query.empty())
+        return;
+    open_last_search(source, index);
+    if (pending_search_settled(source, query)) {
+        if (source == 1) {
+            queue_youtube_search_playlist(0);
+        } else {
+            std::vector<Track> tracks;
+            const int count = static_cast<int>(row_count());
+            for (int r = 0; r < count; ++r) {
+                const Track* visible = visible_track(r);
+                if (visible)
+                    tracks.push_back(*visible);
+            }
+            add_to_queue_tracks(tracks);
+        }
+        return;
+    }
+    pending_search_action_ = PendingSearchAction::Queue;
+    pending_search_source_ = source;
+    pending_search_query_ = query;
+    pending_search_generation_ = user_play_generation_;
+}
+
+void App::settle_pending_search_action()
+{
+    if (pending_search_action_ == PendingSearchAction::None)
+        return;
+    const PendingSearchAction action = pending_search_action_;
+    const int source = pending_search_source_;
+    const std::wstring query = pending_search_query_;
+    const uint64_t generation = pending_search_generation_;
+    pending_search_action_ = PendingSearchAction::None;
+    pending_search_source_ = -1;
+    pending_search_query_.clear();
+    if (generation != user_play_generation_)
+        return; // the user chose something else while it loaded
+    if (!pending_search_settled(source, query))
+        return;
+    if (action == PendingSearchAction::Play) {
+        if (source == 1)
+            play_youtube_search_playlist(0);
+        else
+            play_visible_rows({ 0 }, 0);
+    } else {
+        if (source == 1) {
+            queue_youtube_search_playlist(0);
+        } else {
+            std::vector<Track> tracks;
+            const int count = static_cast<int>(row_count());
+            for (int r = 0; r < count; ++r) {
+                const Track* visible = visible_track(r);
+                if (visible)
+                    tracks.push_back(*visible);
+            }
+            add_to_queue_tracks(tracks);
+        }
+    }
+}
+
+void App::queue_youtube_playlist(int index)
+{
+    if (index < 0 || static_cast<size_t>(index) >= youtube_playlists_.size())
+        return;
+    const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(index)];
+    std::vector<Track> tracks;
+    tracks.reserve(playlist.entries.size());
+    for (const YouTubeEntry& entry : playlist.entries)
+        tracks.push_back(youtube_entry_to_track(entry, playlist.title));
+    add_to_queue_tracks(tracks);
+}
+
+void App::queue_youtube_search_playlist(int row)
+{
+    if (view_mode_ != ViewMode::YouTubeSearch ||
+        youtube_search_kind_ == YouTubeSearchKind::Songs)
+        return;
+    if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+        return;
+    const uint32_t index = visible_[static_cast<size_t>(row)];
+    if (index >= youtube_search_tracks_.size())
+        return;
+    const YouTubeUrlInfo info = parse_youtube_url(youtube_search_tracks_[index].path);
+    if (!info.valid)
+        return;
+    for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+        if (youtube_playlists_[i].id == info.playlist_id) {
+            queue_youtube_playlist(static_cast<int>(i));
+            return;
+        }
+    }
+    // Unsaved: import as preview in the background and queue its tracks
+    // when it lands (drain_youtube_imports), without opening or saving.
+    youtube_pending_play_ = false;
+    youtube_pending_queue_ = true;
+    launch_youtube_import(info.canonical_url, info.playlist_id, -1, false);
+}
+
 bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
                          std::wstring* error_out, const std::wstring& format_hint,
                          bool open_view)
@@ -2658,6 +2869,7 @@ void App::open_youtube_search()
     }
     youtube_preview_ = false;
     youtube_pending_play_ = false;
+    youtube_pending_queue_ = false;
     youtube_preview_playlist_ = YouTubePlaylist{};
     youtube_query_.clear();
     youtube_search_kind_ = YouTubeSearchKind::Songs;
@@ -2686,6 +2898,7 @@ void App::restore_youtube_search()
     // the exact results the user came from instead of an empty search.
     youtube_preview_ = false;
     youtube_pending_play_ = false;
+    youtube_pending_queue_ = false;
     youtube_preview_playlist_ = YouTubePlaylist{};
     if (settings_.explorer_view) {
         settings_.explorer_view = false;
@@ -2710,7 +2923,8 @@ void App::open_last_search(int source, size_t index)
     if (source == 2) {
         if (index >= settings_.radio_last_searches.size())
             return;
-        const std::wstring query = settings_.radio_last_searches[index];
+        const std::wstring query =
+            last_search_query_of(settings_.radio_last_searches[index]);
         if (query == radio_query_ && !radio_search_title_.empty() &&
             !radio_search_tracks_.empty()) {
             if (view_mode_ == ViewMode::RadioSearch)
@@ -2739,7 +2953,7 @@ void App::open_last_search(int source, size_t index)
                                          : settings_.youtube_last_playlist_searches;
     if (index >= history.size())
         return;
-    const std::wstring query = history[index];
+    const std::wstring query = last_search_query_of(history[index]);
     if (query == youtube_query_ && youtube_search_kind_ == kind &&
         !youtube_search_title_.empty() && !youtube_search_tracks_.empty()) {
         if (view_mode_ == ViewMode::YouTubeSearch)
@@ -3503,9 +3717,11 @@ void App::play_radio_context(const std::vector<Track>& stations, int current,
     const Track& station = stations[static_cast<size_t>(current)];
     if (station.path.empty())
         return;
+    ++user_play_generation_;
     cancel_pending_playback();
     error_skip_streak_ = 0;
     clear_playlist_order_backup();
+    pending_theme_queue_.clear(); // a station context replaces any pending themes
     radio_active_ = true;
     radio_group_queue_ = group_queue;
     radio_track_ = station;
@@ -4197,25 +4413,6 @@ std::wstring App::folder_breadcrumb_target(size_t index) const
     return path;
 }
 
-bool App::youtube_context_song(int* visible_row, std::wstring* title) const
-{
-    const Track* cur = queue_.current();
-    if (!cur)
-        return false;
-    const std::vector<Track>& tracks = active_tracks();
-    for (size_t i = 0; i < visible_.size(); ++i) {
-        const uint32_t index = visible_[i];
-        if (index < tracks.size() && tracks[index].path == cur->path) {
-            if (visible_row)
-                *visible_row = static_cast<int>(i);
-            if (title)
-                *title = track_display_title(*cur);
-            return true;
-        }
-    }
-    return false;
-}
-
 namespace {
 
 // FAVS subgroup name for a curated default playlist id (empty when the
@@ -4302,9 +4499,9 @@ std::vector<std::wstring> App::breadcrumb_segments() const
         segments.push_back(L"Search results");
         break;
     case ViewMode::YouTubePlaylist: {
-        // Search > Playlist > Song (song segment only when a track of this
-        // playlist is the current queue track). Curated FAVS playlists use
-        // their real tree instead: YouTube > FAVS > Group > Playlist > Song.
+        // The breadcrumb ends at the collection (the playlist). Curated
+        // FAVS playlists use their real tree instead:
+        // YouTube > FAVS > Group > Playlist.
         std::wstring title = view_title_;
         std::wstring favs_group;
         if (youtube_preview_) {
@@ -4326,23 +4523,14 @@ std::vector<std::wstring> App::breadcrumb_segments() const
         }
         if (!title.empty())
             segments.push_back(title);
-        int row = -1;
-        std::wstring song;
-        if (youtube_context_song(&row, &song) && !song.empty())
-            segments.push_back(song);
         break;
     }
     case ViewMode::YouTubeSearch: {
-        // Search > Song (song segment only while a result is current).
         segments.push_back(youtube_query_.empty()
                                ? (youtube_search_kind_ == YouTubeSearchKind::Songs
                                       ? L"YouTube Songs"
                                       : L"YouTube Playlists")
                                : L"YouTube: " + youtube_query_);
-        int row = -1;
-        std::wstring song;
-        if (youtube_context_song(&row, &song) && !song.empty())
-            segments.push_back(song);
         break;
     }
     case ViewMode::AllTracks:
@@ -4380,25 +4568,17 @@ void App::open_breadcrumb_segment(size_t index)
     const std::vector<std::wstring> segments = breadcrumb_segments();
     if (segments.empty() || index >= segments.size())
         return;
-    // YouTube tree: Search > Playlist > Song (or Search > Song). The song
-    // segment is last: clicking it (re)plays that song. The search segment
-    // restores the preserved search; the playlist segment is the current
-    // view. Up from the song lands on the playlist/search (already here).
+    // YouTube tree ends at the collection: the search segment restores
+    // the preserved search; the playlist segment is the current view.
+    // Up from the playlist lands on the search segment (index 0).
     if (view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch) {
-        int song_row = -1;
-        std::wstring song;
-        const bool has_song = youtube_context_song(&song_row, &song);
-        if (has_song && index != 0 && index + 1 == segments.size()) {
-            play_visible_row(song_row);
-            return;
-        }
         if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
             youtube_playlist_index_ >= 0 &&
             youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size()) &&
             !youtube_favs_group_name(
                  youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id)
                  .empty()) {
-            // FAVS tree (YouTube > FAVS > Group > Playlist [> Song]): the
+            // FAVS tree (YouTube > FAVS > Group > Playlist): the
             // FAVS/group/playlist segments reveal that exact path in the
             // sidebar instead of doing nothing; YouTube goes to search.
             if (index == 0)
@@ -5560,8 +5740,10 @@ void App::play_tracks(std::vector<Track> items, int current)
 {
     if (items.empty())
         return;
+    ++user_play_generation_;
     radio_active_ = false;
     radio_group_queue_ = false;
+    pending_theme_queue_.clear(); // playing themes replaces the radio context
     queue_title_.clear();
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
@@ -5588,8 +5770,10 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     }
     if (!has_valid)
         return;
+    ++user_play_generation_;
     radio_active_ = false;
     radio_group_queue_ = false;
+    pending_theme_queue_.clear(); // playing themes replaces the radio context
     // The queue header names its context (playlist/group/view title).
     queue_title_.clear();
     switch (view_mode_) {
@@ -5672,6 +5856,7 @@ void App::play_queue_row(int row)
 {
     if (row < 0 || static_cast<size_t>(row) >= queue_.size())
         return;
+    ++user_play_generation_;
     if (radio_group_queue_ && radio_active_) {
         // Station-list context: jumping to a queue row plays that station
         // and keeps the group queue/radio state intact.
@@ -5695,6 +5880,7 @@ void App::play_queue_row(int row)
     // playback order around the chosen row and play it.
     radio_active_ = false;
     radio_group_queue_ = false;
+    pending_theme_queue_.clear();
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     queue_.set_current(row);
@@ -5706,7 +5892,15 @@ void App::play_queue_row(int row)
 
 void App::play_next_track(const Track& track)
 {
+    ++user_play_generation_;
     clear_playlist_order_backup();
+    if (radio_active_) {
+        // Radio keeps sounding; the track waits at the head of the
+        // pending theme queue (Next/Prev starts it).
+        pending_theme_queue_.insert(pending_theme_queue_.begin(), track);
+        main_window_.invalidate_transport();
+        return;
+    }
     if (queue_.empty()) {
         radio_active_ = false;
         queue_.set_shuffle(settings_.shuffle);
@@ -5726,7 +5920,16 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
 {
     if (tracks.empty())
         return;
+    ++user_play_generation_;
     clear_playlist_order_backup();
+    if (radio_active_) {
+        // Play Next during radio: the block goes to the head of the
+        // pending theme queue, order preserved, radio untouched.
+        pending_theme_queue_.insert(pending_theme_queue_.begin(), tracks.begin(),
+                                    tracks.end());
+        main_window_.invalidate_transport();
+        return;
+    }
     if (queue_.empty()) {
         radio_active_ = false;
         queue_.set_shuffle(settings_.shuffle);
@@ -5753,6 +5956,11 @@ void App::play_next_tracks(const std::vector<Track>& tracks)
 void App::add_to_queue(const Track& track)
 {
     clear_playlist_order_backup();
+    if (radio_active_) {
+        pending_theme_queue_.push_back(track);
+        main_window_.invalidate_transport();
+        return;
+    }
     queue_.append(track);
     after_queue_changed();
     main_window_.invalidate_transport();
@@ -5763,6 +5971,14 @@ void App::add_to_queue_tracks(const std::vector<Track>& tracks)
     if (tracks.empty())
         return;
     clear_playlist_order_backup();
+    if (radio_active_) {
+        // Enqueue during radio: themes wait in the pending queue and
+        // the radio keeps sounding (never mixed into the station list).
+        pending_theme_queue_.insert(pending_theme_queue_.end(), tracks.begin(),
+                                    tracks.end());
+        main_window_.invalidate_transport();
+        return;
+    }
     const int first_added = static_cast<int>(queue_.size());
     for (const Track& track : tracks)
         queue_.append(track);
@@ -5918,6 +6134,7 @@ void App::clear_queue()
     clear_playlist_order_backup();
     const bool was_radio = radio_active_;
     radio_group_queue_ = false;
+    pending_theme_queue_.clear();
     queue_title_.clear();
     queue_.clear();
     restore_position_path_.clear();
@@ -5989,8 +6206,34 @@ void App::advance_and_play(bool natural_end)
     save_session_now();
 }
 
+bool App::start_pending_theme_queue()
+{
+    if (pending_theme_queue_.empty())
+        return false;
+    radio_active_ = false;
+    radio_group_queue_ = false;
+    queue_title_.clear();
+    clear_playlist_order_backup();
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    queue_.set_items(std::move(pending_theme_queue_), 0);
+    pending_theme_queue_.clear();
+    update_current_row();
+    play_current();
+    main_window_.on_queue_changed();
+    main_window_.on_playback_changed();
+    main_window_.reveal_playlist_track(0);
+    save_session_now();
+    return true;
+}
+
 void App::next_track()
 {
+    ++user_play_generation_;
+    // Themes enqueued during radio take over on Next: the
+    // pending queue starts instead of walking/stopping the station.
+    if (radio_active_ && start_pending_theme_queue())
+        return;
     if (radio_active_ && radio_group_queue_) {
         if (queue_.advance(false)) {
             play_radio_queue_current();
@@ -6032,6 +6275,9 @@ void App::next_track()
 
 void App::prev_track()
 {
+    ++user_play_generation_;
+    // Prev never starts the pending theme queue: it keeps walking
+    // stations (only Next takes over the pending themes).
     if (radio_active_ && radio_group_queue_) {
         // Previous station in the group (restart the current one at the
         // start of the list).
@@ -6073,6 +6319,7 @@ void App::stop_playback()
     const bool was_group_queue = radio_group_queue_;
     radio_active_ = false;
     radio_group_queue_ = false;
+    pending_theme_queue_.clear(); // explicit Stop discards the pending themes
     youtube_cancel_download();
     youtube_cancel_resolve();
     cancel_pending_playback();
@@ -6595,6 +6842,7 @@ void App::drain_youtube_imports()
         it = youtube_imports_.erase(it);
         if (!ok || playlist.entries.empty()) {
             youtube_pending_play_ = false;
+            youtube_pending_queue_ = false;
             status_note_.clear();
             status_error_ =
                 !error.empty() ? error : L"YouTube: no playable tracks found.";
@@ -6604,6 +6852,17 @@ void App::drain_youtube_imports()
         if (!save) {
             status_note_.clear();
             status_error_.clear();
+            if (youtube_pending_queue_) {
+                // Add to Queue from search results: queue the imported
+                // tracks without opening (or saving) the preview.
+                youtube_pending_queue_ = false;
+                std::vector<Track> tracks;
+                tracks.reserve(playlist.entries.size());
+                for (const YouTubeEntry& entry : playlist.entries)
+                    tracks.push_back(youtube_entry_to_track(entry, playlist.title));
+                add_to_queue_tracks(tracks);
+                continue;
+            }
             youtube_preview_playlist_ = std::move(playlist);
             youtube_preview_ = true;
             open_youtube_preview_view();
@@ -6895,6 +7154,7 @@ void App::drain_youtube_search()
     drain_one_youtube_search(youtube_search_state_);
     drain_one_youtube_search(youtube_playlist_search_state_);
     drain_youtube_page();
+    settle_pending_search_action();
 }
 
 void App::maybe_extend_search(int last_visible_row)
@@ -7051,6 +7311,7 @@ void App::drain_radio_search()
     }
     if (!radio_view_active()) {
         status_note_.clear();
+        settle_pending_search_action();
         return;
     }
     status_note_.clear();
@@ -7058,6 +7319,7 @@ void App::drain_radio_search()
         status_error_ = error.empty() ? L"Radio: no stations found." : error;
         main_window_.invalidate_all();
         main_window_.on_playback_changed();
+        settle_pending_search_action();
         return;
     }
     status_error_.clear();
@@ -7072,12 +7334,17 @@ void App::drain_radio_search()
     recompute_view();
     main_window_.on_view_changed(false, true);
     main_window_.on_playback_changed();
+    settle_pending_search_action();
 }
 
 void App::append_tracks_to_queue(std::vector<Track> tracks)
 {
     if (tracks.empty())
         return;
+    if (radio_active_) {
+        add_to_queue_tracks(tracks);
+        return;
+    }
     if (queue_.empty() && player_.info_fast().state == PlayerState::Stopped) {
         play_tracks(std::move(tracks), 0);
         return;

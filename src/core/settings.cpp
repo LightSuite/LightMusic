@@ -503,10 +503,51 @@ int find_last_search(const std::vector<std::wstring>& list, const std::wstring& 
     if (wanted.empty())
         return -1;
     for (size_t i = 0; i < list.size(); ++i) {
-        if (to_lower_ascii(clean_last_search_query(list[i])) == wanted)
+        if (to_lower_ascii(clean_last_search_query(last_search_query_of(list[i]))) ==
+            wanted)
             return static_cast<int>(i);
     }
     return -1;
+}
+
+std::wstring last_search_query_of(const std::wstring& entry)
+{
+    const size_t tab = entry.find(L'\t');
+    if (tab == std::wstring::npos)
+        return entry;
+    return entry.substr(tab + 1);
+}
+
+std::wstring last_search_label_of(const std::wstring& entry)
+{
+    const size_t tab = entry.find(L'\t');
+    if (tab == std::wstring::npos)
+        return entry;
+    const std::wstring label = entry.substr(0, tab);
+    return label.empty() ? last_search_query_of(entry) : label;
+}
+
+bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index,
+                              const std::wstring& label)
+{
+    if (index >= list.size())
+        return false;
+    const std::wstring query = last_search_query_of(list[index]);
+    const std::wstring cleaned = clean_last_search_query(label);
+    if (cleaned.empty() || query.empty())
+        return false;
+    list[index] = to_lower_ascii(cleaned) == to_lower_ascii(query)
+                      ? query
+                      : cleaned + L'\t' + query;
+    return true;
+}
+
+bool remove_last_search_entry(std::vector<std::wstring>& list, size_t index)
+{
+    if (index >= list.size())
+        return false;
+    list.erase(list.begin() + static_cast<std::ptrdiff_t>(index));
+    return true;
 }
 
 void push_last_search(std::vector<std::wstring>& list, const std::wstring& query)
@@ -515,9 +556,17 @@ void push_last_search(std::vector<std::wstring>& list, const std::wstring& query
     if (cleaned.empty())
         return;
     const int existing = find_last_search(list, cleaned);
-    if (existing >= 0)
+    std::wstring label;
+    if (existing >= 0) {
+        // A fresh search for a renamed entry keeps its custom label.
+        label = last_search_label_of(list[static_cast<size_t>(existing)]);
         list.erase(list.begin() + existing);
-    list.insert(list.begin(), cleaned);
+    }
+    const std::wstring entry =
+        !label.empty() && to_lower_ascii(label) != to_lower_ascii(cleaned)
+            ? label + L'\t' + cleaned
+            : cleaned;
+    list.insert(list.begin(), entry);
     if (list.size() > kLastSearchLimit)
         list.resize(kLastSearchLimit);
 }

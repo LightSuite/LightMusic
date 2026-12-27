@@ -1084,6 +1084,36 @@ void test_settings()
         CHECK(round.youtube_last_playlist_searches ==
               with_history.youtube_last_playlist_searches);
         CHECK(round.radio_last_searches == with_history.radio_last_searches);
+        // Renamed entries: label<tab>query storage, legacy plain entries,
+        // query-based find/push, INI round-trip, removal.
+        {
+            std::vector<std::wstring> entries;
+            push_last_search(entries, L"papa roach");
+            CHECK(rename_last_search_entry(entries, 0, L"PRS!"));
+            CHECK_EQ(entries[0], std::wstring(L"PRS!\tpapa roach"));
+            CHECK_EQ(last_search_label_of(entries[0]), std::wstring(L"PRS!"));
+            CHECK_EQ(last_search_query_of(entries[0]), std::wstring(L"papa roach"));
+            CHECK_EQ(find_last_search(entries, L"PAPA ROACH"), 0);
+            // Renaming back to the query stores the plain legacy form.
+            CHECK(rename_last_search_entry(entries, 0, L"Papa Roach"));
+            CHECK_EQ(entries[0], std::wstring(L"papa roach"));
+            // A fresh search keeps a custom label.
+            CHECK(rename_last_search_entry(entries, 0, L"PRS!"));
+            push_last_search(entries, L"linkin park");
+            push_last_search(entries, L"PAPA ROACH");
+            CHECK_EQ(entries[0], std::wstring(L"PRS!\tPAPA ROACH"));
+            CHECK_EQ(last_search_label_of(L"plain"), std::wstring(L"plain"));
+            CHECK_EQ(last_search_query_of(L"plain"), std::wstring(L"plain"));
+            CHECK(!rename_last_search_entry(entries, 9, L"x"));
+            CHECK(!rename_last_search_entry(entries, 0, L"  \t "));
+            CHECK(remove_last_search_entry(entries, 0));
+            CHECK(!remove_last_search_entry(entries, 9));
+            AppSettings renamed;
+            renamed.radio_last_searches = { L"Jazz FM\tjazz", L"rock" };
+            const AppSettings renamed_round =
+                settings_from_ini(settings_to_ini(renamed));
+            CHECK(renamed_round.radio_last_searches == renamed.radio_last_searches);
+        }
         // Parse caps each list at the limit.
         std::wstring many;
         for (int i = 0; i < 15; ++i)

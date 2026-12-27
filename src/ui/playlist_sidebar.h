@@ -19,6 +19,14 @@ public:
     virtual const Track* queue_track(size_t index) const = 0;
     virtual int queue_current_index() const = 0;
     virtual bool queue_row_is_liked(size_t index) const { (void)index; return false; }
+    // Theme tracks enqueued while radio sounds, shown after the queue
+    // rows under an "Up Next" header (they start on Next).
+    virtual size_t pending_queue_size() const { return 0; }
+    virtual const Track* pending_queue_track(size_t index) const
+    {
+        (void)index;
+        return nullptr;
+    }
 };
 
 struct PlaylistHit {
@@ -121,6 +129,7 @@ private:
     struct DisplayRow {
         bool header = false;
         int queue_index = -1;
+        int pending_index = -1; // >= 0: pending-theme row (view only)
         std::wstring label;
     };
     int total_rows(size_t count) const;
@@ -130,6 +139,7 @@ private:
     std::vector<int> queue_to_display_;
     uint64_t synced_revision_ = 0;
     size_t synced_count_ = 0;
+    size_t synced_pending_count_ = 0;
     bool synced_ = false;
 
     int dpi_ = 96;

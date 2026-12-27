@@ -16,6 +16,27 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-27 (menu standardization + radio pending queue, local
+  uncommitted on top of 34a27fc) —
+  Executed `plan.md` end to end: shared menu order/groups (hide not
+  grey, single-level Go to ▸ / Share ▸ submenus) across track,
+  now-playing, queue, radio and sidebar menus; radio queue rows get
+  the radio menu; search-result playlists lose Open Playlist and gain
+  Add to Queue; sidebar gains All Tracks / Liked Radios / station /
+  recent-search menus (recent searches store optional
+  `label<TAB>query` entries with Rename/Remove/Refresh).
+  Enqueue/Play Next during radio now parks themes in a pending queue
+  (radio never cut, stations never queued as themes; Next starts it —
+  Prev keeps walking stations — and the queue panel lists the pending
+  themes under "Up Next (starts with Next)"). Recent-search
+  Play/Add to Queue without cached results defer until the search
+  lands, cancelled by any other explicit play meanwhile. Breadcrumbs
+  end at the collection (song segment removed);
+  untitled queue header falls back to "Queue" in both modes. Files:
+  `src/app.cpp/.h`, `src/core/settings.cpp/.h`, `src/tests/test_core.cpp`,
+  `src/ui/main_window.cpp`, `src/ui/playlist_sidebar.cpp`, `AGENTS.md`.
+  Build gate passed; visual/live matrix left to the user.
+
 - 2026-12-27 (collapse/expand-all reimplemented as right-click,
   uncommitted) —
   Restores collapse/expand-all for the mother headers (LIBRARY /
@@ -28,8 +49,9 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
   uncenterable (~2px low despite the optical nudge) and read as a
   duplicate of the header's left chevron, so it was removed entirely;
   collapse/expand-all now lives in the mother-header right-click menu
-  (single Collapse/Expand All Sections item) — the documented
-  exception to "section headers have no menu". Mothers
+  (only Collapse All / Expand All items; right-click never folds by
+  itself, Smart included) — the documented exception to "section
+  headers have no menu". Mothers
   keep 4px before their first content row. Same
   iteration: sidebar hierarchy ladder (mother 12px semibold `text` at
   +28 > sub-mother 11px semibold at +44 > sub-sub-mother 11px regular

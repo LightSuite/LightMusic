@@ -115,3 +115,14 @@ inline constexpr size_t kLastSearchLimit = 10;
 void push_last_search(std::vector<std::wstring>& list, const std::wstring& query);
 // Index of query in a history list (case-insensitive trimmed match), or -1.
 int find_last_search(const std::vector<std::wstring>& list, const std::wstring& query);
+// Stored history entries are the query, or "<label>\t<query>" after a
+// rename (legacy plain entries stay valid: label == query). These split
+// a stored entry back into display label and searchable query.
+std::wstring last_search_query_of(const std::wstring& entry);
+std::wstring last_search_label_of(const std::wstring& entry);
+// Renames one entry (label == query stores the plain legacy form);
+// returns false for an out-of-range index or an empty label.
+bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index,
+                              const std::wstring& label);
+// Removes one entry; returns false for an out-of-range index.
+bool remove_last_search_entry(std::vector<std::wstring>& list, size_t index);

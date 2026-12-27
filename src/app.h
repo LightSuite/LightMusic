@@ -136,6 +136,12 @@ public:
     const Track* queue_track(size_t index) const override;
     int queue_current_index() const override;
     bool queue_row_is_liked(size_t index) const override;
+    size_t pending_queue_size() const override { return pending_theme_queue_.size(); }
+    const Track* pending_queue_track(size_t index) const override
+    {
+        return index < pending_theme_queue_.size() ? &pending_theme_queue_[index]
+                                                   : nullptr;
+    }
 
     // ExplorerRowModel: rows of the optional Explorer (folder) view.
     const ExplorerEntry& explorer_entry(size_t row) const override;
@@ -171,7 +177,6 @@ public:
     std::vector<std::wstring> breadcrumb_segments() const;
     // Current queue track when it belongs to the active YouTube view
     // (search results or playlist): the trailing breadcrumb segment.
-    bool youtube_context_song(int* visible_row, std::wstring* title) const;
     bool breadcrumb_can_go_up() const;
     void breadcrumb_go_up();
     void open_breadcrumb_segment(size_t index);
@@ -188,6 +193,10 @@ public:
     size_t view_count() const { return displayed_count_; }
     double view_duration_sec() const { return displayed_duration_; }
     size_t library_count() const { return library_.size(); }
+    std::shared_ptr<const std::vector<Track>> library_snapshot() const
+    {
+        return library_.snapshot();
+    }
     size_t queue_count() const { return queue_.size(); }
     uint64_t queue_revision() const { return queue_.revision(); }
     uint64_t view_revision() const { return view_revision_; }
@@ -222,6 +231,22 @@ public:
     // Clears one search-history list (0 = YouTube songs, 1 = YouTube
     // playlists, 2 = radio); persisted immediately.
     void clear_last_searches(int source);
+    // Search-history entries (label = renamed text or the query itself).
+    std::wstring last_search_label(int source, size_t index) const;
+    std::wstring last_search_query(int source, size_t index) const;
+    bool rename_last_search(int source, size_t index, const std::wstring& label);
+    bool remove_last_search(int source, size_t index);
+    // Fresh network search for a history entry (bypasses the result cache).
+    void refresh_last_search(int source, size_t index);
+    // Play / Add to Queue for a history entry: runs immediately when its
+    // results are already in hand, otherwise deferred until the search
+    // lands (cancelled when the user plays something else meanwhile).
+    void play_last_search(int source, size_t index);
+    void queue_last_search(int source, size_t index);
+    // Queues a saved YouTube playlist's tracks without opening it.
+    void queue_youtube_playlist(int index);
+    // Queues a YouTube playlist-search result (saved or preview import).
+    void queue_youtube_search_playlist(int row);
     const std::wstring& radio_view_group_name() const { return radio_view_group_name_; }
     bool add_user_radio(const std::wstring& name, const std::wstring& url,
                         std::wstring* error_out = nullptr,
@@ -231,6 +256,7 @@ public:
     void remove_user_radio(const std::wstring& url);
     void play_radio_station(const Track& station);
     bool radio_active() const { return radio_active_; }
+    bool radio_group_queue() const { return radio_group_queue_; }
     const Track* current_radio_track() const { return radio_active_ ? &radio_track_ : nullptr; }
     // Radio directory search (Radio Browser): the search box becomes a station
     // search while a radio view is active.
@@ -372,6 +398,11 @@ public:
                             const std::wstring& queue_title = std::wstring());
     const std::wstring& queue_title() const { return queue_title_; }
     void play_radio_queue_current();
+    // Starts the pending theme queue (enqueued during radio) as the
+    // active queue, clearing radio state. Returns false when empty.
+    bool start_pending_theme_queue();
+    bool pending_search_settled(int source, const std::wstring& query) const;
+    void settle_pending_search_action();
     void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
                               const std::vector<uint32_t>& indices, int current);
     void play_queue_row(int row);
@@ -591,6 +622,16 @@ private:
     std::vector<Track> radio_group_tracks_;
     bool radio_active_ = false;
     bool radio_group_queue_ = false; // queue is a station list (group context)
+    // Theme tracks enqueued while radio sounds: they wait here (the
+    // radio keeps playing) until Next starts them as the queue.
+    std::vector<Track> pending_theme_queue_;
+    // Deferred Play/Add-to-Queue for a recent search still loading.
+    enum class PendingSearchAction { None, Play, Queue };
+    PendingSearchAction pending_search_action_ = PendingSearchAction::None;
+    int pending_search_source_ = -1;
+    std::wstring pending_search_query_;
+    uint64_t pending_search_generation_ = 0;
+    uint64_t user_play_generation_ = 0; // bumped by explicit play choices
     std::wstring queue_title_; // queue context name shown as playlist header
     Track radio_track_;
     std::unordered_set<std::wstring> radio_failed_urls_;
@@ -606,6 +647,7 @@ private:
     int youtube_playlist_index_ = -1;
     bool youtube_preview_ = false;
     bool youtube_pending_play_ = false; // play first track when the preview import lands
+    bool youtube_pending_queue_ = false; // queue preview-import tracks when it lands
     YouTubePlaylist youtube_preview_playlist_;
     Library youtube_library_;
     struct YouTubePendingImport {
