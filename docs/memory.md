@@ -16,6 +16,17 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-26 (sidebar mothers + accent hierarchy, uncommitted on top of
+  d64e59f) —
+  Each tab now leads with a mother header (LIBRARY exists; new RADIOS
+  and YOUTUBE mothers wrap Liked/FAVS/recents, the inner YouTube section
+  renamed MY YOUTUBE). Mothers and the main pane header bar / column
+  headers / playlist headers use the native system accent tint
+  (`style_header_bg` + accent text); sub-mothers stay neutral. The
+  collapse/expand-all button moved from the tab row into the mother
+  header's right edge with a state-flipping chevron (up when anything
+  is expanded, down when all collapsed).
+
 - 2026-12-26 (last-searches clear + range-selection fix, uncommitted) —
   Each `LAST SEARCHES` sidebar header (songs/playlists/radio; stored and
   shown capped at 10 per list in config.ini) now carries an x button
