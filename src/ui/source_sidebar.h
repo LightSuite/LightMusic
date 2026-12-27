@@ -106,6 +106,10 @@ public:
                           const std::vector<size_t>& group_counts = {},
                           int separator_after = -1);
     void toggle_radio_group(int group);
+    // Collapse/expand all for the current tab's sections (mother
+    // header right-click; intentionally no visible icon).
+    void toggle_all_sections();
+    bool any_section_expanded() const;
     // Breadcrumb reveals: switch to the tab and expand the path.
     void expand_youtube_favs_group(int group);
     void expand_radio_favs();
@@ -280,6 +284,9 @@ private:
         size_t last_index = 0;
         // SectionFavsGroup only: 0 = MTV, 1 = TATW.
         int fav_group = 0;
+        // Final rows nested under a sub-sub header (YouTube FAVS groups)
+        // shift right by this many 16px steps in paint.
+        int indent = 0;
     };
 
     static int smart_slot(SmartGroupKind kind);

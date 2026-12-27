@@ -6822,16 +6822,25 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
             app_->play_radio_station_group(static_cast<int>(hit.root));
         return;
     }
-    if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
+    if (hit.kind == SidebarHit::LibraryHeader ||
+        hit.kind == SidebarHit::RadioMotherHeader ||
+        hit.kind == SidebarHit::YouTubeMotherHeader) {
+        // Exception to "section headers have no menu": right-click on a
+        // mother header toggles collapse/expand-all for its tab (there
+        // is intentionally no visible collapse-all icon).
+        sidebar_.toggle_all_sections();
+        hover_sidebar_ = SidebarHit{};
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        return;
+    }
+    if (hit.kind == SidebarHit::RadioHeader ||
         hit.kind == SidebarHit::RadioUser ||
         hit.kind == SidebarHit::RadioGroupHeader ||
         hit.kind == SidebarHit::YouTubeHeader || hit.kind == SidebarHit::FavsHeader ||
         hit.kind == SidebarHit::FavsGroupHeader ||
         hit.kind == SidebarHit::LastSearch || hit.kind == SidebarHit::LastSearchClear ||
         hit.kind == SidebarHit::TabLocal ||
-        hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube ||
-        hit.kind == SidebarHit::RadioMotherHeader ||
-        hit.kind == SidebarHit::YouTubeMotherHeader) {
+        hit.kind == SidebarHit::TabRadio || hit.kind == SidebarHit::TabYouTube) {
         return;
     }
     if (hit.kind == SidebarHit::YouTubePlaylist) {

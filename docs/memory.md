@@ -16,6 +16,27 @@ Governance: this file is a non-normative log. Only the newest/current handoff en
 
 <!-- Newest entry first: date, commit/tag, files touched, summary, verification, open follow-ups. -->
 
+- 2026-12-27 (collapse/expand-all reimplemented as right-click,
+  uncommitted) —
+  Restores collapse/expand-all for the mother headers (LIBRARY /
+  RADIOS / YOUTUBE) that the 2026-12-27 revert dropped standalone
+  ("to be reimplemented separately"); the neutral mother styling from
+  that revert stays. Same semantics as the reverted version
+  (`toggle_all_sections` / `any_section_expanded`; Local expand-all
+  leaves folder roots untouched). Refinement (pixel-measured): the
+  right-edge icon proved
+  uncenterable (~2px low despite the optical nudge) and read as a
+  duplicate of the header's left chevron, so it was removed entirely;
+  collapse/expand-all now lives on mother-header right-click — the
+  documented exception to "section headers have no menu". Mothers
+  keep 4px before their first content row. Same
+  iteration: sidebar hierarchy ladder (mother 12px semibold `text` at
+  +28 > sub-mother 11px semibold at +44 > sub-sub-mother 11px regular
+  at +60 > finals 13px mixed case, +16 more under a sub-sub-mother via
+  `Row::indent`) and 16px inter-section gaps (mother to first
+  sub-mother included). Files: `source_sidebar.h/.cpp`,
+  `main_window.cpp`, `AGENTS.md`.
+
 - 2026-12-26 (sidebar mothers + accent hierarchy, uncommitted on top of
   d64e59f) —
   Each tab now leads with a mother header (LIBRARY exists; new RADIOS

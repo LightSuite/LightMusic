@@ -449,6 +449,30 @@ the external skills — treat them as accelerators, never as dependencies.
   The sidebar has a fixed top `Local | Radio | YouTube` tab switch
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
+  Right-clicking a mother header (LIBRARY / RADIOS / YOUTUBE) toggles
+  collapse/expand-all for its tab (`toggle_all_sections`): it
+  collapses every collapsible section of the current tab (Local also
+  folds folder roots and prunes the folder batch selection; expand-all
+  leaves roots untouched to avoid mass child loading) or expands them
+  all when none is expanded. There is intentionally no visible
+  collapse-all icon (a second arrow on the mother row read as a
+  duplicate of the header's own chevron and never centered cleanly);
+  this is the documented exception to "section headers have no menu"
+  in `show_sidebar_menu`. A mother keeps only 4 logical px before
+  its first content row (LIBRARY -> All Tracks, RADIOS -> Liked
+  Radios); the 16px gaps separate sections/sub-mothers, never a
+  mother from its own first child.
+  Sidebar hierarchy (paint indent = hit-test chevron threshold, one
+  source): mother headers (LIBRARY/RADIOS/YOUTUBE, 12px semibold in
+  `theme.text`, label at +28) > sub-mothers (SMART VIEWS / PLAYLISTS /
+  MUSIC FOLDERS, LIGHTMUSIC RADIO FAVS, LIGHTMUSIC YOUTUBE FAVS /
+  MY YOUTUBE, 11px semibold `text2`, label at +44) > sub-sub-mothers
+  (ARTISTS/ALBUMS/GENRES, radio groups, FAVS groups, 11px regular,
+  label at +60) > final rows (13px mixed case with icon/art; finals
+  under a sub-sub-mother shift +16 via `Row::indent`). Inter-section
+  gaps are 16 logical px (mother to first sub-mother included); the
+  `LAST SEARCHES` / `LIKED PLAYLISTS` subheaders paint in the lighter
+  regular style. Mothers stay neutral (no accent paint).
   ReplayGain on-the-fly analysis resolves `youtube:` tracks to their cached
   file and keys results by the track path; the download worker pre-analyses so
   gain applies from the first sample. Radio streams never inherit a queue
