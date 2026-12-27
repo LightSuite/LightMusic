@@ -91,9 +91,20 @@ void destroy_themed_menu(HMENU menu)
         DeleteObject(brush);
 }
 
+namespace {
+ThemedMenuTestHook g_test_hook = nullptr;
+}
+
+void set_themed_menu_test_hook(ThemedMenuTestHook hook)
+{
+    g_test_hook = hook;
+}
+
 int show_themed_menu(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi, POINT screen_pt,
                      const std::vector<ThemedMenuSpec>& specs)
 {
+    if (g_test_hook)
+        return g_test_hook(specs);
     (void)fonts;
     (void)dpi;
     HMENU menu = build_themed_menu(specs, theme.card);

@@ -2,6 +2,7 @@
 #include "gfx.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <unordered_map>
@@ -17,6 +18,41 @@ IDWriteFactory* g_factory = nullptr;
 IDWriteGdiInterop* g_gdi_interop = nullptr;
 IDWriteFontCollection* g_font_collection = nullptr;
 IDWriteRenderingParams* g_rendering_params = nullptr;
+
+// Render-harness diagnostics (disabled unless text_stats_reset was called).
+std::atomic<bool> g_stats_on{ false };
+std::atomic<unsigned long long> g_stat_draws{ 0 };
+std::atomic<unsigned long long> g_stat_glyph_pixels{ 0 };
+std::atomic<unsigned long long> g_stat_zero_ink{ 0 };
+std::atomic<unsigned long long> g_stat_missing_glyph{ 0 };
+std::atomic<unsigned long long> g_stat_rejected{ 0 };
+
+void stat_rejected()
+{
+    if (g_stats_on.load(std::memory_order_relaxed))
+        g_stat_rejected.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool text_has_visible_chars(const std::wstring& text)
+{
+    for (wchar_t c : text) {
+        if (c > L' ' && c != 0x00A0)
+            return true;
+    }
+    return false;
+}
+
+void stat_record(bool visible, unsigned long long covered, unsigned int missing)
+{
+    if (!g_stats_on.load(std::memory_order_relaxed))
+        return;
+    g_stat_draws.fetch_add(1, std::memory_order_relaxed);
+    g_stat_glyph_pixels.fetch_add(covered, std::memory_order_relaxed);
+    if (missing > 0)
+        g_stat_missing_glyph.fetch_add(1, std::memory_order_relaxed);
+    if (covered == 0 && visible)
+        g_stat_zero_ink.fetch_add(1, std::memory_order_relaxed);
+}
 
 struct FormatEntry {
     std::wstring face;
@@ -133,6 +169,8 @@ struct GlyphBox {
     int rel_left = 0;
     int rel_top = 0;
     int created_width = 0;
+    unsigned long long covered = 0;   // pixels with any glyph coverage
+    unsigned int missing_glyphs = 0;  // .notdef glyph runs counted at capture
     std::vector<uint8_t> cov; // w*h*3, RGB coverage bytes
     std::vector<GlyphRun> runs;
 };
@@ -306,8 +344,8 @@ FormatEntry* get_format(const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
 class BitmapTextRenderer : public IDWriteTextRenderer {
 public:
     BitmapTextRenderer(IDWriteBitmapRenderTarget* target, IDWriteRenderingParams* params,
-                       COLORREF color)
-        : target_(target), params_(params), color_(color)
+                       COLORREF color, unsigned int* missing_out = nullptr)
+        : target_(target), params_(params), color_(color), missing_out_(missing_out)
     {
     }
 
@@ -371,6 +409,12 @@ public:
                                            const DWRITE_GLYPH_RUN_DESCRIPTION*,
                                            IUnknown*) override
     {
+        if (missing_out_ && glyph_run) {
+            for (UINT32 i = 0; i < glyph_run->glyphCount; ++i) {
+                if (glyph_run->glyphIndices[i] == 0)
+                    ++*missing_out_;
+            }
+        }
         return target_->DrawGlyphRun(baseline_x, baseline_y, measuring_mode, glyph_run,
                                      params_, color_, nullptr);
     }
@@ -399,6 +443,7 @@ private:
     IDWriteBitmapRenderTarget* target_;
     IDWriteRenderingParams* params_;
     COLORREF color_;
+    unsigned int* missing_out_ = nullptr;
 };
 
 } // namespace
@@ -586,8 +631,11 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
                COLORREF color)
 {
-    if (!target || !g_factory || !g_rendering_params || !canvas_dc || value.empty())
+    if (!target || !g_factory || !g_rendering_params || !canvas_dc || value.empty()) {
+        if (!value.empty())
+            stat_rejected();
         return;
+    }
 
     const int layout_width = rect.right - rect.left;
     const int layout_height = rect.bottom - rect.top;
@@ -604,8 +652,10 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                                                     : DWRITE_PARAGRAPH_ALIGNMENT_NEAR;
 
     FormatEntry* entry = get_format(font, horizontal, vertical);
-    if (!entry || !entry->format)
+    if (!entry || !entry->format) {
+        stat_rejected();
         return;
+    }
     // Copy the format pointer by value: the ellipsis trim below calls
     // text_measure -> get_format, which may push_back and reallocate
     // g_formats, invalidating `entry`. The COM pointer value stays valid
@@ -741,6 +791,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             }
         }
     };
+    const bool visible_text = text_has_visible_chars(*text);
     if (canvas_pixels && canvas_stride != 0) {
         auto glyph_it = g_glyph_cache.find(key);
         if (glyph_it != g_glyph_cache.end()) {
@@ -751,6 +802,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             else if (horizontal == DWRITE_TEXT_ALIGNMENT_TRAILING)
                 dl += layout_width - box.created_width;
             composite_glyphs(box, dl, static_cast<int>(rect.top));
+            stat_record(visible_text, box.covered, box.missing_glyphs);
             return;
         }
     }
@@ -762,8 +814,10 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             text->c_str(), static_cast<UINT32>(text->size()), text_format,
             static_cast<FLOAT>(layout_width),
             static_cast<FLOAT>(layout_height > 0 ? layout_height : 1), &layout);
-        if (FAILED(hr) || !layout)
+        if (FAILED(hr) || !layout) {
+            stat_rejected();
             return;
+        }
 
         DWRITE_TEXT_METRICS metrics{};
         layout->GetMetrics(&metrics);
@@ -843,7 +897,9 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             for (int y = gby; y < gby + gbh; ++y)
                 memset(dib.bits + static_cast<size_t>(y * dib.stride + gbx), 0xFF,
                        static_cast<size_t>(gbw) * sizeof(uint32_t));
-            BitmapTextRenderer white(target, g_rendering_params, RGB(0, 0, 0));
+            unsigned int missing_glyphs = 0;
+            BitmapTextRenderer white(target, g_rendering_params, RGB(0, 0, 0),
+                                     &missing_glyphs);
             layout_entry.layout->Draw(nullptr, &white, static_cast<FLOAT>(draw_left),
                                       static_cast<FLOAT>(draw_top));
             GdiFlush();
@@ -853,6 +909,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             box.rel_left = layout_entry.rel_left;
             box.rel_top = layout_entry.rel_top;
             box.created_width = layout_entry.created_width;
+            box.missing_glyphs = missing_glyphs;
             box.cov.resize(static_cast<size_t>(gbw) * static_cast<size_t>(gbh) * 3);
             for (int yy = 0; yy < gbh; ++yy) {
                 const uint32_t* srow =
@@ -866,6 +923,8 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                     c[1] = static_cast<uint8_t>((px >> 8) & 255);
                     c[2] = static_cast<uint8_t>(px & 255);
                     const bool nz = c[0] != 255 || c[1] != 255 || c[2] != 255;
+                    if (nz)
+                        ++box.covered;
                     if (nz && run_start < 0)
                         run_start = xx;
                     if (!nz && run_start >= 0) {
@@ -890,6 +949,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             if (box_bytes > kMaxGlyphCacheBytes) {
                 // A single box larger than the whole budget is never cached.
                 composite_glyphs(box, draw_left, draw_top);
+                stat_record(visible_text, box.covered, box.missing_glyphs);
                 return;
             }
             evict_glyphs_for(box_bytes);
@@ -897,6 +957,8 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             if (inserted.second)
                 g_glyph_cache_bytes += box_bytes;
             composite_glyphs(inserted.first->second, draw_left, draw_top);
+            stat_record(visible_text, inserted.first->second.covered,
+                        inserted.first->second.missing_glyphs);
             return;
         }
     }
@@ -915,7 +977,8 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
                box_top, SRCCOPY);
     }
 
-    BitmapTextRenderer renderer(target, g_rendering_params, color);
+    unsigned int missing_glyphs = 0;
+    BitmapTextRenderer renderer(target, g_rendering_params, color, &missing_glyphs);
     layout_entry.layout->Draw(nullptr, &renderer, static_cast<FLOAT>(draw_left),
                               static_cast<FLOAT>(draw_top));
     /* Copy back with BitBlt instead of a flushed memcpy: GDI orders the
@@ -923,7 +986,31 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
        per-cell GdiFlush is needed on the hot path. */
     BitBlt(canvas_dc, box_left, box_top, box_width, box_height, target_dc, box_left, box_top,
            SRCCOPY);
-}SIZE text_measure(const UiFont& font, const std::wstring& value)
+    stat_record(visible_text, visible_text ? 1u : 0u, missing_glyphs);
+}
+
+void text_stats_reset()
+{
+    g_stat_draws.store(0, std::memory_order_relaxed);
+    g_stat_glyph_pixels.store(0, std::memory_order_relaxed);
+    g_stat_zero_ink.store(0, std::memory_order_relaxed);
+    g_stat_missing_glyph.store(0, std::memory_order_relaxed);
+    g_stat_rejected.store(0, std::memory_order_relaxed);
+    g_stats_on.store(true, std::memory_order_relaxed);
+}
+
+TextDrawStats text_stats()
+{
+    TextDrawStats s;
+    s.draws = g_stat_draws.load(std::memory_order_relaxed);
+    s.glyph_pixels = g_stat_glyph_pixels.load(std::memory_order_relaxed);
+    s.zero_ink_draws = g_stat_zero_ink.load(std::memory_order_relaxed);
+    s.missing_glyph_draws = g_stat_missing_glyph.load(std::memory_order_relaxed);
+    s.rejected_draws = g_stat_rejected.load(std::memory_order_relaxed);
+    return s;
+}
+
+SIZE text_measure(const UiFont& font, const std::wstring& value)
 {
     SIZE size{ 0, 0 };
     if (!g_factory || value.empty())

@@ -358,7 +358,7 @@ struct VolPilot {
 
 } // namespace
 
-int run_tray_render(const std::wstring& out_dir)
+int run_tray_render(const std::wstring& out_dir, bool full)
 {
     // DirectWrite globals (factory/GDI interop/rendering params) are created
     // by text_init(), which only the app entry point calls; without it every
@@ -383,8 +383,11 @@ int run_tray_render(const std::wstring& out_dir)
         { L"light-144", 1, 144 },
         { L"dark-144", 2, 144 },
     };
+    const int variant_count =
+        full ? static_cast<int>(sizeof(variants) / sizeof(variants[0])) : 1;
     for (const FakeCase& fc : fake_cases()) {
-        for (const Variant& v : variants) {
+        for (int vi = 0; vi < variant_count; ++vi) {
+            const Variant& v = variants[vi];
             const std::wstring path =
                 out_dir + L"\\tray_" + fc.name + L"_" + v.suffix + L".png";
             if (render_one(fc, v.theme_mode, v.dpi, path)) {
