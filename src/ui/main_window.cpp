@@ -6817,17 +6817,14 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         if (hit.root >= defaults.size())
             return;
         active_radio_station_ = static_cast<int>(hit.root);
-        enum { CMD_PLAY = 1, CMD_OPEN_GROUP };
+        enum { CMD_PLAY = 1 };
         const std::vector<ThemedMenuSpec> specs = {
             { L"Play", CMD_PLAY },
-            { L"Open Group", CMD_OPEN_GROUP },
         };
         const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
                                          screen_pt, specs);
         if (cmd == CMD_PLAY)
             app_->play_radio_station_group(static_cast<int>(hit.root));
-        else if (cmd == CMD_OPEN_GROUP)
-            app_->open_radio_group_for_station(static_cast<int>(hit.root));
         return;
     }
     if (hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::RadioHeader ||
