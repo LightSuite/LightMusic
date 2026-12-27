@@ -125,9 +125,11 @@ drag order, session) and restore them afterwards.
 26. Theme: Options > Appearance > Theme — System follows Windows
     (change OS theme, app follows), Light/Dark force and persist
     across restart; accent stays the Windows accent.
-27. Prompt dialog with a long prefilled name shows the full text
-    (not scrolled to tail); confirm dialogs work for destructive
-    actions.
+27. Shared dialogs: long prefilled prompt name shows full text (not
+    scrolled to tail); New Playlist uses placeholder label; empty name
+    disables action and shows error under field; destructive confirm
+    starts on Cancel; Enter/Esc/Tab/close X work; no app flash on open/
+    close; clicks outside do not close.
 28. Player workspace wide and stacked (narrow per UI §9 "Player
     switch" row): no decorative
     circles/glows, queue toggle hidden, caption switch gap respected,

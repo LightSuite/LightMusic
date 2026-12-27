@@ -96,7 +96,8 @@ in `shell_integration` + `App::init`).
 - `src\ui\` - `theme`/`ui_style`, `text`/`gfx`, `main_window`,
   `track_list`, `source_sidebar`, `playlist_sidebar`, `transport`,
   `cover_art`, `row_artwork`, `row_paint`, playlist/prompt/picker,
-  `themed_menu`, `tray`, `tray_panel`, `app_icon`, `options_dialog`.
+  `themed_menu`, `tray`, `tray_panel`, `app_icon`, `options_dialog`,
+  `dialog_component`.
 - `src\setup\` + `resources\LightMusicSetup.rc` - custom installer/
   uninstaller (asInvoker UI, elevated auto-install/uninstall; app
   launches unelevated only from Done/Finish).

@@ -180,10 +180,17 @@ is no longer resolvable, or the queue is empty. Contexts: now-playing
 menu (transport and Player art), track row menu inside a playlist view,
 queue row menu.
 
-Destructive actions confirm once via `confirm_dialog`; renames use
-`prompt_text`. Dialogs are borderless themed windows (never
-`MessageBoxW`); prompt EDITs are sized (`layout_prompt`) before
-`EM_SETSEL`/`SetFocus` so long names are not clipped to their tail.
+Destructive actions confirm once via shared `confirm_dialog`; renames
+and new playlist use shared `prompt_text` (`dialog_prompt`); import/
+export errors use `dialog_alert` (all `src\ui\dialog_component.*`).
+Dialogs are normal owner popups (never `MessageBoxW`; no layered/veil
+overlay and no app repaint on open/close): radius 8, border 1 px, DWM
+corners/shadow, padding 20, 16 px semibold title, 32x32 close, buttons
+32/min 88/gap 8, initial focus + Enter/Esc/Tab trap; destructive red
+with Cancel focused; New YouTube Playlist label-as-placeholder; error
+under field; action disabled when empty; picker shares surface/buttons/
+focus/Esc. Close: `EnableWindow(owner, TRUE)` before `DestroyWindow`.
+Clicks outside the card do not close.
 
 ## 6. Queue semantics
 
@@ -354,21 +361,26 @@ Method: canonical elevated QA in `windows_tools\AGENTS.md`.
    render mode that paints the real panel code with fake snapshots
    and writes PNGs, creating no window, touching no user data, and
    coexisting with the running app. Generate with
-   `build\LightMusic-tests.exe --render-tray build\qa\renders`
+   `build\LightMusic-tests.exe --render-tray build\qa\renders` (default
+   light-96 pass; append `all` for the light/dark x 96/144 matrix)
    (gitignored), then open and review every PNG (states: playing,
    paused, volume popover open, radio, no queue, long texts, long
-   duration, liked, muted; light/dark at 96 and 144 DPI). The render
+   duration, liked, muted). The render
    TU unity-includes `tray_panel.cpp`, so it always reflects the
    shipped painting code; it does not cover window placement,
    interactions, or real corner clipping (PNG corners are square). The
    Options dialog uses the same windowless pattern via
    `build\LightMusic-tests.exe --render-dialogs build\qa\renders`
-   (normal, rg-disabled, empty, extremes, zoom-min; light/dark at 96 and
-   144 DPI). The main window (Library and Player modes) renders the same
-   way via `build\LightMusic-tests.exe --render-main build\qa\renders`
-   (populated, empty, scanning, long texts, volume 0/100; light/dark at
-   96 and 144 DPI); every main-window visual change is reviewed through
-   those PNGs before calling it done, in addition to the phase-2 capture.
+   (Options variants + shared dialog/picker previews; default light-96,
+   `all` for full matrix). The main window (Library and Player modes)
+   renders the same way via
+   `build\LightMusic-tests.exe --render-main build\qa\renders`
+   (populated, empty, scanning, long texts, volume 0/100; default
+   light-96, `all` for full matrix). Windowless flows:
+   `build\LightMusic-tests.exe --qa-ux build\qa\qa-ux` and
+   `--qa-clicks build\qa\clicks`; every main-window visual change is
+   reviewed through those PNGs before calling it done, in addition to
+   the phase-2 capture.
 
 Never ship with: misplaced controls after resize/DPI/mode change,
 double-tinted rows, stuck hover/drag/marquee states, unreadable
