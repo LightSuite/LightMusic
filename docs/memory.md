@@ -26,12 +26,12 @@ See `docs\pending.md` (single "playing from" indicator;
 - 2026-12-27 (Part B: fixed Liked indicator before Duration, local
   uncommitted on feat/menu-standardization) —
   `plan-groups-and-liked.md` Part B executed, Part A untouched.
-  Main table + Player full queue: 20px box, right edge 8px (scaled)
-  left of Duration (else Format, else right-edge fallback), `sy(28)`
-  layout spacer before the anchor column in both relayout branches
-  and both `resize_column_to_px` avail computations; trailing 34px
-  reserve removed. Compact queue sidebar: same widget at 16px before
-  the duration text — always reserved, hover `+`, clickable
+  Main table, Player full queue and compact queue sidebar: fixed
+  Liked anchor per UI §9 row "Liked `+`/✓ anchor"
+  (`skills\lightmusic-ui\SKILL.md` — single home for the measures);
+  trailing reserve removed, anchor spacer in both relayout branches
+  and both `resize_column_to_px` avail computations. Compact sidebar:
+  same widget, always reserved, hover `+`, clickable
   (`compact_like_rect`/`like_rect`; `main_window` picker anchor goes
   through `like_rect`). Semantics unchanged: `+` adds, `✓` still
   opens the playlist picker selector. No tooltips. Files:
@@ -47,8 +47,9 @@ See `docs\pending.md` (single "playing from" indicator;
   `lightmusic-ux-regression` matrix not captured (see pending.md).
   Follow-up: Part A only. Stopped per instruction after Part B.
 
-Executed-plan summaries (2026-12-27: `plan.md`, `plan-adjustments.md`,
-`plan-navigation.md`, `plan-sidebar.md`) were pruned in the rules purge:
-canonical records are the plans in `docs\history\`, the code, and git.
+Executed-plan summaries (2026-12-27: `docs\history\plan.md`,
+`docs\history\plan-adjustments.md`, `docs\history\plan-navigation.md`,
+`docs\history\plan-sidebar.md`) were pruned in the rules purge:
+canonical records are those plans, the code, and git.
 New entries: date, files touched, summary, verification, open follow-ups.
 No secrets or machine-specific data.
