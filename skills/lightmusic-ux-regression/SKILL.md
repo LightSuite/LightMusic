@@ -109,6 +109,7 @@ drag order, session) and restore them afterwards.
 27. Prompt dialog with a long prefilled name shows the full text
     (not scrolled to tail); confirm dialogs work for destructive
     actions.
-28. Player workspace wide and stacked (<860px): no decorative
+28. Player workspace wide and stacked (narrow per UI §9 "Player
+    switch" row): no decorative
     circles/glows, queue toggle hidden, caption switch gap respected,
     Liked chip picker placement correct in both layouts.

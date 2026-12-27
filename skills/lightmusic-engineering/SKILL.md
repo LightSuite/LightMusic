@@ -99,6 +99,8 @@ before editing shared infrastructure: `AGENTS.md` list.
   worker; radio uses `rg_default_db`, never a stale queue gain.
 - Failures: `skip_after_error()` advances with a queue-length guard;
   radio failures keep failed-station marking.
+- Tests: add/update tests for any core logic change (build gate:
+  `AGENTS.md` Commands).
 
 ## Artwork
 
