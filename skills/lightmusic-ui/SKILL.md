@@ -253,6 +253,8 @@ empty/running/error states -> tests, in one pass.
 
 ## 12. Visual verification gate (every UI change)
 
+Lean QA default per edit: one build/test pass and, for a UI change, inspect only the changed surface (at most 1-2 captures); rely on existing regression assertions; full matrices, pixel sweeps and coverage audits are pre-release only. Never weaken or delete a test to pass.
+
 A UI change is incomplete until a reviewed capture passes. Capture
 source: your own test/sandbox instance when the phase allows it, or
 ask the user for a photo. Without a capture, report
