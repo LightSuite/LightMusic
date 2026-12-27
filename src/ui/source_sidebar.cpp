@@ -995,8 +995,8 @@ void SourceSidebar::rebuild()
     {
         const int mother_top = y;
         push_section(Row::SectionLibrary, H(28));
-        rc_collapse_all_ = { row_right - S(28), mother_top + S(4),
-                             row_right - S(6), mother_top + H(28) - S(4) };
+        rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                             row_right - S(6), mother_top + H(28) - S(2) };
     }
     if (library_expanded_) {
         Row row;
@@ -1107,8 +1107,8 @@ void SourceSidebar::rebuild()
         {
             const int mother_top = y;
             push_section(Row::SectionRadioMother, H(32));
-            rc_collapse_all_ = { row_right - S(28), mother_top + S(6),
-                                 row_right - S(6), mother_top + H(32) - S(6) };
+            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                                 row_right - S(6), mother_top + H(32) - S(2) };
         }
         if (radio_mother_expanded_) {
         // Liked Radios is the user's own list: outside the Favs section,
@@ -1208,8 +1208,8 @@ void SourceSidebar::rebuild()
         {
             const int mother_top = y;
             push_section(Row::SectionYouTubeMother, H(32));
-            rc_collapse_all_ = { row_right - S(28), mother_top + S(6),
-                                 row_right - S(6), mother_top + H(32) - S(6) };
+            rc_collapse_all_ = { row_right - S(28), mother_top + S(2),
+                                 row_right - S(6), mother_top + H(32) - S(2) };
         }
         if (youtube_mother_expanded_) {
         // LIGHTMUSIC YOUTUBE FAVS subgroup inside the mother.
@@ -1939,7 +1939,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                               style_hover_fill(theme));
         canvas.text(fonts.icons_small,
                     any_section_expanded() ? glyph::kChevronUp : glyph::kChevronDown, br,
-                    DT_CENTER, hot ? theme.text : theme.text2);
+                    DT_CENTER | DT_VCENTER, hot ? theme.text : theme.text2);
     };
 
     for (const Row& row : visible_rows_) {
