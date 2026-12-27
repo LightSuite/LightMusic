@@ -63,6 +63,12 @@ void create_veil(HWND owner, const Theme& theme, HWND card_hwnd, HWND* veil_out)
 void destroy_veil(HWND veil);
 void restore_owner_focus(HWND owner, HWND prev_focus);
 
+// Owner-painted backdrop dimming for modal dialogs: no layered overlay
+// window is created over the app, so opening/closing cannot flash the
+// owner surface. The owner repaints itself dimmed while a modal is open.
+void set_backdrop(HWND owner, bool active);
+bool backdrop_active(HWND hwnd);
+
 } // namespace dialogui
 
 // Full shared modal dialogs (owner-modal with veil, centered on owner).

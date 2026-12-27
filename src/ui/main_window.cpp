@@ -13,6 +13,7 @@
 
 #include "app.h"
 #include "app_version.h"
+#include "dialog_component.h"
 #include "explorer.h"
 #include "format.h"
 #include "playlist_picker.h"
@@ -3635,6 +3636,8 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
         canvas.text(fonts_.small, tip, tt, DT_LEFT | DT_VCENTER, theme.text);
     }
 
+    if (dialogui::backdrop_active(hwnd_))
+        canvas.dim(theme.dark ? 140 : 89);
     canvas.end(static_cast<int>(clip.left), static_cast<int>(clip.top));
 }
 

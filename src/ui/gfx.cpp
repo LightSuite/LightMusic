@@ -293,6 +293,25 @@ void Canvas::discard()
     cleanup();
 }
 
+void Canvas::dim(int alpha)
+{
+    if (!pixels_ || alpha <= 0 || w_ <= 0 || h_ <= 0)
+        return;
+    if (alpha > 255)
+        alpha = 255;
+    const uint32_t inv = static_cast<uint32_t>(255 - alpha);
+    for (int y = 0; y < h_; ++y) {
+        uint32_t* row = pixels_ + static_cast<size_t>(y) * static_cast<size_t>(stride_);
+        for (int x = 0; x < w_; ++x) {
+            const uint32_t p = row[x];
+            const uint32_t r = ((p >> 16) & 0xFFu) * inv / 255u;
+            const uint32_t g = ((p >> 8) & 0xFFu) * inv / 255u;
+            const uint32_t b = (p & 0xFFu) * inv / 255u;
+            row[x] = (r << 16) | (g << 8) | b;
+        }
+    }
+}
+
 void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
 {
     l -= ox_;
