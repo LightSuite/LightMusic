@@ -21,7 +21,7 @@ web runtime, no installer required and no cloud or telemetry.
 ### Goals
 
 - Local library playback with a folder-first browser (FileZilla-style panes).
-- At least 10 audio formats supported and verified on Windows 10 22H2 / 11.
+- At least 11 audio formats supported and verified on Windows 10 22H2 / 11.
 - Fast metadata scan with a persistent cache; fully virtualized track view.
 - Gapless-friendly, event-driven WASAPI playback with no UI blocking.
 - Same visual language as the Light suite: custom-drawn Win32, follows Windows
@@ -159,12 +159,12 @@ web runtime, no installer required and no cloud or telemetry.
   `AppsUseLightTheme` / accent approach used in the suite; reload on
   `WM_SETTINGCHANGE`; no theme switch toggle.
 
-## 5. Supported formats (10 required)
+## 5. Supported formats (11)
 
 Phase 0 spike on this Windows 11 machine confirmed native Media Foundation
 decoders for MP3/MPEG audio, FLAC, AAC, ALAC, WMA, ALAC, and WAV PCM/ADPCM;
 Ogg Vorbis will use vendored `stb_vorbis.c`, and AIFF an own PCM reader. The
-required matrix is 10 formats/containers:
+format matrix is 11 formats/containers:
 
 | # | Format | Extensions | Decoder |
 |---|--------|------------|---------|
@@ -178,9 +178,10 @@ required matrix is 10 formats/containers:
 | 8 | MP2 (MPEG Layer II) | `.mp2` | Media Foundation (MPEG Audio Decoder MFT) |
 | 9 | Ogg Vorbis | `.ogg`, `.oga` | Vendored `stb_vorbis.c` (static) |
 | 10 | AIFF / AIFF-C (PCM / float / sowt) | `.aif`, `.aiff` | Own PCM/float reader |
+| 11 | Opus | `.opus` | Bundled libogg/libopus/opusfile |
 
-- Stretch/optional (not required for the 10): Opus `.opus`, AMR-NB `.amr`
-  (native MF), WavPack `.wv`, Monkey's Audio `.ape`, AC-3.
+- Stretch/optional (not required for the 11): AMR-NB `.amr` (native MF),
+  WavPack `.wv`, Monkey's Audio `.ape`, AC-3.
 - Decoder selection is runtime fallback based, not OS-version hardcoded: try
   MF first, then the own/stb decoder for `.ogg`/`.aiff`/`.wav` if MF fails.
 - Unsupported/corrupt files: row stays listed by extension, playback shows a

@@ -11,11 +11,11 @@ installed.
 
 ## Portable agent rules (self-contained)
 
-This repo is self-contained: these rules apply in any clone, on any machine, with any agent tool or none. Optional user-level or workspace-level rules may add to — never replace — this block; identical wording across layers is intentional (loaders merge texts, they do not enforce precedence), so a rule needed everywhere is repeated verbatim instead of referenced.
+This repo is self-contained: these rules apply in any clone, on any machine, with any agent tool or none. Optional user-level or workspace-level rules may add to — never replace — this block; where layers conflict, the session's precedence chain applies and the lower copy must be fixed in the same task. A rule needed everywhere is repeated verbatim so the repo stays workable without those files.
 
 - Precedence: explicit user request > safety/Safe testing > this file > active repo skill > memory/history (never normative).
 - Safe by default (phase 1): investigation, tests, subagents, audits and docs-only work do not launch/close/kill/elevate/install/schedule apps, send synthetic input, trigger UAC, or touch the user's live session. Pure tests, static review, sandbox runs and attach-only measurement only; report what was not verified live.
-- Delivery (phase 2): only the parent session, only for code changes, only with the user present or on explicit request in this session. Subagents never deliver; they hand back build + checks + what was not verified live. A phase-2 code edit ends with the local rebuild installed/running (the copy this machine actually runs) left open for the user to test, with checks reported. Docs/rules-only and audit tasks end at phase 1 with a plain report.
+- Delivery (phase 2): only the parent session, only for code changes, only with the user present or on explicit request in this session. An explicit in-session request from the user to do work in the running app (close it, rebuild, reinstall, relaunch) IS that phase-2 authorization: execute it directly, do not re-ask and do not stall on phase-1 rules — phase 1 remains the default only absent such a request. Subagents never deliver; they hand back build + checks + what was not verified live. A phase-2 code edit ends with the local rebuild installed/running (the copy this machine actually runs) left open for the user to test, with checks reported. Docs/rules-only and audit tasks end at phase 1 with a plain report.
 - Context zoom in debugging, fixes and edits (micro/macro): zoom in (micro) = smallest repro and exact call site before changing code; zoom out (macro) = who contains/controls it, who consumes the result, and shared state (caches, registries, handles, config) before editing shared infrastructure. A symptom in several surfaces ⇒ shared layer, zoom out; in exactly one place ⇒ zoom in. Enumerate every consumer/writer and re-check aliasing, cache-key completeness and cross-context reuse. Declare the level when diagnosing (not for trivial edits). This condensed form is the portable method; a fuller method in optional user-level rules may expand it when present, never contradict it.
 - Git/language: never commit/push/tag/publish unless explicitly asked; Conventional Commits in English. Chat in Spanish; code, docs and artifacts in English.
 - Verification/tests by phase: while iterating, compile only (use the repo's fast/skip-tests build path when one exists) and run only the pure test exe when pure logic changed. The full gate — complete build, full test set, installer/sandbox and visual checks — runs at phase-2 delivery, pre-release or release only; never run slow or invasive suites per iteration. Report actual output; if a check was not run or failed, say so plainly.
@@ -103,7 +103,12 @@ This repo is self-contained: these rules apply in any clone, on any machine, wit
     `toggle_replaygain`, `show_window`) on the UI timer; the toggle commands
     reuse the same App actions as the tray quick panel switches.
   - `youtube_store.*` - load/save imported YouTube playlists under
-    `%APPDATA%\LightMusic\youtube_playlists.txt`.
+    `%APPDATA%\LightMusic\youtube_playlists.txt`; also loads the curated
+    default playlists embedded as RCDATA 201 (`resources\default_playlists.txt`,
+    the MTV 2000-2005 year lists) that App seeds once per profile (fresh
+    store file, or the installer first-launch flag with the
+    `MTVPlaylistsSeeded` HKCU marker) via
+    `merge_missing_youtube_playlists` — a deleted default stays deleted.
   - `radio_browser.*` - HTTPS GET via WinHTTP against
     `all.api.radio-browser.info` (fallback `de1.api.radio-browser.info`),
     blocking worker call; no API key or extra dependency.
@@ -218,7 +223,7 @@ This repo is self-contained: these rules apply in any clone, on any machine, wit
   removed; `scripts\build.bat` builds `build\LightMusicSetup.exe` and
   `release-local.ps1` packages it as `LightMusic-v<version>-win64-setup.exe`.
 - `third_party\stb_vorbis.c` - vendored Ogg Vorbis decoder (public domain/MIT).
-- `src\tests\` - `test_main.cpp`, `test_core.cpp`, `test_audio.cpp`.
+- `src\tests\` - `test_main.cpp`, `test_core.cpp`, `test_audio.cpp`, `test_artwork.cpp`, `test_assoc_hash.cpp`, `test_cue.cpp`, `test_explorer.cpp`, `test_playlists.cpp`, `test_radio_search.cpp`, `test_smart_views.cpp`, `test_youtube.cpp` (+ `test_util.h`).
 
 ## Supported formats (11)
 
@@ -262,8 +267,16 @@ the external skills — treat them as accelerators, never as dependencies.
   from live liked/saved state.
 - Playback context: Library/song-search single -> only that track; multi-select
   -> only selected; local saved playlist and YouTube playlist (saved/preview)
-  single -> whole playlist at clicked track; radio -> one station. Enter,
+  single -> whole playlist at clicked track; radio search -> one station;
+  radio catalog/group/liked -> the visible station list as station queue
+  context (Next/Prev walk it, queue-row jumps keep radio state). Enter,
   double-click, Play Selected and context `Play` all share one helper.
+  Sidebar double-click plays (YouTube playlist from its first track, radio
+  station with its group context); sidebar radio station click opens its
+  group view. Breadcrumbs carry the real tree (`Radio > LIGHTMUSIC RADIO
+  FAVS > <group>`, `YouTube > LIGHTMUSIC YOUTUBE FAVS > <group> >
+  <playlist> [> song]`) and every segment/up-arrow navigates or reveals
+  that path in the sidebar.
 - Drag affordances are complete only with **both** the 2x3 grip dots (Local and
   YouTube sidebar rows) **and** the accent insertion line, independent of
   whether the tab needs a scrollbar, plus `IDC_SIZEALL` during drag. Test short
@@ -273,7 +286,9 @@ the external skills — treat them as accelerators, never as dependencies.
   from the sidebar context menu (no Rename/Delete pane-header buttons).
 - Left-sidebar local and YouTube playlist rows support multi-selection for
   batch removal: Ctrl+click toggles a row, Shift+click selects a range from
-  the last clicked row (skipping protected `Liked Songs`), selected rows use
+  the last clicked row over VISIBLE rows in display order (never raw store
+  indices, which would sweep hidden FAVS rows into the batch), skipping
+  protected `Liked Songs`; selected rows use
   the shared sidebar selection tint, and `Delete` or the multi-item context
   menu (`Delete N Playlists` / `Remove N Playlists`) confirms once and removes
   all selected non-protected playlists. Clicking elsewhere, switching tabs or
@@ -310,8 +325,9 @@ the external skills — treat them as accelerators, never as dependencies.
 - Do not invent decorative circles/glows; keep Player workspace (not Minimal)
   as the only alternative layout. Any change in these areas runs the full
   matrix in `skills\lightmusic-ux-regression\SKILL.md` in one pass; the live
-  matrix runs in phase 2 (parent session) or by the user — agents stop at
-  build/tests and report what was not verified live.
+  matrix runs in phase 2 (parent session) or by the user — absent an
+  explicit in-session request for live work, agents stop at build/tests
+  and report what was not verified live.
 
 
 ## Rules
@@ -394,8 +410,21 @@ the external skills — treat them as accelerators, never as dependencies.
   Liked Songs and right-clicking it opens the same style of menu for the
   current track (`show_now_playing_menu`: Add to Playlist submenu, Add to
   Liked Songs, Add to Queue, Go to Artist/Album/Open Folder, Copy, Reveal).
-  The `YOUTUBE` sidebar order is Liked Songs, `LAST SEARCHES (SONGS)` list,
-  `LAST SEARCHES (PLAYLISTS)` list (each capped at 10, most recent first,
+  The `YOUTUBE` sidebar order is a collapsible `LIGHTMUSIC YOUTUBE FAVS` section (collapsed by default)
+  at the very top holding the curated default playlists in six
+  collapsible subgroups (also collapsed by default): `MTV` (the seeded
+  MTV year lists; membership by `is_default_youtube_playlist_id`),
+  `TATW` (`is_tatw_playlist_id`, four episode-range playlists),
+  `NU METAL` (`is_numetal_playlist_id`, ten recommended YouTube
+  playlists shipped with entry snapshots), `POP`
+  (`is_pop_playlist_id`, ten 1990s-2010s hits playlists),
+  `DRUM AND BASS` (`is_dnb_playlist_id`, twenty classic/funk/jump-up/
+  neurofunk/current-hits playlists), and `LIQUID DRUM AND BASS`
+  (`is_liquid_playlist_id`, twenty liquid/funk/atmospheric playlists).
+  Rows are excluded from the list below, and
+  the legacy flat `local_favs` playlist's row hidden while its stored data
+  stays untouched), then Liked Songs, `LAST SEARCHES (SONGS)` list,
+  `LAST SEARCHES (PLAYLISTS)` list (each capped at 10 stored and shown, most recent first, each header carries an x button that clears that list after confirmation,
   persisted in config.ini), then a `LIKED PLAYLISTS`
   subheader + the remaining saved playlists. Clicking a history entry
   reopens its cached results instantly (per-query result cache in App);
@@ -417,6 +446,11 @@ the external skills — treat them as accelerators, never as dependencies.
   The sidebar has a fixed top `Local | Radio | YouTube` tab switch
   (`SourceSidebar::set_tab`, auto-selected when the view mode changes) that
   shows only that source's sections; only the rows below the tabs scroll.
+  The tab row's right end carries a VSCode-style collapse/expand-all
+  button (`toggle_all_sections`): it collapses every collapsible section
+  of the current tab (Local also folds folder roots; expand-all leaves
+  roots untouched to avoid mass child loading) or expands them all when
+  none is expanded.
   ReplayGain on-the-fly analysis resolves `youtube:` tracks to their cached
   file and keys results by the track path; the download worker pre-analyses so
   gain applies from the first sample. Radio streams never inherit a queue
@@ -452,8 +486,17 @@ the external skills — treat them as accelerators, never as dependencies.
 - Radio search mirrors YouTube search:
   `ViewMode::RadioSearch` rows have the station URL as Track::path, double-click
   plays via `play_radio_station` without saving, and the Radio tab shows
-  a `LAST SEARCHES` section (cap 10, persisted) above `LightMusic Radios` /
-  `Liked Radios`. Radio columns
+  the user's `Liked Radios` row outside/above our sections, then a
+  collapsible `LIGHTMUSIC RADIO FAVS` section (collapsed by default; the
+  `+` add-station action stays on its header) holding one collapsible
+  subgroup per `radio_catalog()` category (collapsed by default;
+  countries first — Argentina (top 30: 25 FM + 5 AM), USA, Germany,
+  Netherlands, Russia, England — then a visual separator row, then the
+  pre-existing genre categories), each
+  deployed as one sidebar row per station (name + format; a click opens
+  the catalog with that station marked, and the playing station keeps
+  the accent marker), then a `LAST SEARCHES` section (cap 10, persisted).
+  Radio columns
   (`radio_visible_columns`, `radio_column_widths`) support `# / Station /
   Tags / Country / Format` (default `# / Station / Format`) and are resizable
   via `show_radio_column_menu`. Radio search result rows offer
@@ -467,10 +510,12 @@ the external skills — treat them as accelerators, never as dependencies.
   presented as `Liked Radios`. Sidebar source tabs switch the
   main view too (YouTube opens search, Radio opens the catalog, Local returns
   to All Tracks), and `Library | Explorer` is only ever painted for local
-  views. Playing a radio station
-  replaces the right queue with that single station row (so the queue never
-  shows a stale local/YouTube track as current); stopping/Next/Prev on radio
-  clears the queue. The sidebar playing marker also covers searched stations
+  views. Playing a radio station from search replaces the right queue
+  with that single station row (so the queue never shows a stale
+  local/YouTube track as current); playing from the catalog/group/liked
+  list replaces it with that visible station list as a group queue
+  (Next/Prev walk the stations, queue-row jumps keep radio state, stop
+  keeps the list displayed). The sidebar playing marker also covers searched stations
   (`SidebarSelection::RadioSearch`) and previewed YouTube playlists
   (`SidebarSelection::YouTubeSearch`).
   The sidebar marks the playing source (YouTube playlist,
@@ -517,15 +562,19 @@ the external skills — treat them as accelerators, never as dependencies.
 ## Delivery
 
 - Delivery (phase 2 only, parent session; see Portable agent rules above):
-  for code changes, end with the freshly built app running (`build\LightMusic.exe`)
-  left open for inspection if possible; if a check was not run or failed,
-  report it plainly. Subagents and docs-only tasks stop at phase 1.
+  for code changes, update the copy the user actually launches
+  (`%ProgramFiles%\LightMusic\LightMusic.exe`) with the fresh `build\LightMusic.exe`
+  (copy it there, or run the full `build\LightMusicSetup.exe` install), relaunch
+  that installed copy and leave it open for inspection, verified by window title
+  and hash against `build\LightMusic.exe`. Never leave a stale installed copy
+  behind a fresh repo build. If a check was not run or failed, report it plainly.
+  Subagents and docs-only tasks stop at phase 1.
 
 ## Verification
 
 - `scripts\build.bat` ends with `TEST_OK <n> checks` and `BUILD_OK`.
 - Tests cover core logic (tags, scan, cache, queue, settings, formatting,
-  explorer helpers) and decoder smoke tests; manual matrix: each of the 10
+  explorer helpers) and decoder smoke tests; manual matrix: each of the 11
   formats plays/seeks and reports duration, corrupt file is skipped cleanly,
   huge library scrolls and filters instantly, light/dark/accent screenshots
   inspected, tray/hotkeys, LightAPO installed and absent flows.

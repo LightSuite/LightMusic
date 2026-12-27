@@ -318,9 +318,10 @@ Run this for **every** UI change. Do not skip steps because a diff looks small.
    any user files you mutate (`youtube_playlists.txt`, playlists, config,
    liked state, drag order); remove only temp files you created.
 9. **Cleanup (phase 2)**: remove temp captures/test data, restore the user's config
-   (roots, volume, library state), copy the fresh `build\LightMusic.exe` to
-   `%LOCALAPPDATA%\Programs\LightMusic\LightMusic.exe`, relaunch and leave the
-   installed latest build running. Verify title/version and PID match.
+   (roots, volume, library state), copy the fresh `build\LightMusic.exe` to the
+   installed copy the user launches (`%ProgramFiles%\LightMusic\LightMusic.exe`,
+   or run the full `build\LightMusicSetup.exe` install), relaunch and leave the
+   installed latest build running. Verify title/version, PID and exe hash match.
 
 ## Never Ship If Any Of These Is True
 

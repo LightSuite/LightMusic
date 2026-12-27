@@ -1,6 +1,7 @@
 #include "sections.h"
 
 #include <utility>
+#include <wchar.h>
 
 #include "explorer.h"
 #include "text_fold.h"
@@ -22,7 +23,18 @@ bool is_blank(const std::wstring& value)
 TrackSection track_section_for_track(const Track& track, const SmartViewOptions& options)
 {
     const SmartEffectiveFields fields = smart_effective_fields(track, options);
-    const std::wstring folder = parent_folder_path(track.path);
+    // Stream/remote tracks have no meaningful parent folder (every station
+    // URL differs), so they section by their tags (album) instead — that is
+    // what lets a radio group queue show one "Argentina" header.
+    auto starts_ci = [](const std::wstring& value, const wchar_t* prefix) {
+        const size_t n = wcslen(prefix);
+        return value.size() >= n && _wcsnicmp(value.c_str(), prefix, n) == 0;
+    };
+    const bool stream_like = starts_ci(track.path, L"http://") ||
+                             starts_ci(track.path, L"https://") ||
+                             starts_ci(track.path, L"youtube:");
+    const std::wstring folder =
+        stream_like ? std::wstring() : parent_folder_path(track.path);
 
     TrackSection section;
     if (!folder.empty()) {

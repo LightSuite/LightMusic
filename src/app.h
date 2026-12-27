@@ -214,6 +214,15 @@ public:
     void toggle_sort(int ui_column);
     void open_radio_all();
     void open_user_radios();
+    void open_radio_group(const std::wstring& category_id);
+    void open_radio_group_for_station(int flat_index);
+    void play_radio_station_group(int flat_index);
+    void play_youtube_playlist_from_start(int index);
+    bool radio_group_view() const { return !radio_view_group_id_.empty(); }
+    // Clears one search-history list (0 = YouTube songs, 1 = YouTube
+    // playlists, 2 = radio); persisted immediately.
+    void clear_last_searches(int source);
+    const std::wstring& radio_view_group_name() const { return radio_view_group_name_; }
     bool add_user_radio(const std::wstring& name, const std::wstring& url,
                         std::wstring* error_out = nullptr,
                         const std::wstring& format_hint = std::wstring(),
@@ -248,6 +257,8 @@ public:
     bool radio_search_running() const { return static_cast<bool>(radio_search_state_); }
     const std::vector<Track>& radio_search_tracks() const { return radio_search_tracks_; }
     bool is_default_radio_url(const std::wstring& url) const;
+    const std::vector<Track>& radio_default_tracks() const { return radio_default_tracks_; }
+    int radio_default_index_for_url(const std::wstring& url) const;
     void report_status_error(const std::wstring& message);
     bool radio_failed(const std::wstring& url) const;
     bool radio_user_view() const { return radio_view_user_; }
@@ -356,6 +367,9 @@ public:
     void explorer_play_row(int row);
     void explorer_play_all(const std::wstring& folder_path);
     void play_tracks(std::vector<Track> items, int current);
+    void play_radio_context(const std::vector<Track>& stations, int current,
+                            bool group_queue);
+    void play_radio_queue_current();
     void play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapshot,
                               const std::vector<uint32_t>& indices, int current);
     void play_queue_row(int row);
@@ -570,7 +584,11 @@ private:
     std::vector<Track> radio_default_tracks_;
     std::vector<Track> radio_user_tracks_;
     bool radio_view_user_ = false;
+    std::wstring radio_view_group_id_;
+    std::wstring radio_view_group_name_;
+    std::vector<Track> radio_group_tracks_;
     bool radio_active_ = false;
+    bool radio_group_queue_ = false; // queue is a station list (group context)
     Track radio_track_;
     std::unordered_set<std::wstring> radio_failed_urls_;
     // Liked-membership caches for is_track_liked (called per visible row per

@@ -447,6 +447,132 @@ bool is_youtube_local_playlist_id(const std::wstring& id)
     return starts_with(id, kYouTubeLocalPlaylistPrefix);
 }
 
+bool is_default_youtube_playlist_id(const std::wstring& id)
+{
+    const std::wstring prefix = std::wstring(kYouTubeLocalPlaylistPrefix) + L"mtv";
+    if (!starts_with(id, prefix.c_str()) || id.size() != prefix.size() + 4)
+        return false;
+    const std::wstring year = id.substr(prefix.size());
+    if (year.find_first_not_of(L"0123456789") != std::wstring::npos)
+        return false;
+    const int parsed = std::stoi(year);
+    return parsed >= 2000 && parsed <= 2005;
+}
+
+bool is_tatw_playlist_id(const std::wstring& id)
+{
+    return starts_with(id, (std::wstring(kYouTubeLocalPlaylistPrefix) + L"tatw").c_str());
+}
+
+bool is_numetal_playlist_id(const std::wstring& id)
+{
+    // Recommended NU METAL playlists embedded in resources\default_playlists.txt.
+    static const wchar_t* const kNumetalPlaylists[] = {
+        L"PLPwcQHNSUbNw",
+        L"PLKSw3UOr_iQdvbt8pejvvfxOLj1ssq3lH",
+        L"PLBNTR5hzaTMb2qe4r4VHd-RT6JLd576KQ",
+        L"PL4aJXALWOT_s3rFnwC1nB7Q5TFquCPAr3",
+        L"PLBup0GP6c5awyjTwiPJGh2geXcM7NWSoY",
+        L"PLWqoFnq2SBBWwoqZkOCGA6byxArcHbUDI",
+        L"PLcNnWb-FmHqtf5CYL50I8WV4SqlBoaZnX",
+        L"PL11bOJGTrscPE1Ot1u6ixgs8PdnF9TiPN",
+        L"PLZZCp_OgVD60",
+        L"PLWZ1UDW1ir0k",
+    };
+    for (const wchar_t* known : kNumetalPlaylists) {
+        if (id == known)
+            return true;
+    }
+    return false;
+}
+
+namespace {
+
+bool id_in_list(const std::wstring& id, const wchar_t* const* list, size_t count)
+{
+    for (size_t i = 0; i < count; ++i) {
+        if (id == list[i])
+            return true;
+    }
+    return false;
+}
+
+} // namespace
+
+bool is_pop_playlist_id(const std::wstring& id)
+{
+    static const wchar_t* const kPopPlaylists[] = {
+        L"PL_34_m4eTlaOrcFRHD9mG4zUilcXQS8uB",
+        L"PLmXxqSJJq-yUvMWKuZQAB_8yxnjZaOZUp",
+        L"PLeDakahyfrO8XW1gHVps0SnBDKh6CNSIO",
+        L"PLGBuKfnErZlAH3yaYBpIXra0HxFGEJKsB",
+        L"PLGBuKfnErZlAJvz_MjNOUBNbYqLcnXZLr",
+        L"PLtfCRCix_2YjI631_DI1roWksMf3wG5lb",
+        L"PL9tY0BWXOZFu4vlBOzIOmvT6wjYb2jNiV",
+        L"PLh9YLVVv7T2Qj2CJlwahQQR6PxnP8bNz3",
+        L"PLGBuKfnErZlBPtE7z4T4n32gd04BGEh2x",
+        L"PLGBuKfnErZlB3AThAEKz8_3kbYTocgfbB",
+    };
+    return id_in_list(id, kPopPlaylists,
+                      sizeof(kPopPlaylists) / sizeof(kPopPlaylists[0]));
+}
+
+bool is_dnb_playlist_id(const std::wstring& id)
+{
+    static const wchar_t* const kDnbPlaylists[] = {
+        L"PLAEfXHuNOsEZ4jJbvF40VQhDHbXyMbtnM",
+        L"PLAEfXHuNOsEaRu0IaaAuBOR-CNAPpE1jW",
+        L"PLAEfXHuNOsEaAtLy5ctreVJc-pupfC5To",
+        L"PLAEfXHuNOsEZpzvr4-pwRzzbvOtHcleR6",
+        L"PLxGQNM_MbRMie94dnzcvwDch7GZShZp9k",
+        L"PL4Xg1ttnx4A_gju2i1P31lM-Wd0VPR24i",
+        L"PL48458F2C653DBF31",
+        L"PLzrBOFJBsL7T5q1tGZL_Oj5EJcEx3K1Bo",
+        L"PL27F7D4466F168C7A",
+        L"PL0rn5w6V9IyrHVkLDKxOWJNTnlve5St-F",
+        L"PL49Q6PYs54ZOK_9RLu5LoXCliC-PHShnq",
+        L"PLQf3_HBnLZDx4-tAMwBCMdTirrfofrHmN",
+        L"PLh2jJzMKoegh1HAJEElxvry9ZvIvl0pZE",
+        L"PLTXqM53SpC7jas_EXFCdPE3TD4qeIn3WU",
+        L"PLIEeU_WHsjR3pdp5ClA9j_mcvsonRQNw_",
+        L"PLAEfXHuNOsEYZWOt1if5q0GHmMoc1ICIk",
+        L"PLaaN2AkhvhFt3ailEU2i7OEy42sQ9lL6_",
+        L"PLRBp0Fe2GpgnzYdHtTCoBYPyIJG9_opMn",
+        L"PLjxjZwOpvhKJQy0JeYLO52eHpgScprpnL",
+        L"PLeO2B1Tsa95khmlEkzhWVojL4O7a5X0HN",
+    };
+    return id_in_list(id, kDnbPlaylists,
+                      sizeof(kDnbPlaylists) / sizeof(kDnbPlaylists[0]));
+}
+
+bool is_liquid_playlist_id(const std::wstring& id)
+{
+    static const wchar_t* const kLiquidPlaylists[] = {
+        L"PLAEfXHuNOsEZu0Y42QOQ_GN88aUglZ8vN",
+        L"PLAEfXHuNOsEZ-D4ec-WlINedWHPu9MEcK",
+        L"PLAEfXHuNOsEbD-aVA5ibWbrjRNXTF-Ptj",
+        L"PLlrdZZWiirNRQH0UTJarehRM9fk7blgkT",
+        L"PL_zU3GYuCWI-bMKYTOyujtERtH3rSzOWP",
+        L"PLv20LmEFj7upihnPn1lh9-ba3SBJ1ozEE",
+        L"PLtAElIfERBFs5x-5-bbz8y1shiILKLJQQ",
+        L"PLGvA4wOcSYU6FCrELJBJnsnNIz-lldGoL",
+        L"PLhUZK4ON2ODT9opTTwVwwJloTb5Z8UeSS",
+        L"PL9T4NTwGeIzA3PZlHaKYuf52Ulp3qZOdt",
+        L"PLFTsA85sZ9X_ciM8gjHgDmGO4rbbg_4RF",
+        L"PLln_hF13x8nTnQIUPCxtalXjz48MwUmNJ",
+        L"PLDPQs_EQ0EVxju5qpgiLHFo7H6ho22Wmb",
+        L"PLhpePRfRoyUfNvbIamsfmsYuh6yWUJxYQ",
+        L"PLFIOVqoHqV78XkpxggGkouVGRQ-55YoSR",
+        L"PLDtrpWzf7BLni4kPDh9i7CS-aBRVCIrcd",
+        L"PLhFYqqslb1Hox4Tb6Hz_424xOrDVabBkk",
+        L"PLN0QPwEg3sJA6uhmGNaoHnkiHUB8nr-h6",
+        L"PLATwrXLxUrPFqxR2jvyd_x1vsnBwRp2WV",
+        L"PLiRVPTuEEcvEq3Krc2cY4XdlpdXq_vkK7",
+    };
+    return id_in_list(id, kLiquidPlaylists,
+                      sizeof(kLiquidPlaylists) / sizeof(kLiquidPlaylists[0]));
+}
+
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists)
 {
     for (int n = 1; n < 1000000; ++n) {
@@ -773,6 +899,23 @@ bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylis
     }
     flush();
     return !first_line;
+}
+
+int merge_missing_youtube_playlists(std::vector<YouTubePlaylist>& playlists,
+                                    const std::vector<YouTubePlaylist>& defaults)
+{
+    std::unordered_set<std::wstring> present;
+    for (const YouTubePlaylist& playlist : playlists)
+        present.insert(playlist.id);
+    int added = 0;
+    for (const YouTubePlaylist& playlist : defaults) {
+        if (playlist.id.empty() || playlist.url.empty() ||
+            !present.insert(playlist.id).second)
+            continue;
+        playlists.push_back(playlist);
+        ++added;
+    }
+    return added;
 }
 
 bool parse_youtube_stream_url(const std::wstring& output, std::wstring& url_out)

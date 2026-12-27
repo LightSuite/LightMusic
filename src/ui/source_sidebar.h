@@ -27,7 +27,7 @@ struct SidebarSelection {
     size_t last_index = 0;
 };
 
-enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews };
+enum class SidebarSection { Library, Radio, YouTube, Artists, Albums, Genres, Playlists, Folders, SmartViews, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
 enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
@@ -48,14 +48,19 @@ struct SidebarHit {
         SmartGroup,
         RadioDefault,
         RadioUser,
+        RadioGroupHeader,
         RadioAdd,
         LastSearch,
+        LastSearchClear,
         YouTubeHeader,
+        FavsHeader,
+        FavsGroupHeader,
         YouTubeAdd,
         YouTubePlaylist,
         TabLocal,
         TabRadio,
-        TabYouTube
+        TabYouTube,
+        CollapseAllButton
     };
     Kind kind = None;
     size_t root = 0;
@@ -69,6 +74,8 @@ struct SidebarHit {
     // LastSearch only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
     int last_source = 0;
     size_t last_index = 0;
+    // FavsGroupHeader only: 0 = MTV group, 1 = TATW group.
+    int fav_group = 0;
 };
 
 // Left source list: LIBRARY section (All Tracks with count), RADIO section
@@ -90,11 +97,32 @@ public:
     void set_smart_groups(const std::vector<SmartGroup>& artists,
                           const std::vector<SmartGroup>& albums,
                           const std::vector<SmartGroup>& genres);
-    void set_radio_counts(size_t default_count, size_t user_count);
+    void set_radio_counts(size_t default_count, size_t user_count,
+                          const std::vector<std::wstring>& default_names = {},
+                          const std::vector<std::wstring>& default_formats = {},
+                          const std::vector<std::wstring>& group_names = {},
+                          const std::vector<size_t>& group_starts = {},
+                          const std::vector<size_t>& group_counts = {},
+                          int separator_after = -1);
+    void toggle_radio_group(int group);
+    // VSCode-style collapse/expand all for the current tab's sections.
+    void toggle_all_sections();
+    bool any_section_expanded() const;
+    // Breadcrumb reveals: switch to the tab and expand the path.
+    void expand_youtube_favs_group(int group);
+    void expand_radio_favs();
+    void expand_radio_group(const std::wstring& name);
     void set_youtube_playlists(const std::vector<std::wstring>& names,
                                const std::vector<size_t>& counts,
                                const std::vector<std::wstring>& art_paths = {},
-                               int liked_index = -1);
+                               int liked_index = -1,
+                               const std::vector<int>& mtv_indices = {},
+                               const std::vector<int>& tatw_indices = {},
+                               const std::vector<int>& numetal_indices = {},
+                               const std::vector<int>& pop_indices = {},
+                               const std::vector<int>& dnb_indices = {},
+                               const std::vector<int>& liquid_indices = {},
+                               int hidden_index = -1);
     // Search history shown as LAST SEARCHES in the Radio/YouTube tabs
     // (most recent first; YouTube songs and playlists are separate lists).
     void set_last_searches(const std::vector<std::wstring>& youtube_songs,
@@ -118,6 +146,10 @@ public:
     void set_playlist_multi_selection(bool youtube, const std::vector<size_t>& indices);
     const std::vector<size_t>& playlist_multi_selection(bool youtube) const;
     bool is_playlist_multi_selected(bool youtube, size_t index) const;
+    // Playlist store indices in sidebar display order (visible rows only);
+    // shift-range selection runs over this list so hidden favs rows
+    // between two visible rows are never swept into the range.
+    std::vector<size_t> visible_playlist_indices(bool youtube) const;
     // Bitmask (1=local, 2=YouTube) of playlist lists replaced since the
     // last call; the owner invalidates index-based anchors on change.
     int consume_playlist_lists_changed();
@@ -212,11 +244,15 @@ private:
             SectionLibrary,
             AllTracks,
             SectionRadio,
+            SectionRadioGroup,
+            SectionRadioSeparator,
             SectionLastSearches,
             LastSearchPlaylistsHeader,
             LastSearchRow,
             RadioDefault,
             RadioUser,
+            SectionFavs,
+            SectionFavsGroup,
             SectionYouTube,
             YouTubePlaylistRow,
             SectionSmartViews,
@@ -242,6 +278,8 @@ private:
         // LastSearchRow only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
         int last_source = 0;
         size_t last_index = 0;
+        // SectionFavsGroup only: 0 = MTV, 1 = TATW.
+        int fav_group = 0;
     };
 
     static int smart_slot(SmartGroupKind kind);
@@ -259,6 +297,7 @@ private:
         size_t youtube = 0;
         int smart_kind = 0;
         size_t smart_index = 0;
+        int fav_group = 0;
     };
     RowAnchor capture_anchor() const;
     void restore_anchor(const RowAnchor& anchor);
@@ -278,6 +317,16 @@ private:
     std::vector<std::wstring> folder_multi_;
     size_t radio_default_count_ = 0;
     size_t radio_user_count_ = 0;
+    // Default catalog stations listed under LIGHTMUSIC RADIO FAVS.
+    std::vector<std::wstring> radio_default_names_;
+    std::vector<std::wstring> radio_default_formats_;
+    // Catalog groups (countries first, then genres) as collapsible
+    // subgroups inside the section; starts are flat station indices.
+    std::vector<std::wstring> radio_group_names_;
+    std::vector<size_t> radio_group_starts_;
+    std::vector<size_t> radio_group_counts_;
+    std::vector<char> radio_group_expanded_;
+    int radio_separator_after_ = -1; // group index before the CUSTOM separator
     std::vector<PlaylistItem> youtube_playlists_;
     std::vector<size_t> youtube_multi_;
     std::vector<std::wstring> last_yt_song_searches_;
@@ -285,11 +334,29 @@ private:
     std::vector<std::wstring> last_radio_searches_;
     int liked_playlist_index_ = -1; // local Liked Songs row (Library section)
     int liked_youtube_index_ = -1;  // YouTube Liked Songs row (tab top)
+    // Curated default playlists shown in the LIGHTMUSIC YOUTUBE FAVS
+    // section (MTV and TATW groups) above everything else in the tab.
+    std::vector<size_t> youtube_mtv_indices_;
+    std::vector<size_t> youtube_tatw_indices_;
+    std::vector<size_t> youtube_numetal_indices_;
+    std::vector<size_t> youtube_pop_indices_;
+    std::vector<size_t> youtube_dnb_indices_;
+    std::vector<size_t> youtube_liquid_indices_;
+    // Stored playlist with no sidebar row (legacy "LightMusic Favs" list,
+    // replaced by the section above); its data stays in the store.
+    int youtube_hidden_index_ = -1;
     bool smart_views_expanded_ = false; // contains Artists/Albums/Genres
     std::vector<SmartItem> smart_items_[3];
     bool library_expanded_ = true;
-    bool radio_expanded_ = true;
+    bool radio_favs_expanded_ = false; // LIGHTMUSIC RADIO FAVS section
     bool youtube_expanded_ = true;
+    bool favs_expanded_ = false; // LIGHTMUSIC YOUTUBE FAVS section (collapsed by default)
+    bool favs_mtv_expanded_ = false; // MTV group inside it (collapsed by default)
+    bool favs_tatw_expanded_ = false; // TATW group inside it (collapsed by default)
+    bool favs_numetal_expanded_ = false; // NU METAL group inside it (collapsed by default)
+    bool favs_pop_expanded_ = false; // POP group inside it (collapsed by default)
+    bool favs_dnb_expanded_ = false; // DRUM AND BASS group inside it (collapsed by default)
+    bool favs_liquid_expanded_ = false; // LIQUID DRUM AND BASS group inside it (collapsed by default)
     bool playlists_expanded_ = true;
     bool folders_expanded_ = true;
     bool smart_expanded_[3] = { false, false, false };
@@ -301,6 +368,7 @@ private:
     SidebarTab tab_ = SidebarTab::Local;
     RECT rc_tabs_outer_{};
     RECT rc_tabs_[3]{};
+    RECT rc_collapse_all_{};
     size_t all_count_ = 0;
     int first_row_ = 0;
     int max_first_row_ = 0;

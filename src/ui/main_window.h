@@ -71,6 +71,10 @@ public:
     void on_queue_changed();
     void play_selected();
     void reveal_playlist_track(int queue_row);
+    // Breadcrumb reveals: expand the sidebar path to the current view.
+    void reveal_youtube_favs_path(int playlist_index);
+    void reveal_radio_favs();
+    void reveal_radio_group(const std::wstring& category_id);
     void on_playback_changed();
     void on_roots_changed();
     void on_saved_playlists_changed();
@@ -384,6 +388,7 @@ private:
     bool sidebar_playlist_drag_youtube_ = false;
     int sidebar_playlist_drag_from_ = -1;
     int sidebar_playlist_drag_drop_ = -1;
+    int active_radio_station_ = -1; // sidebar station row last opened
     bool sidebar_playlist_anchor_valid_ = false;
     bool sidebar_playlist_anchor_youtube_ = false;
     size_t sidebar_playlist_anchor_index_ = 0;

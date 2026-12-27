@@ -60,6 +60,22 @@ std::wstring normalize_root(std::wstring path)
     return path;
 }
 
+// Seeds the curated default YouTube playlists embedded in the exe (the MTV
+// year lists) into a profile store: missing ids are appended, existing
+// playlists are untouched, and the store is saved only when something was
+// added. Callers gate this to once per profile (fresh store file, or the
+// installer first-launch flag), so a default the user deleted stays deleted.
+int seed_default_youtube_playlists(std::vector<YouTubePlaylist>& playlists)
+{
+    const int added = merge_missing_youtube_playlists(
+        playlists, load_default_youtube_playlists());
+    if (added > 0) {
+        save_youtube_playlists(playlists);
+        lm_log(L"app", L"default YouTube playlists seeded");
+    }
+    return added;
+}
+
 using SearchResultCache = std::vector<std::pair<std::wstring, std::vector<Track>>>;
 
 const std::vector<Track>* find_search_cache(const SearchResultCache& cache,
@@ -280,8 +296,13 @@ const std::vector<Track>& App::active_tracks() const
         return playlist_library_.tracks();
     if (view_mode_is_smart(view_mode_))
         return smart_library_.tracks();
-    if (view_mode_ == ViewMode::Radio)
-        return radio_view_user_ ? radio_user_tracks_ : radio_default_tracks_;
+    if (view_mode_ == ViewMode::Radio) {
+        if (radio_view_user_)
+            return radio_user_tracks_;
+        if (!radio_view_group_id_.empty())
+            return radio_group_tracks_;
+        return radio_default_tracks_;
+    }
     if (view_mode_ == ViewMode::RadioSearch)
         return radio_search_tracks_;
     if (view_mode_ == ViewMode::YouTubePlaylist)
@@ -696,7 +717,13 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
         }).detach();
     }
 
+    // Fresh profile (no store file yet): seed the curated default playlists
+    // shipped with the app alongside the built-in Liked Songs.
+    const bool youtube_store_existed =
+        file_exists(youtube_playlist_store_path());
     youtube_playlists_ = load_youtube_playlists();
+    if (!youtube_store_existed)
+        seed_default_youtube_playlists(youtube_playlists_);
     ensure_youtube_liked_playlist();
     std::unordered_map<std::wstring, Track> youtube_tracks;
     for (const YouTubePlaylist& playlist : youtube_playlists_) {
@@ -896,6 +923,32 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
                 RegCloseKey(key);
             }
             lm_log(L"app", L"first-launch file associations seeded");
+        }
+        // Same one-time installer moment: seed the curated default YouTube
+        // playlists into existing profiles too (separate HKCU marker, so it
+        // runs once even though AssocSeeded was consumed by an older build).
+        bool mtv_seeded = false;
+        if (HKEY key = nullptr; RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\LightMusic", 0,
+                                              KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+            DWORD value = 0;
+            DWORD size = sizeof(value);
+            mtv_seeded =
+                RegQueryValueExW(key, L"MTVPlaylistsSeeded", nullptr, nullptr,
+                                 reinterpret_cast<BYTE*>(&value), &size) == ERROR_SUCCESS &&
+                value != 0;
+            RegCloseKey(key);
+        }
+        if (!mtv_seeded && file_exists(seed_flag)) {
+            if (seed_default_youtube_playlists(youtube_playlists_) > 0)
+                main_window_.on_saved_playlists_changed();
+            if (HKEY key = nullptr; RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\LightMusic", 0,
+                                                    nullptr, 0, KEY_SET_VALUE, nullptr, &key,
+                                                    nullptr) == ERROR_SUCCESS) {
+                DWORD value = 1;
+                RegSetValueExW(key, L"MTVPlaylistsSeeded", 0, REG_DWORD,
+                               reinterpret_cast<const BYTE*>(&value), sizeof(value));
+                RegCloseKey(key);
+            }
         }
     }
     if (HWND hwnd = main_window_.hwnd()) {
@@ -1959,6 +2012,9 @@ void App::open_radio_all()
     spec.reset_explorer_view = !settings_.explorer_view;
     switch_view(std::move(spec));
     radio_view_user_ = false;
+    radio_view_group_id_.clear();
+    radio_view_group_name_.clear();
+    radio_group_tracks_.clear();
     recompute_view();
     main_window_.on_view_changed(false, true);
 }
@@ -1977,8 +2033,84 @@ void App::open_user_radios()
     spec.reset_explorer_view = !settings_.explorer_view;
     switch_view(std::move(spec));
     radio_view_user_ = true;
+    radio_view_group_id_.clear();
+    radio_view_group_name_.clear();
+    radio_group_tracks_.clear();
     recompute_view();
     main_window_.on_view_changed(false, true);
+}
+
+namespace {
+
+// Finds the catalog category containing a flat default-track index and
+// returns its position within the category (-1 when out of range).
+int radio_category_for_flat_index(int flat_index, const RadioCategory*& category_out)
+{
+    category_out = nullptr;
+    if (flat_index < 0)
+        return -1;
+    int base = 0;
+    for (const RadioCategory& category : radio_catalog()) {
+        const int count = static_cast<int>(category.stations.size());
+        if (flat_index < base + count) {
+            category_out = &category;
+            return flat_index - base;
+        }
+        base += count;
+    }
+    return -1;
+}
+
+std::vector<Track> tracks_for_radio_category(const RadioCategory& category)
+{
+    std::vector<Track> tracks;
+    tracks.reserve(category.stations.size());
+    for (const RadioStation& station : category.stations) {
+        Track track;
+        track.path = station.url;
+        track.title = station.name;
+        track.format_ext = station.format;
+        tracks.push_back(std::move(track));
+    }
+    return tracks;
+}
+
+} // namespace
+
+void App::open_radio_group(const std::wstring& category_id)
+{
+    const RadioCategory* found = nullptr;
+    for (const RadioCategory& category : radio_catalog()) {
+        if (category.id == category_id)
+            found = &category;
+    }
+    if (!found)
+        return;
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    radio_query_.clear();
+    radio_search_state_.reset();
+    ViewStateSpec spec;
+    spec.mode = ViewMode::Radio;
+    spec.title = found->name;
+    spec.reset_explorer_view = !settings_.explorer_view;
+    switch_view(std::move(spec));
+    radio_view_user_ = false;
+    radio_view_group_id_ = found->id;
+    radio_view_group_name_ = found->name;
+    radio_group_tracks_ = tracks_for_radio_category(*found);
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::open_radio_group_for_station(int flat_index)
+{
+    const RadioCategory* category = nullptr;
+    if (radio_category_for_flat_index(flat_index, category) < 0 || !category)
+        return;
+    open_radio_group(category->id);
 }
 
 void App::open_radio_search()
@@ -2073,12 +2205,17 @@ bool App::start_radio_search(const std::wstring& query)
 
 bool App::is_default_radio_url(const std::wstring& url) const
 {
+    return radio_default_index_for_url(url) >= 0;
+}
+
+int App::radio_default_index_for_url(const std::wstring& url) const
+{
     const std::wstring key = path_fold_key(url);
-    for (const Track& track : radio_default_tracks_) {
-        if (path_fold_key(track.path) == key)
-            return true;
+    for (size_t i = 0; i < radio_default_tracks_.size(); ++i) {
+        if (path_fold_key(radio_default_tracks_[i].path) == key)
+            return static_cast<int>(i);
     }
-    return false;
+    return -1;
 }
 
 void App::report_status_error(const std::wstring& message)
@@ -2087,6 +2224,20 @@ void App::report_status_error(const std::wstring& message)
     status_error_ = message;
     main_window_.invalidate_transport();
     main_window_.on_playback_changed();
+}
+
+void App::clear_last_searches(int source)
+{
+    if (source == 0)
+        settings_.youtube_last_song_searches.clear();
+    else if (source == 1)
+        settings_.youtube_last_playlist_searches.clear();
+    else if (source == 2)
+        settings_.radio_last_searches.clear();
+    else
+        return;
+    save_settings_now();
+    main_window_.on_saved_playlists_changed();
 }
 
 bool App::add_user_radio(const std::wstring& name, const std::wstring& url,
@@ -3339,10 +3490,23 @@ void App::play_radio_station(const Track& station)
 {
     if (station.path.empty())
         return;
+    play_radio_context(std::vector<Track>{ station }, 0, false);
+}
+
+void App::play_radio_context(const std::vector<Track>& stations, int current,
+                             bool group_queue)
+{
+    if (stations.empty())
+        return;
+    current = std::clamp(current, 0, static_cast<int>(stations.size()) - 1);
+    const Track& station = stations[static_cast<size_t>(current)];
+    if (station.path.empty())
+        return;
     cancel_pending_playback();
     error_skip_streak_ = 0;
     clear_playlist_order_backup();
     radio_active_ = true;
+    radio_group_queue_ = group_queue;
     radio_track_ = station;
     status_error_.clear();
     status_note_.clear();
@@ -3352,16 +3516,25 @@ void App::play_radio_station(const Track& station)
     session_.expect_path = station.path;
     session_.restore_path.clear();
     session_.restore_sec = 0.0;
-    // Playing a live station replaces the right playlist with the station row
-    // so the queue never keeps showing an unrelated track as current.
+    // The right playlist shows the station context (a single station for
+    // search/liked plays, the whole group for catalog plays) so the queue
+    // never keeps showing an unrelated track as current.
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
-    // The queued row keeps only the station identity (no tag/country text in
+    // Queued rows keep only the station identity (no tag/country text in
     // the artist/album fields, which would create bogus playlist sections).
-    Track queued = station;
-    queued.artist.clear();
-    queued.album.clear();
-    queue_.set_items(std::vector<Track>{ queued }, 0);
+    std::vector<Track> queued_items;
+    queued_items.reserve(stations.size());
+    for (const Track& item : stations) {
+        Track queued = item;
+        queued.artist.clear();
+        // Group contexts preset album = group name, which becomes the
+        // queue section header ("Argentina" over its stations).
+        if (!group_queue)
+            queued.album.clear();
+        queued_items.push_back(std::move(queued));
+    }
+    queue_.set_items(std::move(queued_items), current);
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
     player_.set_next_file(std::wstring());
@@ -3370,7 +3543,44 @@ void App::play_radio_station(const Track& station)
     update_current_row();
     main_window_.on_queue_changed();
     main_window_.on_playback_changed();
-    main_window_.reveal_playlist_track(0);
+    main_window_.reveal_playlist_track(current);
+}
+
+void App::play_radio_queue_current()
+{
+    const Track* current = queue_.current();
+    if (!current || current->path.empty())
+        return;
+    radio_track_ = *current;
+    radio_active_ = true;
+    session_.active = true;
+    session_.is_radio = true;
+    session_.expect_path = current->path;
+    player_.set_next_file(std::wstring());
+    apply_audio_settings();
+    player_.play_file_async(current->path);
+    update_current_row();
+    main_window_.on_playback_changed();
+}
+
+void App::play_radio_station_group(int flat_index)
+{
+    const RadioCategory* category = nullptr;
+    const int pos = radio_category_for_flat_index(flat_index, category);
+    if (pos < 0 || !category)
+        return;
+    std::vector<Track> tracks = tracks_for_radio_category(*category);
+    for (Track& track : tracks)
+        track.album = category->name;
+    open_radio_group(category->id);
+    play_radio_context(tracks, pos, true);
+}
+
+void App::play_youtube_playlist_from_start(int index)
+{
+    open_youtube_playlist(index);
+    if (row_count() > 0)
+        play_visible_rows({ 0 }, 0);
 }
 
 void App::set_player_mode(bool on)
@@ -4005,6 +4215,29 @@ bool App::youtube_context_song(int* visible_row, std::wstring* title) const
     return false;
 }
 
+namespace {
+
+// FAVS subgroup name for a curated default playlist id (empty when the
+// playlist is not one of the shipped FAVS entries).
+std::wstring youtube_favs_group_name(const std::wstring& playlist_id)
+{
+    if (is_default_youtube_playlist_id(playlist_id))
+        return L"MTV";
+    if (is_tatw_playlist_id(playlist_id))
+        return L"TATW";
+    if (is_numetal_playlist_id(playlist_id))
+        return L"NU METAL";
+    if (is_pop_playlist_id(playlist_id))
+        return L"POP";
+    if (is_dnb_playlist_id(playlist_id))
+        return L"DRUM AND BASS";
+    if (is_liquid_playlist_id(playlist_id))
+        return L"LIQUID DRUM AND BASS";
+    return std::wstring();
+}
+
+} // namespace
+
 std::vector<std::wstring> App::breadcrumb_segments() const
 {
     if (settings_.explorer_view)
@@ -4054,7 +4287,14 @@ std::vector<std::wstring> App::breadcrumb_segments() const
     }
     case ViewMode::Radio:
         segments.push_back(L"Radio");
-        segments.push_back(radio_view_user_ ? L"Liked Radios" : L"LightMusic Radios");
+        if (radio_view_user_) {
+            segments.push_back(L"Liked Radios");
+        } else if (!radio_view_group_id_.empty()) {
+            segments.push_back(L"LIGHTMUSIC RADIO FAVS");
+            segments.push_back(radio_view_group_name_);
+        } else {
+            segments.push_back(L"LightMusic Radios");
+        }
         break;
     case ViewMode::RadioSearch:
         segments.push_back(L"Radio");
@@ -4062,15 +4302,26 @@ std::vector<std::wstring> App::breadcrumb_segments() const
         break;
     case ViewMode::YouTubePlaylist: {
         // Search > Playlist > Song (song segment only when a track of this
-        // playlist is the current queue track).
-        segments.push_back(youtube_query_.empty() ? L"YouTube"
-                                                  : L"YouTube: " + youtube_query_);
+        // playlist is the current queue track). Curated FAVS playlists use
+        // their real tree instead: YouTube > FAVS > Group > Playlist > Song.
         std::wstring title = view_title_;
+        std::wstring favs_group;
         if (youtube_preview_) {
             title = youtube_preview_playlist_.title;
         } else if (youtube_playlist_index_ >= 0 &&
                    youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size())) {
-            title = youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].title;
+            const YouTubePlaylist& playlist =
+                youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)];
+            title = playlist.title;
+            favs_group = youtube_favs_group_name(playlist.id);
+        }
+        if (!favs_group.empty()) {
+            segments.push_back(L"YouTube");
+            segments.push_back(L"LIGHTMUSIC YOUTUBE FAVS");
+            segments.push_back(favs_group);
+        } else {
+            segments.push_back(youtube_query_.empty() ? L"YouTube"
+                                                      : L"YouTube: " + youtube_query_);
         }
         if (!title.empty())
             segments.push_back(title);
@@ -4140,12 +4391,42 @@ void App::open_breadcrumb_segment(size_t index)
             play_visible_row(song_row);
             return;
         }
+        if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+            youtube_playlist_index_ >= 0 &&
+            youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size()) &&
+            !youtube_favs_group_name(
+                 youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id)
+                 .empty()) {
+            // FAVS tree (YouTube > FAVS > Group > Playlist [> Song]): the
+            // FAVS/group/playlist segments reveal that exact path in the
+            // sidebar instead of doing nothing; YouTube goes to search.
+            if (index == 0)
+                open_youtube_search();
+            else
+                main_window_.reveal_youtube_favs_path(youtube_playlist_index_);
+            return;
+        }
         if (view_mode_ == ViewMode::YouTubePlaylist && index == 0) {
             if (youtube_preview_ &&
                 (!youtube_query_.empty() || !youtube_search_tracks_.empty()))
                 restore_youtube_search();
             else
                 open_youtube_search();
+        }
+        return;
+    }
+    if (view_mode_ == ViewMode::Radio && !radio_view_user_ &&
+        !radio_view_group_id_.empty()) {
+        // Radio > FAVS > Group: Radio goes to the full catalog, FAVS goes
+        // to the full catalog with the section expanded, Group reveals
+        // the group in the sidebar (already the current view).
+        if (index == 0) {
+            open_radio_all();
+        } else if (index == 1) {
+            open_radio_all();
+            main_window_.reveal_radio_favs();
+        } else {
+            main_window_.reveal_radio_group(radio_view_group_id_);
         }
         return;
     }
@@ -5099,8 +5380,46 @@ void App::play_visible_row(int row)
             return;
         const uint32_t index = visible_[static_cast<size_t>(row)];
         const std::vector<Track>& tracks = active_tracks();
-        if (index < tracks.size())
+        if (index >= tracks.size())
+            return;
+        if (view_mode_ == ViewMode::RadioSearch) {
             play_radio_station(tracks[index]);
+            return;
+        }
+        // Catalog/liked play loads the whole visible list as the queue
+        // context (the filtered group when a group view is active), so
+        // Next/Prev walk the stations the user is looking at.
+        std::vector<Track> context;
+        context.reserve(visible_.size());
+        int current = -1;
+        std::vector<char> seen(tracks.size(), 0);
+        for (size_t vi = 0; vi < visible_.size(); ++vi) {
+            const uint32_t idx = visible_[vi];
+            if (idx >= tracks.size() || seen[idx])
+                continue;
+            seen[idx] = 1;
+            if (static_cast<int>(vi) == row)
+                current = static_cast<int>(context.size());
+            Track item = tracks[idx];
+            // Album = section name in the queue (group pages show one
+            // header; the full catalog sections by category).
+            if (!radio_view_group_id_.empty()) {
+                item.album = radio_view_group_name_;
+            } else if (radio_view_user_) {
+                item.album = L"Liked Radios";
+            } else {
+                const RadioCategory* category = nullptr;
+                if (radio_category_for_flat_index(static_cast<int>(idx), category) >= 0 &&
+                    category)
+                    item.album = category->name;
+            }
+            context.push_back(std::move(item));
+        }
+        if (current < 0) {
+            play_radio_station(tracks[index]);
+            return;
+        }
+        play_radio_context(context, current, true);
         return;
     }
     if (settings_.explorer_view && view_mode_allows_explorer(view_mode_)) {
@@ -5238,6 +5557,7 @@ void App::play_tracks(std::vector<Track> items, int current)
     if (items.empty())
         return;
     radio_active_ = false;
+    radio_group_queue_ = false;
     clear_playlist_order_backup();
     current = std::clamp(current, 0, static_cast<int>(items.size()) - 1);
     queue_.set_shuffle(settings_.shuffle);
@@ -5264,6 +5584,7 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     if (!has_valid)
         return;
     radio_active_ = false;
+    radio_group_queue_ = false;
     clear_playlist_order_backup();
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -5318,6 +5639,15 @@ void App::play_queue_row(int row)
 {
     if (row < 0 || static_cast<size_t>(row) >= queue_.size())
         return;
+    if (radio_group_queue_ && radio_active_) {
+        // Station-list context: jumping to a queue row plays that station
+        // and keeps the group queue/radio state intact.
+        queue_.set_current(row);
+        play_radio_queue_current();
+        main_window_.on_queue_changed();
+        save_session_now();
+        return;
+    }
     if (!radio_active_ && row == queue_.current_index()) {
         const PlayerFastInfo info = player_.info_fast();
         if (info.state != PlayerState::Stopped) {
@@ -5331,6 +5661,7 @@ void App::play_queue_row(int row)
     // Jump within the existing playlist: keep every queue item, rebuild the
     // playback order around the chosen row and play it.
     radio_active_ = false;
+    radio_group_queue_ = false;
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
     queue_.set_current(row);
@@ -5553,6 +5884,7 @@ void App::clear_queue()
 {
     clear_playlist_order_backup();
     const bool was_radio = radio_active_;
+    radio_group_queue_ = false;
     queue_.clear();
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
@@ -5586,7 +5918,10 @@ void App::toggle_play_pause()
         return;
     }
     if (radio_active_) {
-        play_radio_station(radio_track_);
+        if (radio_group_queue_)
+            play_radio_queue_current();
+        else
+            play_radio_station(radio_track_);
         return;
     }
     if (queue_.has_current()) {
@@ -5622,11 +5957,33 @@ void App::advance_and_play(bool natural_end)
 
 void App::next_track()
 {
+    if (radio_active_ && radio_group_queue_) {
+        if (queue_.advance(false)) {
+            play_radio_queue_current();
+            main_window_.on_queue_changed();
+            save_session_now();
+        } else {
+            // End of the station list: stop, keep the queue displayed.
+            cancel_pending_playback();
+            player_.stop();
+            player_.set_next_file(std::wstring());
+            radio_active_ = false;
+            radio_group_queue_ = false;
+            status_error_.clear();
+            status_note_.clear();
+            update_current_row();
+            main_window_.on_queue_changed();
+            main_window_.on_playback_changed();
+            save_session_now();
+        }
+        return;
+    }
     if (radio_active_) {
         cancel_pending_playback();
         player_.stop();
         player_.set_next_file(std::wstring());
         radio_active_ = false;
+        radio_group_queue_ = false;
         queue_.clear();
         status_error_.clear();
         status_note_.clear();
@@ -5641,11 +5998,21 @@ void App::next_track()
 
 void App::prev_track()
 {
+    if (radio_active_ && radio_group_queue_) {
+        // Previous station in the group (restart the current one at the
+        // start of the list).
+        queue_.previous();
+        play_radio_queue_current();
+        main_window_.on_queue_changed();
+        save_session_now();
+        return;
+    }
     if (radio_active_) {
         cancel_pending_playback();
         player_.stop();
         player_.set_next_file(std::wstring());
         radio_active_ = false;
+        radio_group_queue_ = false;
         queue_.clear();
         status_error_.clear();
         status_note_.clear();
@@ -5669,7 +6036,9 @@ void App::prev_track()
 void App::stop_playback()
 {
     const bool was_radio = radio_active_;
+    const bool was_group_queue = radio_group_queue_;
     radio_active_ = false;
+    radio_group_queue_ = false;
     youtube_cancel_download();
     youtube_cancel_resolve();
     cancel_pending_playback();
@@ -5679,7 +6048,7 @@ void App::stop_playback()
     status_note_.clear();
     last_player_error_.clear();
     was_active_ = false;
-    if (was_radio) {
+    if (was_radio && !was_group_queue) {
         queue_.clear();
         main_window_.on_queue_changed();
     }

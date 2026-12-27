@@ -40,10 +40,11 @@ Only run when the user explicitly asks for commit, push, merge or release.
 4. Watch both workflows to completion (`gh run list`, `gh run watch <id>
    --exit-status --interval 10`). Require success for CI and Release.
 5. Verify published assets with `gh release view vX.Y.Z --json url,assets`.
-6. Phase 2 (parent session): leave the freshly built `build\LightMusic.exe` running and verify its
-   `MainWindowTitle` shows the new version. The custom all-users setup
-   installs to `%ProgramFiles%\LightMusic`; the local installed copy is only
-   replaced when a full local install/setup run is requested.
+6. Phase 2 (parent session): update the installed copy the user launches
+   (`%ProgramFiles%\LightMusic\LightMusic.exe`) with the fresh build (copy or
+   full all-users setup run), leave it running and verify its `MainWindowTitle`
+   shows the new version and its hash matches `build\LightMusic.exe`. The old
+   `%LOCALAPPDATA%\Programs\LightMusic` location is not a delivery target.
 7. Verify `git status -sb` shows clean `main` synced with `origin/main`.
 
 ## Tooling safety (learned the hard way)

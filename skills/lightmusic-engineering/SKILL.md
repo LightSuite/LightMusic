@@ -158,7 +158,8 @@ Local levels: N0 pixel/line · N1 function/component · N2 module/pipeline · N3
   `PostMessageW`; never send keys/clicks to `GetForegroundWindow()` from test
   scripts (it can hit the agent's own stop control). Back up and restore user data
   files mutated during tests; in phase 2, copy the fresh build to the installed exe path
-  and leave it running before reporting done. Release steps live in
+  (`%ProgramFiles%\LightMusic\LightMusic.exe`, or run the full setup install),
+  relaunch it and leave it running before reporting done. Release steps live in
   `skills/lightmusic-release/SKILL.md`.
 - Playlist is the right sidebar; `Queue` is not a left source or a main view.
 - LightAPO integration is read-only (never write LightAPO files); opening
@@ -199,8 +200,9 @@ Local levels: N0 pixel/line · N1 function/component · N2 module/pipeline · N3
 
 ## Audio and Decoder Invariants
 
-- 10 required formats: MP3, WAV, FLAC, AAC, M4A, ALAC, WMA, MP2, OGG (stb_vorbis),
-  AIFF (own reader). Keep `open_audio_decoder` fallback order and Unicode paths.
+- 11 formats: MP3, WAV, FLAC, AAC, M4A, ALAC, WMA, MP2, OGG (stb_vorbis), Opus
+  (bundled libogg/libopus/opusfile), AIFF (own reader). Keep `open_audio_decoder`
+  fallback order and Unicode paths.
 - Playback runs off the UI thread; UI never blocks on decode/scan/I/O.
 - Audio start stability: call `apply_audio_settings()` before every
   `play_file_async()` (cached/local path and the YouTube download drain), zero
