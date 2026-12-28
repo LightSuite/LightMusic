@@ -6,7 +6,7 @@ int run_tray_render(const std::wstring& out_dir, bool full);
 int run_volume_pilot(const std::wstring& out_dir);
 int run_main_render(const std::wstring& out_dir, bool full);
 int run_clicks_qa(const std::wstring& out_dir);
-int run_ux_qa(const std::wstring& out_dir);
+int run_ux_qa(const std::wstring& out_dir, const std::wstring& area_filter);
 int run_dialogs_render(const std::wstring& out_dir, bool full);
 
 int main(int argc, char** argv)
@@ -39,7 +39,12 @@ int main(int argc, char** argv)
         std::wstring dir;
         for (const char* p = argv[2]; *p; ++p)
             dir.push_back(static_cast<wchar_t>(*p));
-        return run_ux_qa(dir);
+        std::wstring area;
+        if (argc >= 4) {
+            for (const char* p = argv[3]; *p; ++p)
+                area.push_back(static_cast<wchar_t>(*p));
+        }
+        return run_ux_qa(dir, area);
     }
     if (argc >= 3 && std::string(argv[1]) == "--render-dialogs") {
         std::wstring dir;
