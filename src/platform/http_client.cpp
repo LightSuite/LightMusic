@@ -18,12 +18,9 @@ struct RequestHandles {
     RequestHandles& operator=(const RequestHandles&) = delete;
     ~RequestHandles()
     {
-        if (request)
-            WinHttpCloseHandle(request);
-        if (connect)
-            WinHttpCloseHandle(connect);
-        if (session)
-            WinHttpCloseHandle(session);
+        if (request) WinHttpCloseHandle(request);
+        if (connect) WinHttpCloseHandle(connect);
+        if (session) WinHttpCloseHandle(session);
     }
 };
 
@@ -31,12 +28,9 @@ void open_request(const GetOptions& options, const wchar_t* method, const std::w
                   const std::wstring& target, int port, bool secure, RequestHandles& out,
                   GetTrace* trace)
 {
-    SessionOptions session_options;
-    session_options.user_agent = options.user_agent;
-    session_options.timeouts = options.timeouts;
-    session_options.named_proxy = options.named_proxy;
-    session_options.follow_redirects = options.follow_redirects;
-    Session session = open_session(session_options);
+    SessionOptions so{options.user_agent, options.timeouts, options.named_proxy,
+                      options.follow_redirects};
+    Session session = open_session(so);
     out.session = session.handle;
     session.handle = nullptr;
     if (out.session) {
@@ -49,8 +43,7 @@ void open_request(const GetOptions& options, const wchar_t* method, const std::w
     }
     trace->session_opened = out.session != nullptr;
     trace->request_opened = out.request != nullptr;
-    if (out.session && !out.request)
-        trace->open_error = GetLastError();
+    if (out.session && !out.request) trace->open_error = GetLastError();
 }
 
 bool send_and_receive(RequestHandles& handles, const wchar_t* headers, bool with_body,
@@ -58,23 +51,18 @@ bool send_and_receive(RequestHandles& handles, const wchar_t* headers, bool with
 {
     const DWORD header_len = headers ? static_cast<DWORD>(wcslen(headers)) : 0;
     const wchar_t* header_ptr = headers ? headers : WINHTTP_NO_ADDITIONAL_HEADERS;
-    BOOL sent = FALSE;
-    if (with_body) {
-        const DWORD body_len = static_cast<DWORD>(body->size());
-        sent = WinHttpSendRequest(handles.request, header_ptr, header_len,
-                                  const_cast<char*>(body->data()), body_len, body_len, 0);
-    } else {
-        sent = WinHttpSendRequest(handles.request, header_ptr, header_len, WINHTTP_NO_REQUEST_DATA,
-                                  0, 0, 0);
-    }
+    const DWORD body_len = with_body ? static_cast<DWORD>(body->size()) : 0;
+    const BOOL sent = WinHttpSendRequest(handles.request, header_ptr, header_len,
+                                         with_body ? const_cast<char*>(body->data())
+                                                   : WINHTTP_NO_REQUEST_DATA,
+                                         body_len, body_len, 0);
     if (!sent) {
         trace->sent = false;
         trace->send_error = GetLastError();
         return false;
     }
     trace->sent = true;
-    if (!WinHttpReceiveResponse(handles.request, nullptr))
-        return false;
+    if (!WinHttpReceiveResponse(handles.request, nullptr)) return false;
     trace->received_response = true;
     return true;
 }
@@ -85,22 +73,30 @@ bool read_body(HINTERNET request, const GetOptions& options, GetTrace* trace, ui
 {
     std::vector<char> buffer(options.buffer_size > 0 ? options.buffer_size : 16 * 1024);
     DWORD got = 0;
-    bool ok = true;
     received = 0;
     while (WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()), &got) &&
            got > 0) {
         if (options.max_bytes > 0 && received + got > options.max_bytes) {
             trace->max_bytes_exceeded = true;
-            ok = false;
-            break;
+            return false;
         }
         received += got;
-        if (!on_chunk(buffer.data(), static_cast<size_t>(got), received)) {
-            ok = false;
-            break;
-        }
+        if (!on_chunk(buffer.data(), static_cast<size_t>(got), received)) return false;
     }
-    return ok;
+    return true;
+}
+
+bool begin_request(const wchar_t* method, bool with_body, const std::string* body,
+                   const std::wstring& host, const std::wstring& target, int port, bool secure,
+                   const GetOptions& options, GetTrace*& trace, GetTrace& local, RequestHandles& h)
+{
+    if (!trace) trace = &local;
+    *trace = GetTrace{};
+    open_request(options, method, host, target, port, secure, h, trace);
+    if (!h.request) return false;
+    if (!send_and_receive(h, options.headers, with_body, body, trace)) return false;
+    query_status(h.request, trace->status);
+    return trace->status == 200;
 }
 
 template <typename Append>
@@ -108,18 +104,10 @@ bool request_impl(const wchar_t* method, bool with_body, const std::string* body
                   const std::wstring& host, const std::wstring& target, int port, bool secure,
                   const GetOptions& options, GetTrace* trace, Append append)
 {
-    GetTrace local_trace;
-    if (!trace)
-        trace = &local_trace;
-    *trace = GetTrace{};
+    GetTrace local;
     RequestHandles handles;
-    open_request(options, method, host, target, port, secure, handles, trace);
-    if (!handles.request)
-        return false;
-    if (!send_and_receive(handles, options.headers, with_body, body, trace))
-        return false;
-    query_status(handles.request, trace->status);
-    if (trace->status != 200)
+    if (!begin_request(method, with_body, body, host, target, port, secure, options, trace, local,
+                       handles))
         return false;
     uint64_t received = 0;
     return read_body(handles.request, options, trace, received,

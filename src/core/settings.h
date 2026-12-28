@@ -24,6 +24,7 @@ inline int volume_after_wheel_delta(int volume, int wheel_delta)
     const int next = volume + steps * kVolumeStep;
     return next < 0 ? 0 : (next > 100 ? 100 : next);
 }
+
 inline constexpr int kWindowDefaultWidth = 1120;
 inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;

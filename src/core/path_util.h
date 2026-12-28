@@ -5,10 +5,7 @@
 // Pure Windows/POSIX separator path helpers. Does not touch the filesystem.
 namespace path_util {
 
-inline bool is_sep(wchar_t c)
-{
-    return c == L'\\' || c == L'/';
-}
+inline bool is_sep(wchar_t c) { return c == L'\\' || c == L'/'; }
 
 // Exact cue semantics: no separator yields an empty parent; a separator at
 // index 0 also yields an empty parent.
@@ -22,14 +19,8 @@ inline std::wstring parent_dir_of(const std::wstring& path)
 // a separator.
 inline std::wstring join_path(const std::wstring& dir, const std::wstring& name)
 {
-    if (dir.empty()) {
-        return name;
-    }
-    const wchar_t last = dir.back();
-    if (last == L'\\' || last == L'/') {
-        return dir + name;
-    }
-    return dir + L"\\" + name;
+    if (dir.empty()) return name;
+    return is_sep(dir.back()) ? dir + name : dir + L"\\" + name;
 }
 
 } // namespace path_util

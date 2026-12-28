@@ -52,13 +52,7 @@ void apply_int_clamped(const std::wstring& value, int lo, int hi, int fallback, 
         target = fallback;
         return;
     }
-    if (parsed < lo) {
-        parsed = lo;
-    }
-    if (parsed > hi) {
-        parsed = hi;
-    }
-    target = static_cast<int>(parsed);
+    target = static_cast<int>(std::clamp(parsed, static_cast<long long>(lo), static_cast<long long>(hi)));
 }
 
 void apply_bool(const std::wstring& value, bool fallback, bool& target)

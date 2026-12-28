@@ -28,27 +28,11 @@ public:
     ~ComPtr() { reset(); }
     ComPtr(const ComPtr&) = delete;
     ComPtr& operator=(const ComPtr&) = delete;
-
     T* get() const { return p_; }
     T* operator->() const { return p_; }
-    T** put()
-    {
-        reset();
-        return &p_;
-    }
-    void attach(T* p)
-    {
-        reset();
-        p_ = p;
-    }
-    void reset()
-    {
-        if (p_ != nullptr) {
-            p_->Release();
-            p_ = nullptr;
-        }
-    }
-
+    T** put() { reset(); return &p_; }
+    void attach(T* p) { reset(); p_ = p; }
+    void reset() { if (p_) { p_->Release(); p_ = nullptr; } }
 private:
     T* p_ = nullptr;
 };

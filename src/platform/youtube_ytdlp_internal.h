@@ -28,13 +28,9 @@ struct ProcessResult {
     std::wstring err;
 };
 
-// Per-app egress rotation, no system/network changes and no extra
-// software required: endpoints are this machine's own source addresses
-// (LAN IPv4 first — behind NAT it egresses via the public IPv4, whose
-// reputation often differs from the IPv6 prefix — then global IPv6),
-// plus optional proxies from proxies.txt in the youtube folder (one
-// proxy URL per line, '#' comments allowed). Only this app's yt-dlp
-// traffic uses them (--source-address / --proxy per invocation).
+// Per-app egress rotation: local source addresses (LAN IPv4 first, then
+// global IPv6) plus optional proxies from proxies.txt (one per line, '#'
+// comments); only this app's yt-dlp traffic uses them (--source-address/--proxy).
 struct EgressEndpoint {
     bool is_proxy = false;
     std::wstring value; // proxy URL, or local source IP literal

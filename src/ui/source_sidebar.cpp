@@ -20,16 +20,14 @@ void SourceSidebar::set_selection(const SidebarSelection& selection)
 void SourceSidebar::set_playlist_multi_selection(bool youtube,
                                                  const std::vector<size_t>& indices)
 {
-    std::vector<size_t> next;
-    next.reserve(indices.size());
     const size_t limit = youtube ? youtube_playlists_.size() : playlists_.size();
+    std::vector<size_t> next;
     for (size_t index : indices) {
-        if (index >= limit)
-            continue;
-        if (std::find(next.begin(), next.end(), index) == next.end())
+        if (index < limit)
             next.push_back(index);
     }
     std::sort(next.begin(), next.end());
+    next.erase(std::unique(next.begin(), next.end()), next.end());
     std::vector<size_t>& target = youtube ? youtube_multi_ : playlist_multi_;
     if (target == next)
         return;

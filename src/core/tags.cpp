@@ -230,21 +230,20 @@ uint64_t parse_id3v2_buffer(const uint8_t* d, size_t len, Track& out)
         const uint8_t* data = p + pos;
         const size_t data_size = frame_size;
 
-        if (std::memcmp(frame, "TIT2", 4) == 0) {
-            if (out.title.empty()) out.title = decode_id3_text(data, data_size);
-        } else if (std::memcmp(frame, "TPE1", 4) == 0) {
-            if (out.artist.empty()) out.artist = decode_id3_text(data, data_size);
-        } else if (std::memcmp(frame, "TPE2", 4) == 0) {
-            if (out.album_artist.empty()) out.album_artist = decode_id3_text(data, data_size);
-        } else if (std::memcmp(frame, "TALB", 4) == 0) {
-            if (out.album.empty()) out.album = decode_id3_text(data, data_size);
-        } else if (std::memcmp(frame, "TCON", 4) == 0) {
-            if (out.genre.empty()) out.genre = decode_id3_text(data, data_size);
-        } else if (std::memcmp(frame, "TRCK", 4) == 0) {
+        auto id_is = [&](const char* id) { return std::memcmp(frame, id, 4) == 0; };
+        auto set_text = [&](std::wstring& dst) {
+            if (dst.empty()) dst = decode_id3_text(data, data_size);
+        };
+        if (id_is("TIT2")) set_text(out.title);
+        else if (id_is("TPE1")) set_text(out.artist);
+        else if (id_is("TPE2")) set_text(out.album_artist);
+        else if (id_is("TALB")) set_text(out.album);
+        else if (id_is("TCON")) set_text(out.genre);
+        else if (id_is("TRCK")) {
             if (out.track_no == 0) out.track_no = parse_leading_uint(decode_id3_text(data, data_size));
-        } else if (std::memcmp(frame, "TYER", 4) == 0 || std::memcmp(frame, "TDRC", 4) == 0) {
+        } else if (id_is("TYER") || id_is("TDRC")) {
             if (out.year == 0) out.year = parse_year(decode_id3_text(data, data_size));
-        } else if (std::memcmp(frame, "TXXX", 4) == 0 && data_size >= 2) {
+        } else if (id_is("TXXX") && data_size >= 2) {
             // TXXX: encoding byte, description, separator, value. Only the
             // ReplayGain descriptions are read; everything else is skipped.
             const uint8_t enc = data[0];
@@ -294,27 +293,18 @@ uint64_t parse_id3v2_buffer(const uint8_t* d, size_t len, Track& out)
 
 void apply_comment_field(const std::string& key, const std::wstring& value, Track& out)
 {
-    if (value.empty()) {
-        return;
-    }
-    if (key == "title") {
-        if (out.title.empty()) out.title = value;
-    } else if (key == "artist") {
-        if (out.artist.empty()) out.artist = value;
-    } else if (key == "album") {
-        if (out.album.empty()) out.album = value;
-    } else if (key == "albumartist" || key == "album artist") {
-        if (out.album_artist.empty()) out.album_artist = value;
-    } else if (key == "genre") {
-        if (out.genre.empty()) out.genre = value;
-    } else if (key == "tracknumber") {
-        if (out.track_no == 0) out.track_no = parse_leading_uint(value);
-    } else if (key == "date" || key == "year") {
-        if (out.year == 0) out.year = parse_year(value);
-    } else if (key == "replaygain_track_gain" || key == "replaygain_album_gain") {
+    if (value.empty()) return;
+    auto put = [&](std::wstring& dst) { if (dst.empty()) dst = value; };
+    if (key == "title") put(out.title);
+    else if (key == "artist") put(out.artist);
+    else if (key == "album") put(out.album);
+    else if (key == "albumartist" || key == "album artist") put(out.album_artist);
+    else if (key == "genre") put(out.genre);
+    else if (key == "tracknumber") { if (out.track_no == 0) out.track_no = parse_leading_uint(value); }
+    else if (key == "date" || key == "year") { if (out.year == 0) out.year = parse_year(value); }
+    else if (key == "replaygain_track_gain" || key == "replaygain_album_gain") {
         apply_replaygain_value(key == "replaygain_track_gain" ? L"replaygain_track_gain"
-                                                              : L"replaygain_album_gain",
-                                value, out);
+                                                              : L"replaygain_album_gain", value, out);
     }
 }
 

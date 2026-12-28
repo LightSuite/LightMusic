@@ -20,9 +20,7 @@
 #include "theme.h"
 #include "ui_style.h"
 
-// Internal shared types, constants, and declarations for the Options dialog.
-// Global-scope so the split translation units and the unity-included test
-// harness all see the exact same symbols.
+// Shared types/constants/declarations for the Options dialog (global-scope for split TUs and unity tests).
 
 // Distinct in dev mode so App's FindWindow cannot raise the installed
 // app's Options window (and vice versa).

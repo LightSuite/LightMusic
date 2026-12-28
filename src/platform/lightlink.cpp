@@ -65,9 +65,7 @@ static int ll_is_dir(const char* path)
 
 static int ll_ensure_dir(const char* path)
 {
-    if (CreateDirectoryA(path, NULL))
-        return 1;
-    return GetLastError() == ERROR_ALREADY_EXISTS && ll_is_dir(path);
+    return CreateDirectoryA(path, NULL) || (GetLastError() == ERROR_ALREADY_EXISTS && ll_is_dir(path));
 }
 
 static int ll_ensure_tree(const char* path)

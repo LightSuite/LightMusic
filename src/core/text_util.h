@@ -11,46 +11,13 @@
 // locale-independent and preserve bytes >= 0x80 untouched.
 namespace text_util {
 
-inline bool is_trim_char(wchar_t c)
-{
-    return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
-}
-
-inline bool is_ascii_digit(wchar_t c)
-{
-    return c >= L'0' && c <= L'9';
-}
-
-inline bool is_ascii_alpha(wchar_t c)
-{
-    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
-}
-
-inline wchar_t ascii_lower_char(wchar_t c)
-{
-    return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c;
-}
-
-inline wchar_t ascii_upper_char(wchar_t c)
-{
-    return (c >= L'a' && c <= L'z') ? static_cast<wchar_t>(c - L'a' + L'A') : c;
-}
-
-inline std::wstring ascii_lower(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        c = ascii_lower_char(c);
-    }
-    return value;
-}
-
-inline std::wstring ascii_upper(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        c = ascii_upper_char(c);
-    }
-    return value;
-}
+inline bool is_trim_char(wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; }
+inline bool is_ascii_digit(wchar_t c) { return c >= L'0' && c <= L'9'; }
+inline bool is_ascii_alpha(wchar_t c) { return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z'); }
+inline wchar_t ascii_lower_char(wchar_t c) { return (c >= L'A' && c <= L'Z') ? static_cast<wchar_t>(c - L'A' + L'a') : c; }
+inline wchar_t ascii_upper_char(wchar_t c) { return (c >= L'a' && c <= L'z') ? static_cast<wchar_t>(c - L'a' + L'A') : c; }
+inline std::wstring ascii_lower(std::wstring value) { for (wchar_t& c : value) c = ascii_lower_char(c); return value; }
+inline std::wstring ascii_upper(std::wstring value) { for (wchar_t& c : value) c = ascii_upper_char(c); return value; }
 
 inline std::wstring trim_ws(const std::wstring& value)
 {

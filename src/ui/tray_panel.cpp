@@ -41,6 +41,13 @@ void close_panel(PanelState& st)
         PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
 }
 
+void finish_panel(PanelState& st, TrayPanelRow row)
+{
+    st.chosen = row;
+    st.done = true;
+    PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+}
+
 void activate_hit(PanelState& st, int hit)
 {
     switch (hit) {
@@ -70,9 +77,7 @@ void activate_hit(PanelState& st, int hit)
         }
         break;
     case kRowOpen:
-        st.chosen = TrayPanelRow::Open;
-        st.done = true;
-        PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+        finish_panel(st, TrayPanelRow::Open);
         return;
     case kHitLiked: {
         // Close first; the caller replays the Player-chip liked action
@@ -80,16 +85,12 @@ void activate_hit(PanelState& st, int hit)
         POINT anchor{ st.rc_liked.left, st.rc_liked.top - st.scroll_y };
         ClientToScreen(st.hwnd, &anchor);
         st.liked_anchor_screen = anchor;
-        st.chosen = TrayPanelRow::Liked;
-        st.done = true;
-        PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+        finish_panel(st, TrayPanelRow::Liked);
         return;
     }
     case kHitTitle:
     case kHitOrigin:
-        st.chosen = TrayPanelRow::OpenOrigin;
-        st.done = true;
-        PostMessageW(st.hwnd, WM_CLOSE, 0, 0);
+        finish_panel(st, TrayPanelRow::OpenOrigin);
         return;
     default:
         return;
