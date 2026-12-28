@@ -21,7 +21,11 @@ Read `docs/agents/memory.md` first and update it at task close.
   Canvas DIB + single `BitBlt`; centralized tokens/fonts; cache keys include all dimensions;
   reset hover/press on capture loss/leave/focus loss.
 - `src/setup/`: installer/uninstaller with embedded app (`RCDATA 501`).
-- `src/app.*`: controller; tests/harness in `src\tests\`.
+- `src/app*`: controller split by domain (`app_transport`, `app_playlists`, `app_radio`,
+  `app_youtube`, `app_view`, etc.); tests/harness in `src\tests\`.
+- Behavior contract: `docs\behavior.md` (current behavior + contradictions). Pure rules:
+  `src\core\sidebar_actions.*`, `playback_rules.*`, `media_bytes.*`, `text_util.h`;
+  shared HTTP: `src\platform\http_client.*`; fast check: `scripts\check.ps1 -Fast`.
 
 ## Hot paths
 
@@ -36,13 +40,16 @@ Read `docs/agents/memory.md` first and update it at task close.
 
 - Build/tests: `scripts\build.bat` (builds third-party + incremental + `build\LightMusic-tests.exe`;
   `skip-tests` skips tests; prints `BUILD_OK`, tests print `TEST_OK <n> checks`).
+  `scripts\check.ps1 -Fast [-Werror] [-ShowWarnings]` is `g++ -fsyntax-only` over all TUs
+  (no outputs, short summary).
 - Build guard: fails if `build\LightMusic.exe` is running (installed/DEV copies do not block).
   Outputs `build\LightMusic.exe`, `LightMusic-DEV.exe`, `LightMusicSetup.exe`.
 - `build\LightMusic-tests.exe` modes (all require `out_dir` as second arg):
   - `--render-main <dir> [all]`, `--render-dialogs <dir> [all]`, `--render-tray <dir> [all]`
     (default 1 variant light-96; `all` = light/dark × 96/144).
-  - `--qa-clicks <dir>`, `--qa-ux <dir>`, `--qa-volume <dir>` (these are the only QA-named
-    modes in the workspace; unique to LightMusic).
+  - `--qa-clicks <dir>`, `--qa-ux <dir> [A|B|C|D|E|all]`, `--qa-volume <dir>` (these are
+    the only QA-named modes in the workspace; unique to LightMusic). Area filter runs only
+    that QA area (`qa_ux_local/radio/youtube/navigation/menu_flows.cpp`); no arg = full.
   - Outputs `RENDER_DONE`, `QA_DONE`/`QA_SUMMARY`; render guard fails loud on missing glyphs,
     zero ink, rejected text, or poor image; never weaken `render_guard`.
 - Harness runs windowless with in-memory fake state and writes to gitignored `build\qa\`;

@@ -3,6 +3,7 @@
 Dated learnings and findings from iterations to avoid repeating mistakes.
 Newest first; one entry per line, 1-2 lines max: `- YYYY-MM-DD — finding/lesson`
 
+- 2026-12-28 — Full behavior-preserving sweep: `docs/behavior.md` + pure `sidebar_actions`/`playback_rules` resolvers, domain-split `app_*`/`main_window_*`/UI TUs, shared `media_bytes`/`text_util`/`http_client`, and compact tables cut ~41k lines (~51%); `scripts/check.ps1 -Fast -Werror` + `--qa-ux <dir> [A..E]` keep iterations cheap. Never compress away assertions or strings.
 - 2026-12-28 — `SourceSidebar::ensure_visible()` mixes rows built from `rows_top + H(8)` with painted rows starting at `rows_top + H(2)`; compare using the painted content top or the last visible row click scrolls one row (YouTube/Radio). Windows accent hue changes make anti-aliased label pixels fall within loose accent tolerances; keep pixel probes strict.
 - 2026-12-28 — Radio like state is membership in `settings_.user_radios`; unliking/removing a station must not stop an active stream (`remove_user_radio` is library-only and must notify saved-playlists + playback).
 - 2026-12-28 — `--qa-ux` was blind because `MainWindow::on_view_changed/on_queue_changed` early-returned on `!hwnd_`; guard only Win32 paint calls, never fake HWND (`GetClientRect` breaks player layout). Baseline went 60→0 failures.
