@@ -17,7 +17,7 @@ if ($running) {
     exit 1
 }
 
-$cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-Isrc','-Isrc/core','-Isrc/platform','-Isrc/ui','-Ithird_party','-Ithird_party\ogg\include','-Ithird_party\opus\include','-Ithird_party\opusfile\include')
+$cxxflags = @('-std=c++17','-O2','-Wall','-Wextra','-Wno-attributes','-DUNICODE','-D_UNICODE','-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-Isrc','-Isrc/core','-Isrc/platform','-Isrc/ui','-Ithird_party','-Ithird_party\ogg\include','-Ithird_party\opus\include','-Ithird_party\opusfile\include')
 $ldlibs = @('-lmf','-lmfuuid','-lpropsys','-lgdiplus','-ldwrite','-lgdi32','-luser32','-lshell32','-lshlwapi','-lcomdlg32','-lcomctl32','-lole32','-loleaut32','-luuid','-ladvapi32','-ldwmapi','-lavrt','-lwindowscodecs','-lwinhttp','-liphlpapi','-lws2_32','-lbcrypt')
 # Optional compiler wrapper (CI sets LIGHTMUSIC_CXX="ccache g++").
 $cxxParts = @(if ($env:LIGHTMUSIC_CXX) { @($env:LIGHTMUSIC_CXX -split '\s+' | Where-Object { $_ }) } else { @('g++') })
@@ -62,7 +62,7 @@ function Quote-Arg([string]$value) {
 function Build-ObjectSet([string[]]$sources, [string]$label) {
     $objects = @()
     $cores = [Environment]::ProcessorCount
-    $jobCount = [Math]::Min(8, [Math]::Max(1, $cores))
+    $jobCount = [Math]::Min(16, [Math]::Max(1, $cores))
     $running = @()
     $failed = $null
     $rebuilt = 0

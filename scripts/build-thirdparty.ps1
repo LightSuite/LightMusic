@@ -7,7 +7,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 
 $cores = [Environment]::ProcessorCount
-$jobCount = [Math]::Min(8, [Math]::Max(1, $cores))
+$jobCount = [Math]::Min(16, [Math]::Max(1, $cores))
 
 function Quote-Arg([string]$value) {
     if ($value -match '[\s"]') {
