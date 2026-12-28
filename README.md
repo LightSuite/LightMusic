@@ -54,7 +54,7 @@ Get `LightMusic-v*-win64-setup.exe` (recommended, all-users install) or the port
 
 ## Usage
 
-**Add Folder** builds the library; double-click/Enter plays, Ctrl/Shift-click or drag selects. Media keys and (in the main window) `Space`, `←/→` seek 5 s, `Ctrl+F` search, `Ctrl+O` add folder, `Ctrl+M` Player, `Ctrl+Q` quit. Close hides to the tray; single-click opens the quick panel.
+**Add Folder** builds the library; double-click/Enter plays, Ctrl/Shift-click or drag selects. Media keys and (in the main window) `Space`, `←/→` seek 5 s, `Ctrl+F` search, `Ctrl+O` add folder, `Ctrl+M` Player, `Ctrl+Shift+L` like/unlike the current track, `Ctrl+Q` quit. Close hides to the tray; single-click opens the quick panel.
 
 ## Compatibility
 

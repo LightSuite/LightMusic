@@ -204,6 +204,7 @@ possible but not written yet).
 | Esc | clear search / close transient state | tested `clicks:step19_search_local` (esc cleared), `ux:C.history_*` |
 | Backspace | edit search text | tested `clicks:step19_search_local` filtered |
 | Alt+Left / Alt+Right | history back/forward | tested `ux:C.history_alt_left_restores_scroll_selection`, `C.history_alt_right_forward` |
+| Ctrl+Shift+L | toggle Like/Unlike on the current local/YouTube/radio track from any view; updates row check, transport, tray and both menus without stopping playback | tested `ux:D.like_shortcut_local_toggles_ui_without_stopping`, `D.like_shortcut_radio_unlike_keeps_playback` |
 | Mouse XBUTTON1/2 (side buttons) | history back/forward | tested `ux:C.history_side_button_back`, `C.history_side_button_forward` (handler-level, real WM_XBUTTON = NC) |
 | Typing characters (`WM_CHAR`) | search text | tested `clicks:step19_search_local` (synthetic on_char/edit path) |
 | Global / media hotkeys | none registered in code (app-level only) | n/a |

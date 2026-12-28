@@ -5904,6 +5904,11 @@ void MainWindow::on_key_down(WPARAM vk)
     const bool shift = key_down(VK_SHIFT);
 
     if (ctrl) {
+        if (vk == 'L' && shift) {
+            if (const Track* current = current_playback_track())
+                app_->toggle_track_liked_songs(*current);
+            return;
+        }
         if (vk == 'M') {
             app_->set_player_mode(!app_->player_mode());
             return;
@@ -6521,12 +6526,7 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
 {
     if (!app_)
         return;
-    const Track* current = app_->radio_active()
-                               ? app_->current_radio_track()
-                               : (app_->queue_current_index() >= 0
-                                      ? app_->queue_track(
-                                            static_cast<size_t>(app_->queue_current_index()))
-                                      : nullptr);
+    const Track* current = current_playback_track();
     if (!current)
         return;
     const Track copy = *current;
@@ -7580,16 +7580,21 @@ void MainWindow::prompt_new_saved_playlist()
         app_->open_saved_playlist(index);
 }
 
+const Track* MainWindow::current_playback_track() const
+{
+    if (!app_)
+        return nullptr;
+    if (app_->radio_active())
+        return app_->current_radio_track();
+    const int current = app_->queue_current_index();
+    return current >= 0 ? app_->queue_track(static_cast<size_t>(current)) : nullptr;
+}
+
 void MainWindow::toggle_current_liked(POINT screen_chip_anchor)
 {
     if (!app_)
         return;
-    const Track* current =
-        app_->radio_active()
-            ? app_->current_radio_track()
-            : (app_->queue_current_index() >= 0
-                   ? app_->queue_track(static_cast<size_t>(app_->queue_current_index()))
-                   : nullptr);
+    const Track* current = current_playback_track();
     if (!current)
         return;
     if (app_->is_track_liked(*current)) {

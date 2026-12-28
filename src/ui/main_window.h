@@ -92,6 +92,8 @@ public:
     // "Go to <origin>" menu action (UI §5): navigate the main pane to the
     // loaded queue's origin view and reveal/select the current track.
     bool go_to_playing_origin();
+    // Currently playing track/station, or null when stopped with no queue.
+    const Track* current_playback_track() const;
     // Liked-chip action for the current track/station (Player chip and tray
     // panel share this path): adds to the source default list when not
     // liked, otherwise opens the playlist picker above the chip anchor.

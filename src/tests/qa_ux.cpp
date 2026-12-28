@@ -2443,6 +2443,17 @@ void key_with_alt(MainWindow& mw, WPARAM vk)
     SetKeyboardState(clear);
 }
 
+void key_with_ctrl_shift(MainWindow& mw, WPARAM vk)
+{
+    BYTE ks[256] = {};
+    ks[VK_CONTROL] = 0x80;
+    ks[VK_SHIFT] = 0x80;
+    SetKeyboardState(ks);
+    mw.on_key_down(vk);
+    BYTE clear[256] = {};
+    SetKeyboardState(clear);
+}
+
 bool player_state_is(App& app, PlayerState st)
 {
     return app.player_state() == st;
@@ -4534,6 +4545,106 @@ void test_area_d()
            !menu_has(g_menu, L"Go to song") && menu_no_grey(g_menu) &&
                ys_hidden.find("Go to") == std::string::npos,
            "menu=" + ys_hidden);
+    }
+
+    // ---- D4: Ctrl+Shift+L like/unlike current track across views ----------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        const int road = f.playlist_index(L"Road Trip 2025");
+        app.open_saved_playlist(road);
+        mw.layout();
+        f.set_player_state(PlayerState::Playing, 30.0, 199.0);
+        qa_dblclick(mw, row_point(mw, 1));
+        mw.layout();
+        const std::wstring current_path =
+            app.queue_.current() ? app.queue_.current()->path : L"";
+        const bool initially_unliked = !app.is_track_liked(*app.queue_.current()) &&
+                                       !app.row_is_liked(1) &&
+                                       !app.transport_state().now_liked &&
+                                       !app.tray_panel_state().liked;
+        key_with_ctrl_shift(mw, 'L');
+        mw.layout();
+        const bool liked_ok =
+            app.is_track_liked(*app.queue_.current()) && app.row_is_liked(1) &&
+            app.queue_row_is_liked(static_cast<size_t>(app.queue_current_index())) &&
+            app.transport_state().now_liked &&
+            app.tray_panel_state().liked && app.player_state() == PlayerState::Playing &&
+            app.queue_.current() && app.queue_.current()->path == current_path;
+        qa_rclick(mw, row_point(mw, 1));
+        const bool row_menu_remove = menu_has(g_menu, L"Remove from Liked Songs");
+        qa_rclick(mw, rect_center(mw.transport_.now_playing_rect()));
+        const bool now_menu_remove = menu_has(g_menu, L"Remove from Liked Songs");
+        app.set_player_mode(true);
+        mw.layout();
+        key_with_ctrl_shift(mw, 'L');
+        mw.layout();
+        const bool unliked_ok =
+            !app.is_track_liked(*app.queue_.current()) && !app.row_is_liked(1) &&
+            !app.queue_row_is_liked(static_cast<size_t>(app.queue_current_index())) &&
+            !app.transport_state().now_liked &&
+            !app.tray_panel_state().liked && app.player_state() == PlayerState::Playing &&
+            app.queue_.current() && app.queue_.current()->path == current_path;
+        qa_rclick(mw, rect_center(mw.rc_now_playing_));
+        const bool player_menu_add = menu_has(g_menu, L"Add to Liked Songs") &&
+                                     !menu_has(g_menu, L"Remove from Liked Songs");
+        app.set_player_mode(false);
+        mw.layout();
+        qa_rclick(mw, row_point(mw, 1));
+        const bool row_menu_add = menu_has(g_menu, L"Add to Liked Songs") &&
+                                  !menu_has(g_menu, L"Remove from Liked Songs");
+        qc("D.like_shortcut_local_toggles_ui_without_stopping",
+           initially_unliked && liked_ok && unliked_ok && row_menu_remove &&
+               now_menu_remove && player_menu_add && row_menu_add,
+           "liked=" + std::to_string(liked_ok) + " unliked=" +
+               std::to_string(unliked_ok) + " menus=" + std::to_string(row_menu_remove) +
+               "/" + std::to_string(now_menu_remove) + "/" +
+               std::to_string(player_menu_add) + "/" + std::to_string(row_menu_add));
+
+        Fixture fr;
+        App& appr = fr.app;
+        MainWindow& mwr = fr.mw;
+        click_tab(fr, 1);
+        fr.setup_radio_search();
+        mwr.layout();
+        fr.set_player_state(PlayerState::Playing, 0.0, 0.0);
+        qa_dblclick(mwr, row_point(mwr, 0));
+        mwr.layout();
+        const std::wstring station_path =
+            appr.queue_.current() ? appr.queue_.current()->path : L"";
+        const bool radio_started = appr.radio_active() && !appr.transport_state().now_liked &&
+                                   !appr.row_is_liked(0);
+        key_with_ctrl_shift(mwr, 'L');
+        const bool radio_liked = appr.is_track_liked(*appr.queue_.current()) &&
+                                 appr.row_is_liked(0) && appr.transport_state().now_liked &&
+                                 appr.tray_panel_state().liked && appr.radio_active() &&
+                                 appr.player_state() == PlayerState::Playing;
+        qa_rclick(mwr, rect_center(mwr.transport_.now_playing_rect()));
+        const bool radio_now_remove = menu_has(g_menu, L"Remove from Liked Radios");
+        qa_rclick(mwr, row_point(mwr, 0));
+        const bool radio_row_remove = menu_has(g_menu, L"Remove from Liked Radios");
+        key_with_ctrl_shift(mwr, 'L');
+        const bool radio_unliked_ok =
+            !appr.is_track_liked(*appr.queue_.current()) && !appr.row_is_liked(0) &&
+            !appr.transport_state().now_liked && !appr.tray_panel_state().liked &&
+            appr.radio_active() && appr.player_state() == PlayerState::Playing &&
+            appr.queue_.size() == 1 && appr.queue_.current() &&
+            appr.queue_.current()->path == station_path;
+        qa_rclick(mwr, rect_center(mwr.transport_.now_playing_rect()));
+        const bool radio_now_add = menu_has(g_menu, L"Add to Liked Radios") &&
+                                   !menu_has(g_menu, L"Remove from Liked Radios");
+        qa_rclick(mwr, row_point(mwr, 0));
+        const bool radio_row_add = menu_has(g_menu, L"Add to Liked Radios") &&
+                                   !menu_has(g_menu, L"Remove from Liked Radios");
+        qc("D.like_shortcut_radio_unlike_keeps_playback",
+           radio_started && radio_liked && radio_unliked_ok && radio_now_remove &&
+               radio_row_remove && radio_now_add && radio_row_add,
+           "liked=" + std::to_string(radio_liked) + " unliked=" +
+               std::to_string(radio_unliked_ok) + " menus=" +
+               std::to_string(radio_now_remove) + "/" + std::to_string(radio_row_remove) +
+               "/" + std::to_string(radio_now_add) + "/" +
+               std::to_string(radio_row_add));
     }
 }
 

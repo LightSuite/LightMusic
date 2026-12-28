@@ -3138,19 +3138,14 @@ void App::remove_user_radio(const std::wstring& url)
     save_settings_now();
     clear_radio_failed(url);
     rebuild_user_radio_tracks();
-    if (radio_active_ && path_fold_key(radio_track_.path) == key) {
-        radio_active_ = false;
-        cancel_pending_playback();
-        player_.stop();
-        player_.set_next_file(std::wstring());
-        status_error_.clear();
-        last_player_error_.clear();
-        was_active_ = false;
-    }
+    // Removing a station from Liked Radios is a library edit only: an active
+    // stream keeps playing (unlike/toggle from the current-song shortcut or
+    // menu must never cut playback).
     if (view_mode_ == ViewMode::Radio && radio_view_user_) {
         recompute_view();
         main_window_.on_view_changed(false, true);
     }
+    main_window_.on_saved_playlists_changed();
     main_window_.on_playback_changed();
 }
 
@@ -4072,10 +4067,16 @@ bool App::toggle_track_liked_songs(const Track& track)
 {
     if (track.path.empty())
         return false;
-    if (is_track_liked(track))
-        return remove_track_from_liked_songs(track);
-    add_tracks_to_liked_songs({ track });
-    return true;
+    const bool changed = is_track_liked(track)
+                             ? remove_track_from_liked_songs(track)
+                             : add_tracks_to_liked_songs({ track }) > 0;
+    if (changed) {
+        // Keep the visible row heart/check, transport indicator, queue rows
+        // and tray snapshot in sync without touching playback state.
+        main_window_.on_saved_playlists_changed();
+        main_window_.on_playback_changed();
+    }
+    return changed;
 }
 
 bool App::remove_track_from_liked_songs(const Track& track)
@@ -4095,9 +4096,9 @@ bool App::remove_track_from_liked_songs(const Track& track)
         const bool was_liked = is_track_liked(track);
         if (!was_liked)
             return false;
-        remove_user_radio(track.path);
         status_error_.clear();
         status_note_ = L"Removed \"" + track.title + L"\" from Liked Radios.";
+        remove_user_radio(track.path);
         main_window_.on_playback_changed();
         return true;
     }
