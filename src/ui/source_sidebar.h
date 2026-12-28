@@ -6,41 +6,13 @@
 #include <vector>
 
 #include "gfx.h"
+#include "playback_rules.h"
 #include "row_artwork.h"
 #include "scrollbar.h"
 #include "sidebar_actions.h"
 #include "smart_views.h"
 #include "theme.h"
 #include "ui_style.h"
-
-struct SidebarSelection {
-    enum Kind { None, AllTracks, Root, Child, Playlist, SmartGroup, SmartList, RadioDefault, RadioUser, RadioSearch, YouTubePlaylist, YouTubeSearch, LastSearch };
-    Kind kind = AllTracks;
-    size_t root = 0;
-    size_t child = 0;
-    size_t playlist = 0;
-    size_t youtube = 0;
-    SmartGroupKind smart_kind = SmartGroupKind::Artist;
-    std::wstring smart_name;
-    std::wstring smart_artist;
-    // LastSearch only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
-    int last_source = 0;
-    size_t last_index = 0;
-};
-
-inline bool operator==(const SidebarSelection& a, const SidebarSelection& b)
-{
-    return a.kind == b.kind && a.root == b.root && a.child == b.child &&
-           a.playlist == b.playlist && a.youtube == b.youtube &&
-           a.smart_kind == b.smart_kind && a.smart_name == b.smart_name &&
-           a.smart_artist == b.smart_artist && a.last_source == b.last_source &&
-           a.last_index == b.last_index;
-}
-
-inline bool operator!=(const SidebarSelection& a, const SidebarSelection& b)
-{
-    return !(a == b);
-}
 
 struct SidebarHit {
     enum Kind {

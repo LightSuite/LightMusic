@@ -1486,92 +1486,83 @@ SidebarSelection MainWindow::current_sidebar_selection() const
 
 SidebarSelection MainWindow::current_playing_source() const
 {
-    SidebarSelection sel;
-    sel.kind = SidebarSelection::None;
-    if (!app_ || app_->player_state() == PlayerState::Stopped)
-        return sel;
-    if (app_->radio_active()) {
-        const Track* radio = app_->current_radio_track();
-        if (radio) {
-            const std::wstring key = path_fold_key(radio->path);
-            for (const UserRadio& item : app_->settings().user_radios) {
-                if (path_fold_key(item.url) == key) {
-                    sel.kind = SidebarSelection::RadioUser;
-                    return sel;
+    MarkerData data;
+    data.stopped = !app_ || app_->player_state() == PlayerState::Stopped;
+    if (!data.stopped) {
+        if (app_->radio_active()) {
+            data.radio_active = true;
+            const Track* radio = app_->current_radio_track();
+            data.has_radio = radio != nullptr;
+            if (radio) {
+                const std::wstring key = path_fold_key(radio->path);
+                for (const UserRadio& item : app_->settings().user_radios) {
+                    if (path_fold_key(item.url) == key) {
+                        data.radio_user_match = true;
+                        break;
+                    }
                 }
+                data.radio_default_url = app_->is_default_radio_url(radio->path);
+                if (!data.radio_user_match && !data.radio_default_url) {
+                    for (const Track& hit : app_->radio_search_tracks()) {
+                        if (path_fold_key(hit.path) == key) {
+                            data.radio_search_match = true;
+                            break;
+                        }
+                    }
+                }
+                data.radio_default_index = app_->radio_default_index_for_url(radio->path);
             }
-            if (!app_->is_default_radio_url(radio->path)) {
-                for (const Track& hit : app_->radio_search_tracks()) {
-                    if (path_fold_key(hit.path) == key) {
-                        const SidebarSelection origin = app_->queue_origin_selection();
-                        if (origin.kind == SidebarSelection::LastSearch &&
-                            origin.last_source == 2)
-                            return origin;
-                        sel.kind = SidebarSelection::RadioSearch;
-                        return sel;
+            data.queue_origin = app_->queue_origin_selection();
+        } else {
+            const int qi = app_->queue_current_index();
+            const Track* current = qi >= 0 ? app_->queue_track(static_cast<size_t>(qi)) : nullptr;
+            data.has_current = current != nullptr;
+            if (current) {
+                data.queue_origin = app_->queue_origin_selection();
+                if (is_youtube_track_path(current->path)) {
+                    data.youtube_current = true;
+                    const std::wstring video = youtube_video_id_from_path(current->path);
+                    const std::vector<YouTubePlaylist>& lists = app_->youtube_playlists();
+                    for (size_t i = 0; i < lists.size(); ++i) {
+                        bool found = false;
+                        for (const YouTubeEntry& entry : lists[i].entries) {
+                            if (entry.id == video) {
+                                found = true;
+                                break;
+                            }
+                        }
+                        if (found) {
+                            data.youtube_playlist_match = static_cast<int>(i);
+                            break;
+                        }
+                    }
+                    if (data.youtube_playlist_match < 0 && app_->youtube_preview_active()) {
+                        for (const YouTubeEntry& entry : app_->youtube_preview_playlist().entries) {
+                            if (entry.id == video) {
+                                data.youtube_preview_match = true;
+                                break;
+                            }
+                        }
+                    }
+                } else if (current->root_id >= 0) {
+                    const size_t root = static_cast<size_t>(current->root_id);
+                    if (root < app_->settings().library_roots.size() &&
+                        root < sidebar_.root_count()) {
+                        data.local_root_valid = true;
+                        data.local_root = root;
+                        for (size_t child = 0; child < sidebar_.child_count(root); ++child) {
+                            if (path_is_within_folder(current->path, sidebar_.child_path(root, child)) ||
+                                path_equals(current->path, sidebar_.child_path(root, child))) {
+                                data.local_child_match = static_cast<int>(child);
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
-        sel.kind = SidebarSelection::RadioDefault;
-        if (radio) {
-            const int station = app_->radio_default_index_for_url(radio->path);
-            if (station >= 0)
-                sel.root = static_cast<size_t>(station);
-        }
-        return sel;
     }
-    const int qi = app_->queue_current_index();
-    const Track* current = qi >= 0 ? app_->queue_track(static_cast<size_t>(qi)) : nullptr;
-    if (!current)
-        return sel;
-    if (is_youtube_track_path(current->path)) {
-        const SidebarSelection origin = app_->queue_origin_selection();
-        if (origin.kind == SidebarSelection::LastSearch &&
-            (origin.last_source == 0 || origin.last_source == 1))
-            return origin;
-        if (origin.kind == SidebarSelection::YouTubePlaylist ||
-            origin.kind == SidebarSelection::YouTubeSearch)
-            return origin;
-        const std::wstring video = youtube_video_id_from_path(current->path);
-        const std::vector<YouTubePlaylist>& lists = app_->youtube_playlists();
-        for (size_t i = 0; i < lists.size(); ++i) {
-            for (const YouTubeEntry& entry : lists[i].entries) {
-                if (entry.id == video) {
-                    sel.kind = SidebarSelection::YouTubePlaylist;
-                    sel.youtube = i;
-                    return sel;
-                }
-            }
-        }
-        if (app_->youtube_preview_active()) {
-            for (const YouTubeEntry& entry : app_->youtube_preview_playlist().entries) {
-                if (entry.id == video) {
-                    sel.kind = SidebarSelection::YouTubeSearch;
-                    return sel;
-                }
-            }
-        }
-        return sel;
-    }
-    if (current->root_id >= 0) {
-        const size_t root = static_cast<size_t>(current->root_id);
-        if (root < app_->settings().library_roots.size() && root < sidebar_.root_count()) {
-            for (size_t child = 0; child < sidebar_.child_count(root); ++child) {
-                if (path_is_within_folder(current->path, sidebar_.child_path(root, child)) ||
-                    path_equals(current->path, sidebar_.child_path(root, child))) {
-                    sel.kind = SidebarSelection::Child;
-                    sel.root = root;
-                    sel.child = child;
-                    return sel;
-                }
-            }
-            sel.kind = SidebarSelection::Root;
-            sel.root = root;
-            return sel;
-        }
-    }
-    return sel;
+    return resolve_playing_marker(data);
 }
 
 void MainWindow::sync_sidebar()
@@ -1736,7 +1727,8 @@ void MainWindow::sync_sidebar()
     // Persistent "playing from" marker follows the loaded queue's
     // origin collection, independent of the current selection.
     sidebar_.set_queue_origin(app_->queue_origin_selection(),
-                              app_->has_queue_origin() && app_->queue_count() > 0);
+                              should_show_queue_origin(app_->has_queue_origin(),
+                                                       app_->queue_count()));
 }
 
 // ---------------------------------------------------------------------------
@@ -3021,9 +3013,8 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
     // A YouTube track's "album" is the synthetic playlist title: hide
     // it as an album line and show the origin as "From: <origin>".
     const std::wstring player_origin_title = app_->queue_origin_title();
-    const bool synthetic_album =
-        is_youtube_track_path(st.now_path) && !st.now_album.empty() &&
-        !player_origin_title.empty() && st.now_album == player_origin_title;
+    const std::wstring player_origin_line = resolve_player_origin_line(
+        is_youtube_track_path(st.now_path), st.now_album, player_origin_title);
     const bool stacked = player_stacked_;
     if (st.now_title.empty()) {
         canvas.text(stacked ? fonts_.title : fonts_.hero, L"Nothing playing", rc_player_title_,
@@ -3042,8 +3033,7 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 canvas.text(fonts_.body, st.now_artist, ar, DT_LEFT | DT_END_ELLIPSIS,
                             theme.text2);
             }
-            std::wstring third =
-                synthetic_album ? L"From: " + player_origin_title : st.now_album;
+            std::wstring third = player_origin_line;
             if (!st.info_line.empty()) {
                 if (!third.empty())
                     third += L" \u00B7 ";
@@ -3063,8 +3053,7 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
                 y += S(24);
             }
             {
-                const std::wstring album_line =
-                    synthetic_album ? L"From: " + player_origin_title : st.now_album;
+                const std::wstring album_line = player_origin_line;
                 if (!album_line.empty()) {
                     RECT alr{ rc_player_meta_.left, y, rc_player_meta_.right, y + S(20) };
                     canvas.text(fonts_.body, album_line, alr, DT_LEFT | DT_END_ELLIPSIS,

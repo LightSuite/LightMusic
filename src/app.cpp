@@ -2001,99 +2001,29 @@ TabViewMemory App::capture_current_view() const
 
 SidebarSelection App::derive_origin_selection(const TabViewMemory& memory) const
 {
-    SidebarSelection sel;
-    sel.kind = SidebarSelection::None;
-    switch (memory.kind) {
-    case TabViewKind::AllTracks:
-        sel.kind = SidebarSelection::AllTracks;
-        break;
-    case TabViewKind::Folder:
-        if (memory.root_id >= 0) {
-            sel.kind = SidebarSelection::Root;
-            sel.root = static_cast<size_t>(memory.root_id);
-        }
-        break;
-    case TabViewKind::SavedPlaylist:
-        if (memory.playlist_index >= 0 &&
-            static_cast<size_t>(memory.playlist_index) < saved_playlists_.size()) {
-            sel.kind = SidebarSelection::Playlist;
-            sel.playlist = static_cast<size_t>(memory.playlist_index);
-        }
-        break;
-    case TabViewKind::SmartGroup:
-        sel.kind = SidebarSelection::SmartGroup;
-        sel.smart_kind = static_cast<SmartGroupKind>(memory.smart_kind);
-        sel.smart_name = memory.smart_name;
-        sel.smart_artist = memory.smart_artist;
-        break;
-    case TabViewKind::SmartList:
-        sel.kind = SidebarSelection::SmartList;
-        sel.smart_kind = static_cast<SmartGroupKind>(memory.smart_kind);
-        break;
-    case TabViewKind::CollectionList:
-        break; // collection lists are not queue origins
-    case TabViewKind::Recommended:
-        break; // transient recommendation view is not a sidebar origin
-    case TabViewKind::RadioCatalog:
-        sel.kind = SidebarSelection::RadioDefault;
-        sel.root = 0;
-        break;
-    case TabViewKind::RadioUser:
-        sel.kind = SidebarSelection::RadioUser;
-        break;
-    case TabViewKind::RadioGroup: {
-        sel.kind = SidebarSelection::RadioDefault;
+    OriginData data;
+    data.saved_playlist_count = saved_playlists_.size();
+    data.youtube_playlist_count = youtube_playlists_.size();
+    if (memory.kind == TabViewKind::RadioGroup) {
         size_t flat = 0;
         for (const RadioCategory& category : radio_catalog()) {
             if (category.id == memory.radio_group_id) {
-                sel.root = flat;
+                data.radio_group_flat = flat;
                 break;
             }
             flat += category.stations.size();
         }
-        break;
+    } else if (memory.kind == TabViewKind::RadioSearch) {
+        data.radio_search_last_index =
+            find_last_search(settings_.radio_last_searches, memory.query);
+    } else if (memory.kind == TabViewKind::YTSongsSearch) {
+        data.yt_song_last_index =
+            find_last_search(settings_.youtube_last_song_searches, memory.query);
+    } else if (memory.kind == TabViewKind::YTPlaylistsSearch) {
+        data.yt_playlist_last_index =
+            find_last_search(settings_.youtube_last_playlist_searches, memory.query);
     }
-    case TabViewKind::RadioSearch: {
-        const int idx = find_last_search(settings_.radio_last_searches, memory.query);
-        if (idx >= 0) {
-            sel.kind = SidebarSelection::LastSearch;
-            sel.last_source = 2;
-            sel.last_index = static_cast<size_t>(idx);
-        } else {
-            sel.kind = SidebarSelection::RadioSearch;
-        }
-        break;
-    }
-    case TabViewKind::YTPlaylist:
-        if (memory.playlist_index >= 0 &&
-            static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size()) {
-            sel.kind = SidebarSelection::YouTubePlaylist;
-            sel.youtube = static_cast<size_t>(memory.playlist_index);
-        }
-        break;
-    case TabViewKind::YTPreview:
-        sel.kind = SidebarSelection::YouTubeSearch;
-        break;
-    case TabViewKind::YTSongsSearch:
-    case TabViewKind::YTPlaylistsSearch: {
-        const bool songs = memory.kind == TabViewKind::YTSongsSearch;
-        const int idx = find_last_search(
-            songs ? settings_.youtube_last_song_searches
-                  : settings_.youtube_last_playlist_searches,
-            memory.query);
-        if (idx >= 0) {
-            sel.kind = SidebarSelection::LastSearch;
-            sel.last_source = songs ? 0 : 1;
-            sel.last_index = static_cast<size_t>(idx);
-        } else {
-            sel.kind = SidebarSelection::YouTubeSearch;
-        }
-        break;
-    }
-    case TabViewKind::None:
-        break;
-    }
-    return sel;
+    return resolve_origin_selection(memory, data);
 }
 
 void App::capture_queue_origin(const TabViewMemory* origin_override)
@@ -2215,9 +2145,8 @@ bool App::restore_tab_view(int tab)
 
 std::wstring App::queue_header_title() const
 {
-    if (queue_.empty() || !has_queue_origin_ || queue_origin_view_.title.empty())
-        return L"Queue";
-    return L"Queue · " + queue_origin_view_.title;
+    return resolve_queue_header_title(queue_.empty(), has_queue_origin_,
+                                      queue_origin_view_.title);
 }
 
 bool App::origin_view_resolvable(const TabViewMemory& memory) const
@@ -4630,7 +4559,7 @@ void App::play_radio_context(const std::vector<Track>& stations, int current,
     if (stations.empty())
         return;
     queue_title_ = queue_title;
-    current = std::clamp(current, 0, static_cast<int>(stations.size()) - 1);
+    current = static_cast<int>(clamp_radio_current(current, stations.size()));
     const Track& station = stations[static_cast<size_t>(current)];
     if (station.path.empty())
         return;
@@ -4661,15 +4590,8 @@ void App::play_radio_context(const std::vector<Track>& stations, int current,
     // the artist/album fields, which would create bogus playlist sections).
     std::vector<Track> queued_items;
     queued_items.reserve(stations.size());
-    for (const Track& item : stations) {
-        Track queued = item;
-        queued.artist.clear();
-        // Group contexts preset album = group name, which becomes the
-        // queue section header ("Argentina" over its stations).
-        if (!group_queue)
-            queued.album.clear();
-        queued_items.push_back(std::move(queued));
-    }
+    for (const Track& item : stations)
+        queued_items.push_back(normalize_radio_queue_item(item, group_queue));
     queue_.set_items(std::move(queued_items), current);
     restore_position_path_.clear();
     restore_position_sec_ = 0.0;
@@ -6873,58 +6795,47 @@ void App::import_saved_playlist_dialog()
 App::NextDecision App::decide_next_playback(bool natural_end) const
 {
     NextDecision decision;
-    if (radio_active_)
-        return decision;
     const Track* current = queue_.current();
-    if (!current)
-        return decision;
-    const auto& order = queue_.order();
-    const int current_index = queue_.current_index();
-    const int count = static_cast<int>(queue_.size());
-    if (count <= 0 || order.empty() || current_index < 0)
-        return decision;
-    auto valid_track = [this, count](int index) -> const Track* {
-        if (index < 0 || index >= count)
-            return nullptr;
-        return queue_.track_at(static_cast<size_t>(index));
-    };
-    if (natural_end && queue_.repeat() == RepeatMode::One) {
-        decision.kind = NextDecision::QueueTrack;
-        decision.track = current;
-        return decision;
-    }
-    int pos = -1;
-    for (size_t i = 0; i < order.size(); ++i) {
-        if (order[i] == current_index) {
-            pos = static_cast<int>(i);
-            break;
-        }
-    }
-    if (pos >= 0 && pos + 1 < static_cast<int>(order.size())) {
-        if (const Track* next = valid_track(order[static_cast<size_t>(pos) + 1])) {
-            decision.kind = NextDecision::QueueTrack;
-            decision.track = next;
-            return decision;
-        }
-    }
-    if (queue_.repeat() == RepeatMode::All) {
-        if (const Track* next = valid_track(order[0])) {
-            decision.kind = NextDecision::QueueTrack;
-            decision.track = next;
-            return decision;
-        }
-    }
-    if (settings_.autoplay_youtube) {
-        if (!recommended_.empty()) {
-            decision.kind = NextDecision::Recommendation;
-            decision.track = &recommended_.front();
-            return decision;
-        }
-        if (is_youtube_track_path(current->path)) {
+    NextInput input;
+    input.radio_active = radio_active_;
+    input.has_current = current != nullptr;
+    input.autoplay_enabled = settings_.autoplay_youtube;
+    input.has_recommendations = !recommended_.empty();
+    input.count = static_cast<int>(queue_.size());
+    input.current_index = queue_.current_index();
+    input.repeat = queue_.repeat();
+    const std::vector<int>& order = queue_.order();
+    input.order = &order;
+    if (current) {
+        input.current_is_youtube = is_youtube_track_path(current->path);
+        if (input.current_is_youtube) {
             const std::wstring id = youtube_video_id_from_path(current->path);
-            if (id.empty() || id != autoplay_failed_for_)
-                decision.kind = NextDecision::LoadingRecommendations;
+            input.current_youtube_id_empty = id.empty();
+            input.autoplay_fetch_failed_for_current = (id == autoplay_failed_for_);
         }
+    }
+    const ::NextDecision outcome = resolve_next(input, natural_end);
+    switch (outcome.kind) {
+    case NextKind::None:
+        break;
+    case NextKind::QueueTrack:
+        decision.kind = NextDecision::QueueTrack;
+        decision.replay_current = outcome.replay_current;
+        if (outcome.replay_current) {
+            decision.track = current;
+        } else if (outcome.queue_row >= 0 && outcome.queue_row < input.count) {
+            decision.track = queue_.track_at(static_cast<size_t>(outcome.queue_row));
+            if (!decision.track)
+                decision.kind = NextDecision::None;
+        }
+        break;
+    case NextKind::Recommendation:
+        decision.kind = NextDecision::Recommendation;
+        decision.track = &recommended_.front();
+        break;
+    case NextKind::LoadingRecommendations:
+        decision.kind = NextDecision::LoadingRecommendations;
+        break;
     }
     return decision;
 }
@@ -6935,28 +6846,10 @@ const Track* App::next_queue_track() const
     const auto& order = queue_.order();
     if (current < 0 || order.empty() || queue_.empty())
         return nullptr;
-    int pos = -1;
-    for (size_t i = 0; i < order.size(); ++i) {
-        if (order[i] == current) {
-            pos = static_cast<int>(i);
-            break;
-        }
-    }
-    if (pos < 0)
+    const int next = resolve_queue_next_row(order, current, queue_.repeat(), false);
+    if (next < 0 || static_cast<size_t>(next) >= queue_.size())
         return nullptr;
-    if (pos + 1 < static_cast<int>(order.size())) {
-        const int next = order[static_cast<size_t>(pos) + 1];
-        return next >= 0 && static_cast<size_t>(next) < queue_.size()
-                   ? queue_.track_at(static_cast<size_t>(next))
-                   : nullptr;
-    }
-    if (queue_.repeat() == RepeatMode::All) {
-        const int next = order[0];
-        return next >= 0 && static_cast<size_t>(next) < queue_.size()
-                   ? queue_.track_at(static_cast<size_t>(next))
-                   : nullptr;
-    }
-    return nullptr;
+    return queue_.track_at(static_cast<size_t>(next));
 }
 
 void App::preload_next()
@@ -7087,7 +6980,7 @@ void App::skip_after_error(const std::wstring& error)
     const std::wstring message =
         error.empty() ? L"Unable to play this track." : error;
     const size_t count = queue_.size();
-    if (error_skip_streak_ + 1 < count && queue_.advance(false)) {
+    if (should_skip_after_error(error_skip_streak_, count) && queue_.advance(false)) {
         ++error_skip_streak_;
         status_error_ = message;
         status_note_.clear();
@@ -8107,21 +8000,20 @@ void App::toggle_play_pause()
 // or empty fetch is not retried until the seed (playing track) changes.
 void App::maybe_start_autoplay_prefetch(bool force)
 {
-    if (!settings_.autoplay_youtube || radio_active_ || !autoplay_pending_for_.empty())
-        return;
-    if (queue_.repeat() != RepeatMode::Off)
-        return;
-    // Timer-driven generation only while actually playing/paused; the
-    // natural queue end (force) is already stopped by definition.
-    if (!force && player_.info_fast().state == PlayerState::Stopped)
-        return;
-    if (recommended_.size() > 5)
-        return; // replenish threshold: top up only when few remain
     const Track* track = queue_.current();
-    if (!track || !is_youtube_track_path(track->path))
-        return;
-    const std::wstring id = youtube_video_id_from_path(track->path);
-    if (id == autoplay_failed_for_)
+    const bool has_current = track != nullptr;
+    const bool youtube_current = has_current && is_youtube_track_path(track->path);
+    std::wstring id;
+    bool failed_for_current = false;
+    if (youtube_current) {
+        id = youtube_video_id_from_path(track->path);
+        failed_for_current = (id == autoplay_failed_for_);
+    }
+    const bool stopped = player_.info_fast().state == PlayerState::Stopped;
+    if (!should_start_autoplay_prefetch(
+            settings_.autoplay_youtube, radio_active_, !autoplay_pending_for_.empty(), stopped,
+            force, queue_.repeat(), recommended_.size(), has_current, youtube_current,
+            failed_for_current))
         return;
     if (!autoplay_failed_for_.empty())
         autoplay_failed_for_.clear();
@@ -8142,7 +8034,7 @@ void App::advance_and_play(bool natural_end)
 {
     const NextDecision next = decide_next_playback(natural_end);
     if (next.kind == NextDecision::QueueTrack) {
-        if (natural_end && queue_.repeat() == RepeatMode::One) {
+        if (next.replay_current) {
             play_current();
             return;
         }
@@ -8217,10 +8109,19 @@ void App::next_track()
     ++user_play_generation_;
     // Themes enqueued during radio take over on Next: the
     // pending queue starts instead of walking/stopping the station.
-    if (radio_active_ && start_pending_theme_queue())
-        return;
-    if (radio_active_ && radio_group_queue_) {
-        if (queue_.advance(false)) {
+    const bool radio_group_can_advance =
+        resolve_queue_next_row(queue_.order(), queue_.current_index(), queue_.repeat(), false) != -1;
+    const NextPressAction action =
+        resolve_next_press(radio_active_, radio_group_queue_, !pending_theme_queue_.empty(),
+                           radio_group_can_advance);
+    switch (action) {
+    case NextPressAction::PendingThemeStart:
+        if (start_pending_theme_queue())
+            return;
+        break;
+    case NextPressAction::RadioGroupAdvance:
+    case NextPressAction::RadioGroupStopKeepQueue:
+        if (action == NextPressAction::RadioGroupAdvance && queue_.advance(false)) {
             play_radio_queue_current();
             main_window_.on_queue_changed();
             save_session_now();
@@ -8239,8 +8140,7 @@ void App::next_track()
             save_session_now();
         }
         return;
-    }
-    if (radio_active_) {
+    case NextPressAction::RadioSingleStopClearQueue:
         cancel_pending_playback();
         player_.stop();
         player_.set_next_file(std::wstring());
@@ -8257,6 +8157,8 @@ void App::next_track()
         main_window_.on_playback_changed();
         save_session_now();
         return;
+    case NextPressAction::Advance:
+        break;
     }
     advance_and_play(false);
 }
@@ -8267,7 +8169,12 @@ void App::prev_track()
     ++user_play_generation_;
     // Prev never starts the pending theme queue: it keeps walking
     // stations (only Next takes over the pending themes).
-    if (radio_active_ && radio_group_queue_) {
+    const PlayerFastInfo info = player_.info_fast();
+    const PrevPressAction action =
+        resolve_prev_press(radio_active_, radio_group_queue_, info.state == PlayerState::Stopped,
+                           info.position_sec, queue_.has_current());
+    switch (action) {
+    case PrevPressAction::RadioGroupPrevious:
         // Previous station in the group (restart the current one at the
         // start of the list).
         queue_.previous();
@@ -8275,8 +8182,7 @@ void App::prev_track()
         main_window_.on_queue_changed();
         save_session_now();
         return;
-    }
-    if (radio_active_) {
+    case PrevPressAction::RadioSingleStopClearQueue:
         cancel_pending_playback();
         player_.stop();
         player_.set_next_file(std::wstring());
@@ -8293,16 +8199,16 @@ void App::prev_track()
         main_window_.on_playback_changed();
         save_session_now();
         return;
-    }
-    const PlayerFastInfo info = player_.info_fast();
-    if (info.state != PlayerState::Stopped && info.position_sec > 3.0 && queue_.has_current()) {
+    case PrevPressAction::SeekRestart:
         player_.seek(0.0);
         main_window_.invalidate_transport();
         save_session_now();
         return;
+    case PrevPressAction::QueuePrevious:
+        if (queue_.previous())
+            play_current();
+        return;
     }
-    if (queue_.previous())
-        play_current();
 }
 
 void App::stop_playback()
@@ -9664,13 +9570,20 @@ const TransportState& App::transport_state() const
     if (!radio_active_ && current) {
         const NextDecision next = decide_next_playback(false);
         const bool youtube_current = is_youtube_track_path(current->path);
-        if (next.kind == NextDecision::QueueTrack && next.track && youtube_current) {
-            state.up_next = L"\u221E Next: " + track_display_title(*next.track) + L" \u203A";
+        NextKind kind = NextKind::None;
+        std::wstring queue_title;
+        std::wstring rec_title;
+        if (next.kind == NextDecision::QueueTrack && next.track) {
+            kind = NextKind::QueueTrack;
+            queue_title = track_display_title(*next.track);
         } else if (next.kind == NextDecision::Recommendation && next.track) {
-            state.up_next = L"\u221E Next: " + track_display_title(*next.track) + L" \u203A";
+            kind = NextKind::Recommendation;
+            rec_title = track_display_title(*next.track);
         } else if (next.kind == NextDecision::LoadingRecommendations) {
-            state.up_next = L"\u221E Finding recommendations\u2026";
+            kind = NextKind::LoadingRecommendations;
         }
+        state.up_next = format_up_next_label(radio_active_, true, youtube_current, kind,
+                                             queue_title, rec_title);
     }
     const uint64_t revision = queue_.revision();
     if (!current) {
@@ -10288,16 +10201,10 @@ TrayPanelState App::tray_panel_state() const
         // Empty artist stays empty (the panel skips the line); radio
         // already carries its stream format in now_artist.
         out.artist = !ts.now_artist.empty() ? ts.now_artist : ts.info_line;
-        if (!ts.live) {
-            // "From: <origin>" when the queue origin is known (Player-mode
-            // queue-origin line); otherwise the track album, as in Player.
-            const std::wstring origin_title = queue_origin_title();
-            if (out.has_origin && !origin_title.empty()) {
-                out.origin_text = L"From: " + origin_title;
-            } else if (!ts.now_album.empty()) {
-                out.origin_text = ts.now_album;
-            }
-        }
+        // "From: <origin>" when the queue origin is known (Player-mode
+        // queue-origin line); otherwise the track album, as in Player.
+        out.origin_text =
+            resolve_tray_origin_text(ts.live, out.has_origin, queue_origin_title(), ts.now_album);
     } else if (!radio_active_ && !queue_.empty()) {
         // Stopped with a queue loaded but no current row: show the track
         // Play would start (toggle_play_pause falls back to row 0).
@@ -10310,10 +10217,9 @@ TrayPanelState App::tray_panel_state() const
             out.has_track = true;
             out.title = track_display_title(*fallback);
             out.artist = track_queue_subtitle(*fallback);
-            if (const std::wstring album = track_queue_album(*fallback); !album.empty())
-                out.origin_text = album;
-            if (out.has_origin && !queue_origin_title().empty())
-                out.origin_text = L"From: " + queue_origin_title();
+            out.origin_text =
+                resolve_tray_origin_text(false, out.has_origin, queue_origin_title(),
+                                         track_queue_album(*fallback));
             out.art_path = radio_artwork_key(*fallback);
             if (out.art_path.empty()) {
                 out.art_path = is_youtube_track_path(fallback->path)
@@ -10330,10 +10236,11 @@ TrayPanelState App::tray_panel_state() const
         out.title = L"Nothing playing";
     }
     // Status chip only for Playing/Paused; stopped/error shows no chip.
-    if (ts.player_state == PlayerState::Playing) {
+    const TrayChip chip = resolve_tray_chip(static_cast<int>(ts.player_state));
+    if (chip == TrayChip::Playing) {
         out.status_label = L"Playing";
         out.status_kind = 1;
-    } else if (ts.player_state == PlayerState::Paused) {
+    } else if (chip == TrayChip::Paused) {
         out.status_label = L"Paused";
         out.status_kind = 0;
     }

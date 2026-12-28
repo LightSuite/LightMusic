@@ -66,6 +66,7 @@ int main(int argc, char** argv)
     run_playlist_scroll_tests();
     run_update_tests();
     run_sidebar_actions_tests();
+    run_playback_rules_tests();
 
     if (g_test_failures != 0) {
         std::printf("TEST_FAILED %d/%d checks failed\n", g_test_failures, g_test_checks);

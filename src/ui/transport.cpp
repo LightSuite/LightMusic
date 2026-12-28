@@ -5,6 +5,7 @@
 
 #include "app_icon.h"
 #include "format.h"
+#include "playback_rules.h"
 
 namespace {
 
@@ -149,7 +150,8 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::Repeat;
     // The "Up next" line is clickable only when it is actually painted
     // (error/status notes take the info line instead).
-    if (!state.up_next.empty() && state.error.empty() && point_in(rc_info_, pt))
+    if (up_next_clickable(!state.up_next.empty(), !state.error.empty()) &&
+        point_in(rc_info_, pt))
         return TransportControl::UpNext;
     if (!player_mode_ && point_in(rc_queue_, pt))
         return TransportControl::Queue;
@@ -460,16 +462,23 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
     // Output info / inline error. Live streams show a compact LIVE badge
     // followed by the stream format details.
-    if (!state.error.empty()) {
+    const TransportInfoSlot info_slot = resolve_transport_info_slot(
+        !state.error.empty(), !state.up_next.empty(), !state.status.empty(), state.live,
+        !info_text.empty());
+    switch (info_slot) {
+    case TransportInfoSlot::Error:
         canvas.text(fonts.small_strong, state.error, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.bad);
-    } else if (!state.up_next.empty()) {
+        break;
+    case TransportInfoSlot::UpNext:
         canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.text2);
-    } else if (!state.status.empty()) {
+        break;
+    case TransportInfoSlot::StatusNote:
         canvas.text(fonts.small_strong, state.status, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.accent);
-    } else if (state.live) {
+        break;
+    case TransportInfoSlot::LiveBadge: {
         const std::wstring label = L"LIVE";
         const SIZE label_size = canvas.text_size(fonts.small_strong, label);
         const int pad_x = S(7);
@@ -503,9 +512,14 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                             theme.text2);
             }
         }
-    } else if (!info_text.empty()) {
-        canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
-                    theme.text2);
+        break;
+    }
+    case TransportInfoSlot::InfoLine:
+        if (!info_text.empty()) {
+            canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text2);
+        }
+        break;
     }
 
     // Volume: speaker glyph + 5-step slider with tick marks.

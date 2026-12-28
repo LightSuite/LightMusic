@@ -438,6 +438,7 @@ public:
         enum Kind { None, QueueTrack, Recommendation, LoadingRecommendations };
         Kind kind = None;
         const Track* track = nullptr;
+        bool replay_current = false;
     };
     NextDecision decide_next_playback(bool natural_end) const;
     void play_visible_row(int row);

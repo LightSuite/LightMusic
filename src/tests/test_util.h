@@ -39,3 +39,4 @@ void run_track_list_tests();
 void run_playlist_scroll_tests();
 void run_update_tests();
 void run_sidebar_actions_tests();
+void run_playback_rules_tests();

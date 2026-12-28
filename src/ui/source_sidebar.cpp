@@ -662,8 +662,9 @@ int SourceSidebar::queue_origin_row() const
     }
     case SidebarSelection::LastSearch:
         return find_row([&](const Row& r) {
-            return r.type == Row::LastSearchRow && r.last_source == origin.last_source &&
-                   r.last_index == origin.last_index;
+            return r.type == Row::LastSearchRow &&
+                   recent_search_matches(r.last_source, r.last_index, origin.last_source,
+                                         origin.last_index);
         });
     default:
         return -1;
@@ -1427,8 +1428,9 @@ int SourceSidebar::selected_row_index() const
         case SidebarSelection::RadioSearch:
             break; // search view without a history entry: no row stands in
         case SidebarSelection::LastSearch:
-            if (row.type == Row::LastSearchRow && row.last_source == selection_.last_source &&
-                row.last_index == selection_.last_index)
+            if (row.type == Row::LastSearchRow &&
+                recent_search_matches(row.last_source, row.last_index, selection_.last_source,
+                                      selection_.last_index))
                 return i;
             break;
         case SidebarSelection::Root:
@@ -2033,16 +2035,18 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                           fonts.icons_small, origin_here);
             break;
         case Row::LastSearchRow: {
-            const bool selected = selection_.kind == SidebarSelection::LastSearch &&
-                                  selection_.last_source == row.last_source &&
-                                  selection_.last_index == row.last_index;
-            const bool hot = hover.kind == SidebarHit::LastSearch &&
-                             hover.last_source == row.last_source &&
-                             hover.last_index == row.last_index;
+            const bool selected =
+                selection_.kind == SidebarSelection::LastSearch &&
+                recent_search_matches(selection_.last_source, selection_.last_index,
+                                      row.last_source, row.last_index);
+            const bool hot =
+                hover.kind == SidebarHit::LastSearch &&
+                recent_search_matches(hover.last_source, hover.last_index, row.last_source,
+                                      row.last_index);
             const bool playing =
                 playing_source_.kind == SidebarSelection::LastSearch &&
-                playing_source_.last_source == row.last_source &&
-                playing_source_.last_index == row.last_index;
+                recent_search_matches(playing_source_.last_source, playing_source_.last_index,
+                                      row.last_source, row.last_index);
             const bool marked = playing || origin_here;
             paint_row_state(r, bg_right, selected, hot, marked, 6);
             const RECT gr = tile_rect(r, 0);
