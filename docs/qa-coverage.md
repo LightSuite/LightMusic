@@ -101,7 +101,7 @@ possible but not written yet).
 | Folder root/child rows + chevron + folder batch | `Row::RootRow/ChildRow` | tested `ux:A.sidebar_folder_*`, `clicks:step10_sidebar_root_chevron`, `ux:D.sidebar_folder_root_menu`, `ux:D.go_origin_folder`; batch menu = **pending** |
 | Radio Liked Radios row / country-group / station rows / RECENT | `RadioUser`, `RadioDefault`, `LastSearchRow` | tested `ux:A.radio_sidebar_*`, `D.go_origin_liked_radios`, `B.radio_*` |
 | YouTube Liked Songs / saved playlist / FAVS subgroup rows / RECENT | `YouTubePlaylistRow`, `LastSearchRow` | tested `ux:A.yt_sidebar_*`, `B.yt_*`, `D.go_origin_youtube_*` |
-| Left EQ-bars marker on playing source / queue origin (rows, headers, narrow width, phase) | `paint()`, `paint_eq_bars` | tested `ux:B.local_origin_left_bars_row`, `B.local_playing_source_marker`, `B.local_non_marked_row_no_bars`, `B.local_narrow_sidebar_left_bars_no_overlap`, `B.local_left_bars_animated_phase`, `B.local_paused_markers_survive`, `B.origin_left_bars_collapsed_section_header`, `B.origin_left_bars_row_after_expand`, `B.yt_origin_left_bars_row`, `B.yt_favs_origin_expanded_row`, `B.restored_origin_header_even_stopped`; renders `main_library*-narrow*` (accent slots, zero right-edge accent, label ink) |
+| Current-row marker on playing source / queue origin (accent rail/tinted row, header accent label, narrow width, static) | `paint()` | tested `ux:B.local_origin_left_bars_row`, `B.local_playing_source_marker`, `B.local_non_marked_row_no_bars`, `B.local_narrow_sidebar_left_bars_no_overlap`, `B.local_marker_static_phase`, `B.local_paused_markers_survive`, `B.origin_left_bars_collapsed_section_header`, `B.origin_left_bars_row_after_expand`, `B.yt_origin_left_bars_row`, `B.yt_favs_origin_expanded_row`, `B.restored_origin_header_even_stopped`; renders `main_library*-narrow*` (rail accent, zero right-edge accent, label ink) |
 | Sidebar scrollbar / wheel | `scroll_rows`, `scrollbar::paint` | tested via `find_sidebar` scrolling in flows; thumb drag **pending** |
 | Drag a track onto sidebar playlist (drop target) | `on_files_dropped` / `DropTargetKind` | **NC** (WM_DROPFILES / OLE drop) |
 
@@ -110,6 +110,7 @@ possible but not written yet).
 | Control | Code | Status |
 |---|---|---|
 | Header title click → restore origin view + reveal | `title_rect()`, `on_mouse_down` | tested `ux:D.*` navigation (via Go to origin same restore path); direct title click = **pending** (no dedicated check) |
+| Header title (line 1) + counts subtitle `X tracks · Y recommended` (line 2) | `paint()` header, `subtitle_rect()` | tested `ux:E.queue_header_counts_subtitle_second_line`, renders `rmain:recommended-on/off`, `rmain:player-*` |
 | `Save Playlist` header action (YouTube preview) | `header_action_rect`, `ID_SAVE_YOUTUBE_PREVIEW` | tested `ux:A.yt_playlist_search_unsaved_preview` (label/rect), click save = **pending** (unit save_youtube_preview) |
 | `Clear` button (and 32px reserve in Player mode for the gear) | `clear_rect`, `ID_CLEAR_PLAYLIST` | tested `ux:E.clear_queue_resets_origin`, `ux:B.gear_player_queue_header_far_right`, `B.gear_player_min_size`, `clicks:step12_queue_clear` |
 | Queue rows click / double-click jump / drag reorder | `PlaylistHit::Row`, `DRAG_PLAYLIST_ROW` | tested `clicks:step12_queue_*`, `ux:D.queue_row_*` |
@@ -118,6 +119,7 @@ possible but not written yet).
 | Queue row trailing Liked `+`/✓ | `like_button_row_at` | tested hit model `ux:E.autoplay_*`, `clicks`; picker = **NC** (popover) |
 | Queue columns header sort + resize + visibility menu | `show_playlist_column_menu`, `sort_playlist_by_column` | **pending** (drag-resize/resort logic unit-tested; header menu model not asserted) |
 | Autoplay section header + ON/OFF switch + rows + add/like buttons + delete key | `AutoplayRow`, `AutoplaySwitch` | tested `ux:E.autoplay_separate_from_user_queue`, `E.autoplay_section_rows_and_header`, `E.autoplay_row_hit`, `E.autoplay_dblclick_promotes_and_plays`, `E.autoplay_promote_to_queue`, `E.autoplay_discard_row`, `E.autoplay_off_drops_pending_keeps_playback`, `E.autoplay_natural_end_promotes_first`, `E.autoplay_off_natural_end_stops_no_fetch`, `E.autoplay_hidden_during_radio`; switch click hit = **pending** |
+| Recommended main-pane view (`Go to song` on promoted recommendation: current + following recs, play next row; stays in YouTube tab/search context) | `open_recommended_view`, `ViewMode::Recommended`, `go_to_playing_origin` fallback | tested `ux:E.go_to_song_recommended_opens_main_view`, `E.recommended_view_plays_next_recommendation`; capture `qa:e_recommended_main_view.png` |
 | Pending-theme queue lines (`Up Next (starts with Next)`) | `PlaylistHit::Row` pending | unit + `ux:E` semantics; painted = **pending** (no render case for pending list) |
 | Empty queue state (`Queue is empty`) | `paint()` | tested `rmain:player-empty`, `ux:E.empty_queue_*` |
 | Full-mode columns # Title Artist Album Duration Format (Format/Album hidden for all-YouTube) | `set_columns_mask`, `paint` | tested `ux:B.yt_queue_hides_format_and_album_columns`, `rmain:player-*` |
@@ -141,7 +143,7 @@ possible but not written yet).
 | Shuffle / Repeat buttons | `ID` transport controls | tested `clicks:step13_shuffle_toggle`, `clicks:step14_repeat_cycle` |
 | Seek slider drag + preview | `DRAG_SEEK` | tested `clicks:step16_seek_preview` |
 | Volume icon (mute toggle) + slider drag + wheel + 5-step snap + indicator pill | `DRAG_VOLUME`, `on_wheel` | tested `clicks:step15_volume_dev_cap` (DEV cap), unit volume snap; wheel = **pending** |
-| Status/error text + up-next line (`∞ Up next:`) | `rebuild_transport_strings` | tested `ux:E.search_error_status_visible`, `ux:E.autoplay_separate_from_user_queue` |
+| Status/error text + up-next line (`∞ Recommended for you: …`) single click ping / double click play | `rebuild_transport_strings`, `activate_transport`, `on_mouse_dblclk`, `consume_upnext_pending_click` | tested `ux:E.search_error_status_visible`, `ux:E.autoplay_separate_from_user_queue`, `E.recommended_transport_line_after_promote`, `E.upnext_single_click_defers_ping_no_play`, `E.upnext_double_click_plays_recommendation_no_flash` |
 | Open LightAPO button (right side) | transport action | **NC** (external exe) / painted `rmain:*` |
 
 ## 2. Menus (owner-drawn `themed_menu`, hook-asserted item models)

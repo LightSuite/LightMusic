@@ -23,6 +23,15 @@ Read `docs/agents/memory.md` first and update it at task close.
 - `src/setup/`: installer/uninstaller with embedded app (`RCDATA 501`).
 - `src/app.*`: controller; tests/harness in `src\tests\`.
 
+## Hot paths
+
+| Flow | Entry / symbols | Key files | Harness / tests |
+|---|---|---|---|
+| Next line + click | `App::transport_state`, `Transport::hit_test`, `MainWindow::activate_transport(UpNext)`, `PlaylistSidebar::reveal_autoplay`, `autoplay_flash_index_` | `src/app.cpp`, `src/app.h`, `src/ui/transport.*`, `src/ui/main_window.cpp`, `src/ui/playlist_sidebar.*` | `src/tests/qa_ux.cpp` (`E.autoplay_*`), `--render-main` |
+| Recommendation playback | `App::advance_and_play`, `next_track`, `maybe_start_autoplay_prefetch`, `drain_youtube_imports`, `promote_autoplay_row` | `src/app.cpp`, `src/app.h` | `src/tests/test_core.cpp`, `src/tests/qa_ux.cpp` |
+| Queue model / order | `PlayQueue` (`append`, `append_autoplay`, `advance`, `next_index`, `set_current_in_order`, `reorder`, `previous`, `set_shuffle`, `set_repeat`) | `src/core/playlist.h`, `src/core/playlist.cpp` | `src/tests/test_core.cpp`, `src/tests/test_playlists.cpp` |
+| Queue sidebar paint/flash | `PlaylistSidebar::paint`, `MainWindow` timer/paint | `src/ui/playlist_sidebar.cpp`, `src/ui/main_window.cpp` | `--render-main`, `--qa-ux` |
+
 ## Build, tests, and harness
 
 - Build/tests: `scripts\build.bat` (builds third-party + incremental + `build\LightMusic-tests.exe`;
@@ -38,7 +47,10 @@ Read `docs/agents/memory.md` first and update it at task close.
     zero ink, rejected text, or poor image; never weaken `render_guard`.
 - Harness runs windowless with in-memory fake state and writes to gitignored `build\qa\`;
   `--qa-clicks`/`--qa-ux`/`--qa-volume` set DEV mode before I/O. Never touch real
-  `%APPDATA%\LightMusic` in QA.
+  `%APPDATA%\LightMusic` in QA. Keep `--qa-ux` baseline green (`QA_DONE failures=0`) before
+  adding cases; headless handlers must guard only Win32 calls, never fake `HWND`. Read only
+  `QA_SUMMARY`/`QA_FAIL` from the log. `ViewMode::Recommended` is YouTube context (tab 2 +
+  `youtube_view_active`), not a local view.
 
 ## DEV sandbox and safety
 
@@ -50,8 +62,9 @@ Read `docs/agents/memory.md` first and update it at task close.
   `app_data_dir()`/`local_app_data_dir()`; never hardcode paths.
 - Never write LightAPO files (read-only bridge). LightLink/yt-dlp degrade silently and must
   never block the UI thread. Egress proxy is loopback-only.
-- Do not kill/replace the installed copy except explicit release; use only
-  `build\LightMusic-DEV.exe` for live tests when authorized. Never use real setup
+- Never kill/replace the installed copy while iterating; when QA passes, delivery follows
+  the global rule (stop app, install/rebuild local release, relaunch installed copy). Use
+  only `build\LightMusic-DEV.exe` for live tests when authorized. Never use real setup
   (`--unattended`) in QA without permission.
 
 ## Invariants
@@ -68,8 +81,9 @@ Read `docs/agents/memory.md` first and update it at task close.
   reintroduce old source indicator; pending items are in `docs\pending.md`.
 - Version: single source `src\app_version.h`; `scripts\release-local.ps1` syncs
   `src\app.manifest` and `src\setup\setup.manifest` to `<version>.0` and kills `LightMusic`
-  processes (explicit request only); tag must match `v<version>`.
+  processes; local release/install/relaunch is part of the global delivery rule, full
+  release/tag/push requires explicit approval; tag must match `v<version>`.
 - UI changes: update a render/qa case and report visual verification honestly ("not visually
   verified" if not reviewed); four variants `all` only at pre-release/visual gate.
 - `docs\qa-coverage.md` is the coverage inventory; `docs\agents\memory.md` is floating
-  memory; legacy `docs\memory.md`/`plan-groups-and-liked.md` are context, not normative.
+  memory; `docs\playbook.md` holds dated lessons; `docs\pending.md` holds open gaps.

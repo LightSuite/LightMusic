@@ -1,4 +1,10 @@
 # Playbook — LightMusic
 
 Dated learnings and findings from iterations to avoid repeating mistakes.
-Newest first; one entry per line, 1-2 lines max: `- YYYY-MM-DD — finding/lesson`.
+Newest first; one entry per line, 1-2 lines max: `- YYYY-MM-DD — finding/lesson`
+
+- 2026-12-28 — `--qa-ux` was blind because `MainWindow::on_view_changed/on_queue_changed` early-returned on `!hwnd_`; guard only Win32 paint calls, never fake HWND (`GetClientRect` breaks player layout). Baseline went 60→0 failures.
+- 2026-12-28 — The recommended main view must stay in YouTube context (`tab_index_for_kind(Recommended)=2`, `youtube_view_active`), and UI navigation checks must assert tab/breadcrumb/search context, not only row data.
+- 2026-12-28 — Queue header counts live on a second-line subtitle; tests reading paint-owned rects must paint before asserting them.
+- 2026-12-28 — Workflow cap: clarify ambiguous UI wording first, cap investigation (~6 calls/15k), one build/harness run per loop, max 2 checks/~40 lines per behavior, no docs/memory.md/history or plans for rebuild/docs-only work.
+.
