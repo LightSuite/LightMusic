@@ -9,7 +9,7 @@ struct RadioStation {
     std::wstring name;
     std::wstring url;
     std::wstring format; // mp3, aac, aacp
-    std::wstring favicon; // station logo URL (http/https), empty when none
+    std::wstring favicon{}; // station logo URL (http/https), empty when none
 };
 
 struct RadioCategory {

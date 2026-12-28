@@ -291,6 +291,7 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
 
 bool finish_preview_png(HDC mem, void* bits, int w, int h, const std::wstring& path)
 {
+    (void)mem;
     const uint32_t* px = reinterpret_cast<const uint32_t*>(bits);
     const size_t total = static_cast<size_t>(w) * static_cast<size_t>(h);
     const uint32_t bg = px[0];

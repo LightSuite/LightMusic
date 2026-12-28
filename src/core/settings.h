@@ -49,8 +49,8 @@ struct UserRadio {
     std::wstring name;
     std::wstring url;
     std::wstring format; // mp3, aac, aacp
-    std::wstring favicon;  // station logo URL (http/https), empty when none
-    std::wstring homepage; // station website (http/https), logo fallback source
+    std::wstring favicon{};  // station logo URL (http/https), empty when none
+    std::wstring homepage{}; // station website (http/https), logo fallback source
 };
 
 // Persisted sort state of one saved playlist view, keyed by playlist name.

@@ -114,7 +114,7 @@ struct FakeCase {
     bool with_roots = true;
     int select_row = -1; // visible-list row after sort, -1 = none
     bool youtube_view = false;
-    std::wstring youtube_query;
+    std::wstring youtube_query{};
     int recommended = 0;
     bool recommended_enabled = true;
     int hover_playlist_row = -1;
