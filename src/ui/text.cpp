@@ -629,8 +629,17 @@ bool resolve_target_dib(IDWriteBitmapRenderTarget* target, HDC memory_dc, Target
 void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_width,
                int canvas_height, uint32_t* canvas_pixels, int canvas_stride,
                const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
-               COLORREF color)
+               COLORREF color, const RECT* clip)
 {
+    RECT clip_rect{ 0, 0, canvas_width, canvas_height };
+    if (clip) {
+        clip_rect.left = std::max<int>(clip_rect.left, clip->left);
+        clip_rect.top = std::max<int>(clip_rect.top, clip->top);
+        clip_rect.right = std::min<int>(clip_rect.right, clip->right);
+        clip_rect.bottom = std::min<int>(clip_rect.bottom, clip->bottom);
+    }
+    if (clip_rect.right <= clip_rect.left || clip_rect.bottom <= clip_rect.top)
+        return;
     if (!target || !g_factory || !g_rendering_params || !canvas_dc || value.empty()) {
         if (!value.empty())
             stat_rejected();
@@ -767,14 +776,14 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
         const int by0 = draw_t + box.rel_top;
         for (const GlyphRun& run : box.runs) {
             const int dy = by0 + run.y;
-            if (dy < 0 || dy >= canvas_height)
+            if (dy < clip_rect.top || dy >= clip_rect.bottom)
                 continue;
             uint32_t* drow = canvas_pixels + static_cast<size_t>(dy) * static_cast<size_t>(canvas_stride);
             const uint8_t* crow = &box.cov[static_cast<size_t>(run.y) * static_cast<size_t>(box.w) * 3];
-            for (int x = run.x0; x < run.x1; ++x) {
+            const int x_first = std::max<int>(run.x0, clip_rect.left - bx0);
+            const int x_last = std::min<int>(run.x1, clip_rect.right - bx0);
+            for (int x = x_first; x < x_last; ++x) {
                 const int dx = bx0 + x;
-                if (dx < 0 || dx >= canvas_width)
-                    continue;
                 const uint8_t* c = crow + static_cast<size_t>(x) * 3;
                 uint32_t& d = drow[dx];
                 const float cov_r = 1.0f - s2l[c[0]];
@@ -854,10 +863,10 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     else if (horizontal == DWRITE_TEXT_ALIGNMENT_TRAILING)
         draw_left += layout_width - layout_entry.created_width;
     (void)layout_entry.created_height;
-    int box_left = std::clamp(draw_left + layout_entry.rel_left, 0, canvas_width);
-    int box_top = std::clamp(draw_top + layout_entry.rel_top, 0, canvas_height);
-    int box_right = std::clamp(draw_left + layout_entry.rel_right, 0, canvas_width);
-    int box_bottom = std::clamp(draw_top + layout_entry.rel_bottom, 0, canvas_height);
+    int box_left = std::clamp<int>(draw_left + layout_entry.rel_left, clip_rect.left, clip_rect.right);
+    int box_top = std::clamp<int>(draw_top + layout_entry.rel_top, clip_rect.top, clip_rect.bottom);
+    int box_right = std::clamp<int>(draw_left + layout_entry.rel_right, clip_rect.left, clip_rect.right);
+    int box_bottom = std::clamp<int>(draw_top + layout_entry.rel_bottom, clip_rect.top, clip_rect.bottom);
     if (box_right <= box_left || box_bottom <= box_top)
         return;
 

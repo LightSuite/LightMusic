@@ -162,6 +162,8 @@ private:
         DRAG_SEEK,
         DRAG_VOLUME,
         DRAG_LIST_THUMB,
+        DRAG_LIST_HSCROLL,
+        DRAG_LIST_MIDDLE,
         DRAG_PLAYLIST_THUMB,
         DRAG_SIDEBAR_THUMB,
         DRAG_LIST_COLUMN,
@@ -250,6 +252,8 @@ private:
     void perform_upnext_reveal();
     bool consume_upnext_pending_click(ULONGLONG now);
     void on_mouse_down(POINT pt);
+    void on_middle_down(POINT pt);
+    void cancel_list_autoscroll();
     void on_mouse_dblclk(POINT pt);
     void on_mouse_move(POINT pt);
     void on_mouse_up(POINT pt);
@@ -419,6 +423,7 @@ private:
     int hover_header_col_ = -1;
     int hover_playlist_row_ = -1;
     bool scrollbar_hot_ = false;
+    bool hscroll_hot_ = false;
     bool playlist_scrollbar_hot_ = false;
     bool sidebar_scrollbar_hot_ = false;
     int painted_current_row_ = -1;
@@ -473,6 +478,13 @@ private:
     int sidebar_start_logical_ = kSidebarDefaultLogical;
     int playlist_start_logical_ = kPlaylistDefaultLogical;
     int drag_grab_offset_ = 0;
+    int drag_middle_scroll_x_ = 0;
+    bool autoscroll_held_ = false;
+    int autoscroll_cur_x_ = 0;
+    int autoscroll_cur_y_ = 0;
+    double autoscroll_rows_acc_ = 0.0;
+    double autoscroll_x_acc_ = 0.0;
+    uint64_t autoscroll_last_qpc_ = 0;
 
     // Left-button press/marquee state over the track list rows.
     bool list_pressed_ = false;

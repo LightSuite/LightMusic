@@ -4068,6 +4068,14 @@ void MainWindow::update_hover(POINT pt)
     const int new_row = hit.kind == TrackListHit::Row ? hit.row : -1;
     const bool hot_scroll =
         hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack;
+    const bool hot_hscroll =
+        hit.kind == TrackListHit::HScrollbar || hit.kind == TrackListHit::HScrollTrack;
+    if (hot_hscroll != hscroll_hot_) {
+        hscroll_hot_ = hot_hscroll;
+        track_list_.set_hscroll_active(hot_hscroll, drag_ == DRAG_LIST_HSCROLL);
+        if (hwnd_)
+            invalidate_list();
+    }
     if (new_row != hover_row_ || hot_scroll != scrollbar_hot_) {
         const int old_row = hover_row_;
         const bool old_hot_scroll = scrollbar_hot_;
@@ -4227,6 +4235,9 @@ void MainWindow::reset_interaction_state(unsigned flags)
             app_->set_playlist_sidebar_width(playlist_w_logical_);
     }
     if (flags & kResetDrag) {
+        if (hwnd_)
+            KillTimer(hwnd_, 8);
+        autoscroll_held_ = false;
         if (drag_ == DRAG_SIDEBAR_PLAYLIST)
             sidebar_.set_playlist_drag(false, false, -1, -1);
         search_select_dragging_ = false;
@@ -4260,6 +4271,7 @@ void MainWindow::reset_interaction_state(unsigned flags)
     }
     if (flags & kResetWidgetScrollbars) {
         track_list_.set_scrollbar_active(false, false);
+        track_list_.set_hscroll_active(false, false);
         playlist_.set_scrollbar_active(false, false);
         sidebar_.set_scrollbar_active(false, false);
     }
@@ -4710,6 +4722,56 @@ void MainWindow::activate_sidebar_row(const SidebarHit& hit, bool double_click)
     case SidebarRowKind::None:
         break;
     }
+}
+
+void MainWindow::cancel_list_autoscroll()
+{
+    if (drag_ != DRAG_LIST_MIDDLE)
+        return;
+    drag_ = DRAG_NONE;
+    autoscroll_held_ = false;
+    autoscroll_rows_acc_ = 0.0;
+    autoscroll_x_acc_ = 0.0;
+    if (hwnd_)
+        KillTimer(hwnd_, 8);
+    if (GetCapture() == hwnd_)
+        ReleaseCapture();
+    if (hwnd_)
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+}
+
+void MainWindow::on_middle_down(POINT pt)
+{
+    if (!app_)
+        return;
+    if (drag_ == DRAG_LIST_MIDDLE) {
+        cancel_list_autoscroll();
+        return;
+    }
+    if (!point_in(track_list_.bounds(), pt))
+        return;
+    const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
+    if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar ||
+        hit.kind == TrackListHit::ScrollTrack || hit.kind == TrackListHit::HScrollbar ||
+        hit.kind == TrackListHit::HScrollTrack)
+        return;
+    // Browser-style middle-click autoscroll: a plain click (no hold-drag)
+    // arms continuous scrolling; the next click or Escape disarms it.
+    drag_ = DRAG_LIST_MIDDLE;
+    drag_start_x_ = pt.x;
+    drag_start_y_ = pt.y;
+    autoscroll_cur_x_ = pt.x;
+    autoscroll_cur_y_ = pt.y;
+    drag_grab_offset_ = track_list_.scroll_row();
+    drag_middle_scroll_x_ = track_list_.scroll_x();
+    autoscroll_held_ = true;
+    autoscroll_rows_acc_ = 0.0;
+    autoscroll_x_acc_ = 0.0;
+    SetCapture(hwnd_);
+    SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+    track_list_.set_hover(-1);
+    hover_row_ = -1;
+    invalidate_list();
 }
 
 void MainWindow::on_mouse_down(POINT pt)
@@ -5203,6 +5265,19 @@ void MainWindow::on_mouse_down(POINT pt)
             invalidate_list();
             return;
         }
+        case TrackListHit::HScrollbar:
+        case TrackListHit::HScrollTrack:
+            // Pressing the bar never moves the list by itself: only a drag
+            // while held updates the horizontal offset.
+            drag_ = DRAG_LIST_HSCROLL;
+            drag_start_x_ = pt.x;
+            drag_grab_offset_ = track_list_.scroll_x();
+            SetCapture(hwnd_);
+            track_list_.set_hover(-1);
+            hover_row_ = -1;
+            track_list_.set_hscroll_active(true, true);
+            invalidate_list();
+            return;
         default:
             // Blank space inside the rows area starts a rubber-band marquee.
             if (point_in(track_list_.rows_content_rect(), pt))
@@ -5600,6 +5675,24 @@ void MainWindow::on_mouse_move(POINT pt)
         invalidate_list();
         return;
     }
+    case DRAG_LIST_HSCROLL: {
+        track_list_.set_scroll_x(
+            track_list_.scroll_x_from_drag(drag_grab_offset_, pt.x - drag_start_x_));
+        invalidate_list();
+        return;
+    }
+    case DRAG_LIST_MIDDLE: {
+        // No hold-drag: ignore pointer motion until the wheel button has been
+        // released (a plain middle click arms autoscroll).
+        if (autoscroll_held_) {
+            SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            return;
+        }
+        autoscroll_cur_x_ = pt.x;
+        autoscroll_cur_y_ = pt.y;
+        SetCursor(LoadCursorW(nullptr, cursor_for_point(pt)));
+        return;
+    }
     case DRAG_PLAYLIST_THUMB: {
         const size_t count = app_->queue_count();
         const int row = playlist_.scroll_from_thumb_top(pt.y - drag_grab_offset_, count);
@@ -5786,6 +5879,8 @@ void MainWindow::on_mouse_up(POINT pt)
             app_->persist_session();
         } else if (finished == DRAG_LIST_THUMB) {
             track_list_.set_scrollbar_active(false, false);
+        } else if (finished == DRAG_LIST_HSCROLL) {
+            track_list_.set_hscroll_active(hscroll_hot_, false);
         } else if (finished == DRAG_PLAYLIST_THUMB) {
             playlist_.set_scrollbar_active(false, false);
         } else if (finished == DRAG_SIDEBAR_THUMB) {
@@ -6528,6 +6623,11 @@ void MainWindow::on_wheel(POINT screen_pt, int delta)
         return;
     }
     if (point_in(track_list_.bounds(), pt)) {
+        if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+            track_list_.scroll_x_by(-steps * s(56));
+            invalidate_list();
+            return;
+        }
         const size_t count = app_->row_count();
         track_list_.scroll_rows(-steps * 3, count);
         track_list_.set_hover(-1);
@@ -8421,6 +8521,18 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         drag_ == DRAG_LIST_COLUMN || drag_ == DRAG_PLAYLIST_COLUMN) {
         return IDC_SIZEWE;
     }
+    if (drag_ == DRAG_LIST_MIDDLE) {
+        // System scroll cursors: 4-way at rest, axis cursor while autoscrolling.
+        if (autoscroll_held_)
+            return IDC_SIZEALL;
+        const int dx = pt.x - drag_start_x_;
+        const int dy = pt.y - drag_start_y_;
+        const int adx = std::abs(dx);
+        const int ady = std::abs(dy);
+        if (adx <= s(10) && ady <= s(10))
+            return IDC_SIZEALL;
+        return adx > ady ? IDC_SIZEWE : IDC_SIZENS;
+    }
     if (drag_ == DRAG_PLAYLIST_ROW)
         return playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
     if (drag_ == DRAG_SIDEBAR_PLAYLIST)
@@ -8808,6 +8920,57 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             InvalidateRect(hwnd_, nullptr, FALSE);
             if (IsWindowVisible(hwnd_))
                 UpdateWindow(hwnd_);
+        } else if (wparam == 8) {
+            // Middle-click autoscroll tick: continuous scroll while the
+            // pointer is displaced from the click point (deadzone around it).
+            if (drag_ != DRAG_LIST_MIDDLE || autoscroll_held_ || !app_) {
+                KillTimer(hwnd_, 8);
+                return 0;
+            }
+            const uint64_t now = qpc_ticks();
+            const uint64_t freq = qpc_ms_ticks(1000);
+            double dt = freq > 0 ? static_cast<double>(now - autoscroll_last_qpc_) /
+                                       static_cast<double>(freq)
+                                 : 0.016;
+            autoscroll_last_qpc_ = now;
+            dt = std::clamp(dt, 0.0, 0.05);
+            const int dead = s(10);
+            const int dx = autoscroll_cur_x_ - drag_start_x_;
+            const int dy = autoscroll_cur_y_ - drag_start_y_;
+            const int adx = std::abs(dx);
+            const int ady = std::abs(dy);
+            SetCursor(LoadCursorW(nullptr, cursor_for_point(
+                                              POINT{ autoscroll_cur_x_, autoscroll_cur_y_ })));
+            bool scrolled = false;
+            if (ady > dead) {
+                const double rows_per_sec = std::min(60.0, 2.0 + (ady - dead) * 0.10);
+                autoscroll_rows_acc_ += (dy > 0 ? 1.0 : -1.0) * rows_per_sec * dt;
+                const int step = static_cast<int>(autoscroll_rows_acc_);
+                if (step != 0) {
+                    track_list_.scroll_rows(step, app_->row_count());
+                    autoscroll_rows_acc_ -= step;
+                    scrolled = true;
+                }
+            } else {
+                autoscroll_rows_acc_ = 0.0;
+            }
+            if (adx > dead) {
+                const double px_per_sec = std::min(4000.0, 60.0 + (adx - dead) * 8.0);
+                autoscroll_x_acc_ += (dx > 0 ? 1.0 : -1.0) * px_per_sec * dt;
+                const int step = static_cast<int>(autoscroll_x_acc_);
+                if (step != 0) {
+                    track_list_.scroll_x_by(step);
+                    autoscroll_x_acc_ -= step;
+                    scrolled = true;
+                }
+            } else {
+                autoscroll_x_acc_ = 0.0;
+            }
+            if (scrolled) {
+                track_list_.set_hover(-1);
+                hover_row_ = -1;
+                invalidate_list();
+            }
         } else if (wparam == kTrayClickTimerId && app_) {
             app_->on_tray_click_timer();
         }
@@ -8959,6 +9122,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         break;
 
     case WM_KEYDOWN:
+        if (wparam == VK_ESCAPE && drag_ == DRAG_LIST_MIDDLE) {
+            cancel_list_autoscroll();
+            return 0;
+        }
         on_key_down(wparam);
         return 0;
 
@@ -8981,6 +9148,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return TRUE;
     }
     case WM_LBUTTONDOWN: {
+        if (drag_ == DRAG_LIST_MIDDLE) {
+            cancel_list_autoscroll();
+            return 0;
+        }
         SetFocus(hwnd_);
         POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
         mouse_button_state_ = static_cast<unsigned>(wparam);
@@ -8988,11 +9159,60 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
 
+    case WM_RBUTTONDOWN:
+        if (drag_ == DRAG_LIST_MIDDLE) {
+            cancel_list_autoscroll();
+            return 0;
+        }
+        break;
+
     case WM_LBUTTONDBLCLK: {
         SetFocus(hwnd_);
         POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
         mouse_button_state_ = static_cast<unsigned>(wparam);
         on_mouse_dblclk(pt);
+        return 0;
+    }
+
+    case WM_MBUTTONDOWN: {
+        SetFocus(hwnd_);
+        POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+        on_middle_down(pt);
+        return 0;
+    }
+
+    case WM_MBUTTONUP: {
+        if (drag_ == DRAG_LIST_MIDDLE && autoscroll_held_) {
+            autoscroll_held_ = false;
+            const int dx = GET_X_LPARAM(lparam) - drag_start_x_;
+            const int dy = GET_Y_LPARAM(lparam) - drag_start_y_;
+            // Holding the wheel button and dragging is not a scroll drag; only
+            // a plain click (small movement) arms autoscroll.
+            if (dx * dx + dy * dy > 36) {
+                cancel_list_autoscroll();
+            } else {
+                autoscroll_cur_x_ = drag_start_x_;
+                autoscroll_cur_y_ = drag_start_y_;
+                autoscroll_last_qpc_ = qpc_ticks();
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+                SetTimer(hwnd_, 8, 16, nullptr);
+            }
+        }
+        return 0;
+    }
+
+    case WM_MOUSEHWHEEL: {
+        if (app_) {
+            POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
+            ScreenToClient(hwnd_, &pt);
+            if (point_in(track_list_.bounds(), pt)) {
+                int steps = GET_WHEEL_DELTA_WPARAM(wparam) / WHEEL_DELTA;
+                if (steps == 0)
+                    steps = GET_WHEEL_DELTA_WPARAM(wparam) > 0 ? 1 : -1;
+                track_list_.scroll_x_by(steps * s(56));
+                invalidate_list();
+            }
+        }
         return 0;
     }
 

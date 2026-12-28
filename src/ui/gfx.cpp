@@ -299,10 +299,14 @@ void Canvas::fill_rect(int l, int t, int r, int b, COLORREF color)
     t -= oy_;
     r -= ox_;
     b -= oy_;
-    l = std::max(l, 0);
-    t = std::max(t, 0);
-    r = std::min(r, w_);
-    b = std::min(b, h_);
+    const int ql = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.left) - ox_, 0, w_) : 0;
+    const int qt = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.top) - oy_, 0, h_) : 0;
+    const int qr = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.right) - ox_, 0, w_) : w_;
+    const int qb = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.bottom) - oy_, 0, h_) : h_;
+    l = std::max(l, ql);
+    t = std::max(t, qt);
+    r = std::min(r, qr);
+    b = std::min(b, qb);
     if (r <= l || b <= t || !pixels_)
         return;
 
@@ -336,10 +340,14 @@ void Canvas::round_fill(int l, int t, int r, int b, int radius, COLORREF color)
     const int cg = GetGValue(color);
     const int cb = GetBValue(color);
 
-    const int y0 = std::max(t, 0);
-    const int y1 = std::min(b, h_);
-    const int x0 = std::max(l, 0);
-    const int x1 = std::min(r, w_);
+    const int ql = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.left) - ox_, 0, w_) : 0;
+    const int qt = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.top) - oy_, 0, h_) : 0;
+    const int qr = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.right) - ox_, 0, w_) : w_;
+    const int qb = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.bottom) - oy_, 0, h_) : h_;
+    const int y0 = std::max(t, qt);
+    const int y1 = std::min(b, qb);
+    const int x0 = std::max(l, ql);
+    const int x1 = std::min(r, qr);
     // Rect entirely left/right of the canvas: spans below would underflow
     // to a huge size_t count (crash in the fill). The old per-pixel loop
     // simply executed zero iterations here; keep that behavior.
@@ -427,10 +435,14 @@ void Canvas::blend_premultiplied(const uint32_t* src, int src_stride, int src_w,
     t -= oy_;
     r -= ox_;
     b -= oy_;
-    const int x0 = std::max(l, 0);
-    const int y0 = std::max(t, 0);
-    const int x1 = std::min(r, w_);
-    const int y1 = std::min(b, h_);
+    const int ql = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.left) - ox_, 0, w_) : 0;
+    const int qt = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.top) - oy_, 0, h_) : 0;
+    const int qr = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.right) - ox_, 0, w_) : w_;
+    const int qb = has_clip_ ? std::clamp<int>(static_cast<int>(clip_.bottom) - oy_, 0, h_) : h_;
+    const int x0 = std::max(l, ql);
+    const int y0 = std::max(t, qt);
+    const int x1 = std::min(r, qr);
+    const int y1 = std::min(b, qb);
     if (x1 <= x0 || y1 <= y0)
         return;
     if (radius < 0)
@@ -495,6 +507,20 @@ void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT
 {
     if (!dc_ || !pixels_ || !text_target_)
         return;
+    RECT clip_local{};
+    const RECT* clip_ptr = nullptr;
+    if (has_clip_) {
+        const RECT visible{ std::max<int>(rect.left, clip_.left),
+                            std::max<int>(rect.top, clip_.top),
+                            std::min<int>(rect.right, clip_.right),
+                            std::min<int>(rect.bottom, clip_.bottom) };
+        if (visible.right <= visible.left || visible.bottom <= visible.top)
+            return;
+        clip_local = RECT{ static_cast<int>(clip_.left) - ox_, static_cast<int>(clip_.top) - oy_,
+                           static_cast<int>(clip_.right) - ox_,
+                           static_cast<int>(clip_.bottom) - oy_ };
+        clip_ptr = &clip_local;
+    }
     if (rect.right <= ox_ || rect.left >= ox_ + w_ || rect.bottom <= oy_ ||
         rect.top >= oy_ + h_)
         return;
@@ -503,7 +529,7 @@ void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT
     rect.right -= ox_;
     rect.bottom -= oy_;
     text_draw(text_target_, dc_, w_, h_, pixels_, stride_, font, value, rect,
-              format | DT_VCENTER | DT_SINGLELINE, color);
+              format | DT_VCENTER | DT_SINGLELINE, color, clip_ptr);
 }
 
 SIZE Canvas::text_size(const UiFont& font, const std::wstring& value)

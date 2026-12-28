@@ -42,6 +42,10 @@ public:
     int height() const { return h_; }
     int origin_x() const { return ox_; }
     int origin_y() const { return oy_; }
+    // Optional scissor rectangle in absolute client coordinates (pixel
+    // primitives, image blends and text are clipped to it).
+    void set_clip_rect(const RECT& r) { clip_ = r; has_clip_ = true; }
+    void clear_clip_rect() { has_clip_ = false; }
     HDC dc() const { return dc_; }
     void sync_gdi() { GdiFlush(); }
 
@@ -78,6 +82,8 @@ private:
     int stride_ = 0;
     int ox_ = 0;
     int oy_ = 0;
+    RECT clip_{};
+    bool has_clip_ = false;
     int dpi_ = 96;
     bool using_cache_ = false;
     bool owns_surface_ = false;

@@ -37,7 +37,7 @@ void text_release_render_target(IDWriteBitmapRenderTarget* target);
 void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_width,
                int canvas_height, uint32_t* canvas_pixels, int canvas_stride,
                const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
-               COLORREF color);
+               COLORREF color, const RECT* clip = nullptr);
 SIZE text_measure(const UiFont& font, const std::wstring& value);
 
 // Rasterization diagnostics (render test harness only): counts text draw calls

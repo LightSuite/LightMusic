@@ -92,7 +92,7 @@ const wchar_t* explorer_column_label(int column);
 uint32_t track_list_column_bit(int column);
 
 struct TrackListHit {
-    enum Kind { None, Row, Header, Scrollbar, ScrollTrack };
+    enum Kind { None, Row, Header, Scrollbar, ScrollTrack, HScrollbar, HScrollTrack };
     Kind kind = None;
     int row = -1;
     int column = -1;
@@ -205,6 +205,18 @@ public:
     int scroll_from_thumb_top(int thumb_top, size_t row_count) const;
     void set_scrollbar_active(bool hot, bool dragging);
 
+    // Horizontal column scroll (content wider than the pane, e.g. auto-fit).
+    bool need_hscroll() const { return max_scroll_x() > 0; }
+    int scroll_x() const { return scroll_x_; }
+    int max_scroll_x() const;
+    void set_scroll_x(int x);
+    void scroll_x_by(int delta);
+    RECT hscroll_thumb_rect() const;
+    int hscroll_from_thumb_left(int thumb_left) const;
+    // Scroll offset for a relative drag from start_scroll by delta_px.
+    int scroll_x_from_drag(int start_scroll, int delta_px) const;
+    void set_hscroll_active(bool hot, bool dragging);
+
     void paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TrackRowModel& model,
                int sort_column, bool sort_desc, int hover_column, bool playing,
                const TrackListEmptyState& empty, const ExplorerRowModel* explorer = nullptr,
@@ -255,8 +267,12 @@ private:
     int anchor_ = -1;
     int hover_ = -1;
     int first_row_ = 0;
+    int scroll_x_ = 0;
+    int content_width_ = 0;
     bool scrollbar_hot_ = false;
     bool scrollbar_drag_ = false;
+    bool hscroll_hot_ = false;
+    bool hscroll_drag_ = false;
     bool marquee_active_ = false;
     RECT marquee_rect_{};
     mutable RowArtwork artwork_;
