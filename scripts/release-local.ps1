@@ -46,12 +46,21 @@ Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 300
 
 $BuildLog = Join-Path $env:TEMP "LightMusic-release-$Version-build.log"
+$BuildBat = Join-Path $Root "scripts\build.bat"
+if (-not (Test-Path $BuildBat)) { throw "Build script missing: $BuildBat" }
 Log-Step "Building (full log: $BuildLog)"
 $PreviousEap = $ErrorActionPreference
-$ErrorActionPreference = "Continue"
-& (Join-Path $Root 'scripts\build.bat') 2>&1 | Tee-Object -FilePath $BuildLog
-$BuildExit = $LASTEXITCODE
-$ErrorActionPreference = $PreviousEap
+$BuildExit = 1
+$LASTEXITCODE = 0
+try {
+    # EAP Continue keeps compiler stderr warnings from aborting the pipeline;
+    # the real result comes from build.bat's exit code below.
+    $ErrorActionPreference = "Continue"
+    & $BuildBat 2>&1 | Tee-Object -FilePath $BuildLog
+    $BuildExit = $LASTEXITCODE
+} finally {
+    $ErrorActionPreference = $PreviousEap
+}
 if ($BuildExit -ne 0) { throw "Build failed with exit code $BuildExit (see $BuildLog)" }
 Log-Step "Build OK"
 
