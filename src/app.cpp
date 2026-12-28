@@ -2924,6 +2924,51 @@ std::wstring App::last_search_query(int source, size_t index) const
     return last_search_query_of((*list)[index]);
 }
 
+RecentSearchState App::recent_search_state(int source, size_t index) const
+{
+    const std::wstring query = last_search_query(source, index);
+    if (query.empty())
+        return RecentSearchState::Unknown;
+    if (source == 2) {
+        if (view_mode_ == ViewMode::RadioSearch && radio_query_ == query) {
+            if (current_radio_search_pending())
+                return RecentSearchState::Loading;
+            if (!radio_search_error_.empty())
+                return RecentSearchState::Error;
+            return row_count() == 0 ? RecentSearchState::Empty
+                                    : RecentSearchState::Cached;
+        }
+        if (radio_search_state_ && radio_query_ == query)
+            return RecentSearchState::Loading;
+        if (const std::vector<Track>* hit = find_search_cache(radio_result_cache_, query))
+            return hit->empty() ? RecentSearchState::Empty : RecentSearchState::Cached;
+        return RecentSearchState::Unknown;
+    }
+    if (source != 0 && source != 1)
+        return RecentSearchState::Unknown;
+    const YouTubeSearchKind kind =
+        source == 1 ? YouTubeSearchKind::Playlists : YouTubeSearchKind::Songs;
+    if (view_mode_ == ViewMode::YouTubeSearch && youtube_search_kind_ == kind &&
+        youtube_query_ == query) {
+        if (current_youtube_search_pending())
+            return RecentSearchState::Loading;
+        if (!youtube_search_error_.empty())
+            return RecentSearchState::Error;
+        return row_count() == 0 ? RecentSearchState::Empty : RecentSearchState::Cached;
+    }
+    const std::shared_ptr<YouTubePendingSearch>& slot =
+        kind == YouTubeSearchKind::Songs ? youtube_search_state_
+                                         : youtube_playlist_search_state_;
+    if (slot && slot->query == query && youtube_query_ == query)
+        return RecentSearchState::Loading;
+    const SearchResultCache& cache = kind == YouTubeSearchKind::Songs
+                                         ? youtube_song_result_cache_
+                                         : youtube_playlist_result_cache_;
+    if (const std::vector<Track>* hit = find_search_cache(cache, query))
+        return hit->empty() ? RecentSearchState::Empty : RecentSearchState::Cached;
+    return RecentSearchState::Unknown;
+}
+
 bool App::rename_last_search(int source, size_t index, const std::wstring& label)
 {
     std::vector<std::wstring>* list = last_search_list(settings_, source);

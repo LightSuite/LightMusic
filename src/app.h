@@ -28,6 +28,7 @@
 #include "player.h"
 #include "platform/session_store.h"
 #include "settings.h"
+#include "sidebar_actions.h"
 #include "smart_views.h"
 #include "tab_memory.h"
 #include "taskbar_buttons.h"
@@ -273,6 +274,8 @@ public:
     // Search-history entries (label = renamed text or the query itself).
     std::wstring last_search_label(int source, size_t index) const;
     std::wstring last_search_query(int source, size_t index) const;
+    // Sidebar recent-search row state for the pure action resolver.
+    RecentSearchState recent_search_state(int source, size_t index) const;
     bool rename_last_search(int source, size_t index, const std::wstring& label);
     bool remove_last_search(int source, size_t index);
     // Fresh network search for a history entry (bypasses the result cache).

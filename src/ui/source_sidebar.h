@@ -8,6 +8,7 @@
 #include "gfx.h"
 #include "row_artwork.h"
 #include "scrollbar.h"
+#include "sidebar_actions.h"
 #include "smart_views.h"
 #include "theme.h"
 #include "ui_style.h"
@@ -40,11 +41,6 @@ inline bool operator!=(const SidebarSelection& a, const SidebarSelection& b)
 {
     return !(a == b);
 }
-
-enum class SidebarSection { Library, Playlists, Folders, MyYouTube, MyRadios, RecentRadio, RecentYouTube, Countries, Categories, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
-// Section subtrees with a right-click Expand/Collapse All menu.
-enum class SidebarTree { Folders, Countries, Categories, Favs };
-enum class SidebarTab { Local, Radio, YouTube };
 
 struct SidebarHit {
     enum Kind {

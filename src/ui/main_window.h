@@ -206,16 +206,19 @@ private:
     bool playlist_visible() const;
     void sync_sidebar();
     bool sidebar_playlist_protected(bool youtube, size_t index) const;
-    // Single sidebar -> main -> playback dispatch path for every tab.
-    // Row kinds: A playable collection, B content-only, C expand/collapse
-    // group, D station.
-    enum class SidebarRowKind { None, Playable, ContentOnly, Group, Station };
-    SidebarRowKind classify_sidebar_row(const SidebarHit& hit) const;
+    // Single sidebar -> main -> playback dispatch path for every tab, driven
+    // by the pure core/sidebar_actions resolver.
+    SidebarRow sidebar_row_from_hit(const SidebarHit& hit) const;
+    SidebarActionState sidebar_action_state(const SidebarHit& hit) const;
     void activate_sidebar_row(const SidebarHit& hit, bool double_click);
-    void open_sidebar_row(const SidebarHit& hit);
-    void play_sidebar_row_all(const SidebarHit& hit);
-    void toggle_sidebar_group(const SidebarHit& hit);
+    void apply_sidebar_action(const SidebarHit& hit, const SidebarAction& action);
+    void open_sidebar_row(const SidebarHit& hit, const SidebarAction& action);
+    void play_sidebar_row_all(const SidebarHit& hit, const SidebarAction& action);
+    void queue_sidebar_row(const SidebarHit& hit, const SidebarAction& action);
+    void run_sidebar_menu_play(const SidebarHit& hit, const SidebarAction& action);
+    void toggle_sidebar_group(SidebarSection section);
     void expand_collapse_sidebar_row(const SidebarHit& hit, bool expand);
+    void apply_sidebar_expand_collapse(const SidebarHit& hit, const SidebarAction& action);
     void clear_sidebar_playlist_selection();
     // MUSIC FOLDERS multi-selection (hold-drag / Ctrl / Shift) for batch
     // Play / Add to Queue from the folder context menu.
@@ -300,7 +303,8 @@ private:
     void show_autoplay_menu(POINT screen_pt, int row);
     void show_column_menu(POINT screen_pt);
     void show_playlist_column_menu(POINT screen_pt);
-    void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit);
+    void show_sidebar_menu(POINT screen_pt, const SidebarHit& hit,
+                           const SidebarAction& action);
     void show_recent_search_menu(POINT screen_pt, int source, size_t index);
     void show_smart_group_menu(POINT screen_pt, SmartGroupKind kind,
                                const std::wstring& name, const std::wstring& artist);
