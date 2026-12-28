@@ -69,6 +69,9 @@ Read `docs/agents/memory.md` first and update it at task close.
 
 ## Invariants
 
+- Recent-search sidebar rows paint the playing/origin marker only for the exact
+  `(last_source, last_index)` active row (never all rows of a source) and clear when
+  playback/queue origin changes.
 - Audio: never block UI on scan/decode/playback; call `apply_audio_settings()` before
   `play_file_async()`; zero WASAPI buffer before `Start()`; ReplayGain resolves `youtube:` to
   cached file; radio uses `rg_default_db`; every playback trigger passes through

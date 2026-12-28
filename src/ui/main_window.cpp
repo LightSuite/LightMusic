@@ -503,7 +503,11 @@ bool MainWindow::playlist_visible() const
 
 bool MainWindow::show_empty_action() const
 {
-    if (!app_ || app_->player_mode() || app_->row_count() != 0 || app_->has_roots())
+    if (!app_ || app_->player_mode())
+        return false;
+    if (!app_->main_view_error().empty())
+        return true;
+    if (app_->main_view_loading() || app_->row_count() != 0 || app_->has_roots())
         return false;
     // A saved playlist stays empty on its own terms; never offer "Add Folder" there.
     return app_->explorer_mode() ||
@@ -1365,6 +1369,7 @@ SidebarSelection MainWindow::current_sidebar_selection() const
         sel.kind = SidebarSelection::YouTubeSearch;
         return sel;
     }
+
     if (app_->explorer_mode()) {
         if (app_->explorer_root().empty()) {
             sel.kind = SidebarSelection::None;
@@ -1498,6 +1503,10 @@ SidebarSelection MainWindow::current_playing_source() const
             if (!app_->is_default_radio_url(radio->path)) {
                 for (const Track& hit : app_->radio_search_tracks()) {
                     if (path_fold_key(hit.path) == key) {
+                        const SidebarSelection origin = app_->queue_origin_selection();
+                        if (origin.kind == SidebarSelection::LastSearch &&
+                            origin.last_source == 2)
+                            return origin;
                         sel.kind = SidebarSelection::RadioSearch;
                         return sel;
                     }
@@ -1517,6 +1526,13 @@ SidebarSelection MainWindow::current_playing_source() const
     if (!current)
         return sel;
     if (is_youtube_track_path(current->path)) {
+        const SidebarSelection origin = app_->queue_origin_selection();
+        if (origin.kind == SidebarSelection::LastSearch &&
+            (origin.last_source == 0 || origin.last_source == 1))
+            return origin;
+        if (origin.kind == SidebarSelection::YouTubePlaylist ||
+            origin.kind == SidebarSelection::YouTubeSearch)
+            return origin;
         const std::wstring video = youtube_video_id_from_path(current->path);
         const std::vector<YouTubePlaylist>& lists = app_->youtube_playlists();
         for (size_t i = 0; i < lists.size(); ++i) {
@@ -1613,7 +1629,8 @@ void MainWindow::sync_sidebar()
         std::vector<std::wstring> group_names;
         std::vector<size_t> group_starts;
         std::vector<size_t> group_counts;
-        int country_count = 0; // leading country groups before the separator
+        const RadioCatalogSidebarOrder order = radio_catalog_sidebar_order();
+        const int country_count = static_cast<int>(order.country_count);
         {
             const std::vector<RadioCategory>& catalog = radio_catalog();
             std::vector<size_t> starts(catalog.size(), 0);
@@ -1622,28 +1639,9 @@ void MainWindow::sync_sidebar()
                 starts[i] = flat;
                 flat += catalog[i].stations.size();
             }
-            std::vector<size_t> order;
-            static const wchar_t* const kCountryFirst[] = {
-                L"ar", L"us", L"de", L"nl", L"ru", L"uk",
-            };
-            for (const wchar_t* cid : kCountryFirst) {
-                for (size_t i = 0; i < catalog.size(); ++i) {
-                    if (catalog[i].id == cid) {
-                        order.push_back(i);
-                        ++country_count;
-                    }
-                }
-            }
-            for (size_t i = 0; i < catalog.size(); ++i) {
-                bool is_country = false;
-                for (const wchar_t* cid : kCountryFirst) {
-                    if (catalog[i].id == cid)
-                        is_country = true;
-                }
-                if (!is_country)
-                    order.push_back(i);
-            }
-            for (const size_t i : order) {
+            for (const size_t i : order.indices) {
+                if (i >= catalog.size())
+                    continue;
                 group_names.push_back(catalog[i].name);
                 group_starts.push_back(starts[i]);
                 group_counts.push_back(catalog[i].stations.size());
@@ -2996,8 +2994,8 @@ void MainWindow::paint_player_pane(Canvas& canvas, const Theme& theme)
 
     if (rc_player_art_.right > rc_player_art_.left) {
         bool drew = false;
-        if (st.has_track && !st.now_path.empty()) {
-            drew = player_art_.paint(canvas, theme, st.now_path, rc_player_art_,
+        if (st.has_track && !st.now_art_path.empty()) {
+            drew = player_art_.paint(canvas, theme, st.now_art_path, rc_player_art_,
                                      player_stacked_ ? 6 : 12);
         }
         if (!drew) {
@@ -3354,6 +3352,24 @@ TrackListEmptyState MainWindow::compute_empty_state() const
     if (!app_)
         return empty;
 
+    const std::wstring view_error = app_->main_view_error();
+    if (!view_error.empty()) {
+        empty.title = view_error;
+        empty.hide_rows = true;
+        return empty;
+    }
+    if (app_->main_view_loading()) {
+        std::wstring title = app_->view_title();
+        if (app_->view_mode() == ViewMode::YouTubeSearch && !app_->youtube_query().empty())
+            title = L"YouTube: " + app_->youtube_query();
+        else if (app_->view_mode() == ViewMode::RadioSearch && !app_->radio_query().empty())
+            title = L"Radio: " + app_->radio_query();
+        empty.title = title;
+        empty.hint = L"Loading\u2026";
+        empty.hide_rows = true;
+        return empty;
+    }
+
     auto set = [&empty](const wchar_t* title, const wchar_t* hint) {
         empty.title = title;
         empty.hint = hint;
@@ -3422,10 +3438,7 @@ TrackListEmptyState MainWindow::compute_empty_state() const
     }
     if (app_->view_mode() == ViewMode::YouTubeSearch) {
         const bool songs = app_->youtube_search_songs();
-        if (app_->youtube_search_running())
-            songs ? set(L"Searching YouTube songs...", L"Looking for matching songs.")
-                  : set(L"Searching YouTube playlists...", L"Looking for matching playlists.");
-        else if (!app_->youtube_search_has_query())
+        if (app_->youtube_query().empty())
             songs ? set(L"Search YouTube songs",
                         L"Type a query in the search box and press Enter.")
                   : set(L"Search YouTube playlists",
@@ -3437,9 +3450,7 @@ TrackListEmptyState MainWindow::compute_empty_state() const
         return empty;
     }
     if (app_->view_mode() == ViewMode::RadioSearch) {
-        if (app_->radio_search_running())
-            set(L"Searching radio stations...", L"Looking for matching stations.");
-        else if (!app_->radio_search_has_query())
+        if (app_->radio_query().empty())
             set(L"Search radio stations", L"Type a query in the search box and press Enter.");
         else
             set(L"No stations found", L"Press Enter in the search box to search again.");
@@ -3483,7 +3494,9 @@ void MainWindow::paint_empty_action(Canvas& canvas, const Theme& theme) const
     auto S = [&canvas](int v) { return canvas.s(v); };
     const bool hot = hover_id_ == ID_EMPTY_ACTION;
     const bool down = pressed_id_ == ID_EMPTY_ACTION && hot;
-    paint_primary_button(canvas, theme, fonts_.button, rc_empty_action_, L"Add Folder", hot, down,
+    const bool retry = app_ && !app_->main_view_error().empty();
+    paint_primary_button(canvas, theme, fonts_.button, rc_empty_action_,
+                         retry ? L"Retry" : L"Add Folder", hot, down,
                          S(ui_metrics::kRadiusControl));
 }
 
@@ -3637,6 +3650,32 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                          seek_drag_fraction_);
     }
 
+    // Row-action tooltip on queue/recommended buttons (button hover only).
+    if (playlist_visible() &&
+        playlist_.hover_action() != PlaylistSidebar::ActionButton::None) {
+        const std::wstring tip = playlist_.hover_action_tooltip(*app_);
+        const RECT anchor = playlist_.hover_action_rect(*app_);
+        if (!tip.empty() && anchor.right > anchor.left) {
+            const SIZE ts = canvas.text_size(fonts_.small, tip);
+            const int pad_x = canvas.s(8);
+            const int pad_y = canvas.s(4);
+            const int tw = static_cast<int>(ts.cx) + pad_x * 2;
+            const int th = static_cast<int>(ts.cy) + pad_y * 2;
+            const int min_left = static_cast<int>(clip.left) + canvas.s(4);
+            const int max_left = std::max(min_left, width - tw - canvas.s(4));
+            const int anchor_cx = (anchor.left + anchor.right) / 2;
+            const int left = std::clamp(anchor_cx - tw / 2, min_left, max_left);
+            int top = static_cast<int>(anchor.bottom) + canvas.s(4);
+            if (top + th > height - canvas.s(4))
+                top = static_cast<int>(anchor.top) - canvas.s(4) - th;
+            top = std::max(top, static_cast<int>(clip.top) + canvas.s(4));
+            canvas.boxed(left, top, left + tw, top + th, canvas.s(6), theme.card,
+                         theme.border);
+            RECT tt{ left + pad_x, top, left + tw - pad_x, top + th };
+            canvas.text(fonts_.small, tip, tt, DT_LEFT | DT_VCENTER, theme.text);
+        }
+    }
+
     // Simple hover tooltip for the results-header refresh button.
     if (hover_id_ == ID_SEARCH_REFRESH && rc_header_refresh_.right > rc_header_refresh_.left) {
         const std::wstring tip = L"Refresh results (F5)";
@@ -3738,8 +3777,13 @@ void MainWindow::activate_control(int id)
     lm_log(L"ui", L"command id=" + std::to_wstring(id));
     switch (id) {
     case ID_ADD_FOLDER:
-    case ID_EMPTY_ACTION:
         app_->add_folder_dialog();
+        break;
+    case ID_EMPTY_ACTION:
+        if (!app_->main_view_error().empty())
+            app_->retry_current_view();
+        else
+            app_->add_folder_dialog();
         break;
     case ID_RESCAN:
         app_->rescan();
@@ -4061,10 +4105,13 @@ void MainWindow::update_hover(POINT pt)
         }
     }
 
-    // Playlist sidebar (rows, scrollbar).
+    // Playlist sidebar (rows, scrollbar, row-action buttons).
     int new_playlist_row = -1;
     int new_autoplay_row = -1;
     bool playlist_hot_scroll = false;
+    PlaylistSidebar::ActionButton new_action = PlaylistSidebar::ActionButton::None;
+    int new_action_row = -1;
+    bool new_action_autoplay = false;
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
         const PlaylistHit ph = playlist_.hit_test(pt, app_->queue_count());
         if (ph.kind == PlaylistHit::Row)
@@ -4073,6 +4120,32 @@ void MainWindow::update_hover(POINT pt)
             new_autoplay_row = ph.row;
         playlist_hot_scroll =
             ph.kind == PlaylistHit::Scrollbar || ph.kind == PlaylistHit::ScrollTrack;
+        const size_t qcount = app_->queue_count();
+        const int add_auto = playlist_.autoplay_add_button_at(pt, *app_);
+        const int save_auto = playlist_.autoplay_like_button_at(pt, *app_);
+        const int save_queue = playlist_.like_button_row_at(pt, *app_, qcount);
+        if (add_auto >= 0) {
+            new_action = PlaylistSidebar::ActionButton::AddToQueue;
+            new_action_row = add_auto;
+            new_action_autoplay = true;
+        } else if (save_auto >= 0) {
+            new_action = PlaylistSidebar::ActionButton::Save;
+            new_action_row = save_auto;
+            new_action_autoplay = true;
+        } else if (save_queue >= 0) {
+            new_action = PlaylistSidebar::ActionButton::Save;
+            new_action_row = save_queue;
+            new_action_autoplay = false;
+        }
+    }
+    const bool action_changed =
+        new_action != playlist_.hover_action() ||
+        new_action_row != playlist_.hover_action_row() ||
+        new_action_autoplay != playlist_.hover_action_autoplay();
+    if (action_changed) {
+        playlist_.set_hover_action(new_action, new_action_row, new_action_autoplay);
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE); // tooltip may overlap main pane
     }
     if (new_playlist_row != hover_playlist_row_ ||
         new_autoplay_row != playlist_.hover_autoplay() ||
@@ -4131,8 +4204,10 @@ void MainWindow::reset_interaction_state(unsigned flags)
         hover_row_ = -1;
         hover_header_col_ = -1;
     }
-    if (flags & kResetPlaylistRowHover)
+    if (flags & kResetPlaylistRowHover) {
         hover_playlist_row_ = -1;
+        playlist_.set_hover_action(PlaylistSidebar::ActionButton::None, -1, false);
+    }
     if (flags & kResetCrumbAndScrollHot) {
         hover_crumb_ = -1;
         scrollbar_hot_ = false;
@@ -4177,9 +4252,12 @@ void MainWindow::reset_interaction_state(unsigned flags)
     if (flags & kResetWidgetHover) {
         track_list_.set_hover(-1);
         playlist_.set_hover(-1);
+        playlist_.set_hover_action(PlaylistSidebar::ActionButton::None, -1, false);
     }
-    if (flags & kResetPlaylistHover)
+    if (flags & kResetPlaylistHover) {
         playlist_.set_hover(-1);
+        playlist_.set_hover_action(PlaylistSidebar::ActionButton::None, -1, false);
+    }
     if (flags & kResetWidgetScrollbars) {
         track_list_.set_scrollbar_active(false, false);
         playlist_.set_scrollbar_active(false, false);
@@ -4320,6 +4398,320 @@ void MainWindow::on_mouse_leave()
     }
 }
 
+MainWindow::SidebarRowKind MainWindow::classify_sidebar_row(const SidebarHit& hit) const
+{
+    switch (hit.kind) {
+    case SidebarHit::AllTracks:
+    case SidebarHit::Playlist:
+    case SidebarHit::Root:
+    case SidebarHit::Child:
+    case SidebarHit::RadioUser:
+    case SidebarHit::YouTubePlaylist:
+        return SidebarRowKind::Playable;
+    case SidebarHit::LastSearch:
+        // YouTube playlist-search recent rows are content-only (B); YouTube
+        // song-search and radio-search recent rows stay playable (A).
+        return hit.last_source == 1 ? SidebarRowKind::ContentOnly
+                                    : SidebarRowKind::Playable;
+    case SidebarHit::SmartList:
+    case SidebarHit::RadioGroupHeader:
+        return SidebarRowKind::ContentOnly;
+    case SidebarHit::LibraryHeader:
+    case SidebarHit::PlaylistsHeader:
+    case SidebarHit::FoldersHeader:
+    case SidebarHit::MyRadiosHeader:
+    case SidebarHit::RecentHeader:
+    case SidebarHit::CountriesHeader:
+    case SidebarHit::CategoriesHeader:
+    case SidebarHit::FavsHeader:
+    case SidebarHit::FavsGroupHeader:
+    case SidebarHit::YouTubeHeader:
+        return SidebarRowKind::Group;
+    case SidebarHit::RadioDefault:
+        return SidebarRowKind::Station;
+    default:
+        return SidebarRowKind::None;
+    }
+}
+
+void MainWindow::open_sidebar_row(const SidebarHit& hit)
+{
+    if (!app_)
+        return;
+    playlist_active_ = false;
+    switch (hit.kind) {
+    case SidebarHit::AllTracks:
+        if (app_->explorer_mode())
+            app_->set_explorer_view(false);
+        app_->set_view_all();
+        break;
+    case SidebarHit::Playlist:
+        app_->open_saved_playlist(static_cast<int>(hit.playlist));
+        break;
+    case SidebarHit::Root:
+        if (app_->explorer_mode()) {
+            app_->explorer_open_root(hit.root);
+        } else {
+            app_->set_view_folder(static_cast<int64_t>(hit.root),
+                                  prefixed_dir(sidebar_.root_path(hit.root)),
+                                  sidebar_.root_name(hit.root));
+        }
+        break;
+    case SidebarHit::Child:
+        if (app_->explorer_mode()) {
+            app_->explorer_enter_folder(sidebar_.child_path(hit.root, hit.child));
+        } else {
+            app_->set_view_folder(static_cast<int64_t>(hit.root),
+                                  prefixed_dir(sidebar_.child_path(hit.root, hit.child)),
+                                  sidebar_.child_name(hit.root, hit.child));
+        }
+        break;
+    case SidebarHit::RadioUser:
+        app_->open_user_radios();
+        break;
+    case SidebarHit::YouTubePlaylist:
+        app_->open_youtube_playlist(static_cast<int>(hit.youtube));
+        break;
+    case SidebarHit::LastSearch:
+        app_->open_last_search(hit.last_source, hit.last_index);
+        set_search_focus(true);
+        break;
+    case SidebarHit::SmartList:
+        app_->open_smart_list(hit.smart_kind);
+        break;
+    case SidebarHit::RadioGroupHeader:
+        app_->open_radio_group_by_index(hit.fav_group);
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::play_sidebar_row_all(const SidebarHit& hit)
+{
+    if (!app_)
+        return;
+    const bool loading = app_->main_view_loading();
+    const std::wstring error = app_->main_view_error();
+    switch (hit.kind) {
+    case SidebarHit::AllTracks: {
+        const std::shared_ptr<const std::vector<Track>> snapshot = app_->library_snapshot();
+        if (snapshot && !snapshot->empty()) {
+            TabViewMemory origin;
+            origin.kind = TabViewKind::AllTracks;
+            origin.title = L"All Tracks";
+            const int start = app_->settings().shuffle && snapshot->size() > 1
+                                  ? app_->random_start_index(static_cast<int>(snapshot->size()))
+                                  : 0;
+            app_->play_tracks(*snapshot, start, &origin);
+        }
+        break;
+    }
+    case SidebarHit::Playlist: {
+        app_->open_saved_playlist(static_cast<int>(hit.playlist));
+        const int count = static_cast<int>(app_->row_count());
+        if (count > 0) {
+            const int start = app_->settings().shuffle && count > 1
+                                  ? app_->random_start_index(count)
+                                  : 0;
+            app_->play_visible_rows({ start }, start);
+        }
+        break;
+    }
+    case SidebarHit::Root:
+        app_->play_folder(sidebar_.root_path(hit.root));
+        break;
+    case SidebarHit::Child:
+        app_->play_folder(sidebar_.child_path(hit.root, hit.child));
+        break;
+    case SidebarHit::RadioUser:
+        app_->play_liked_radios();
+        break;
+    case SidebarHit::YouTubePlaylist: {
+        app_->open_youtube_playlist(static_cast<int>(hit.youtube));
+        const int count = static_cast<int>(app_->row_count());
+        if (!loading && error.empty() && count > 0) {
+            const int start = app_->settings().shuffle && count > 1
+                                  ? app_->random_start_index(count)
+                                  : 0;
+            app_->play_visible_rows({ start }, start);
+        }
+        break;
+    }
+    case SidebarHit::LastSearch:
+        if (hit.last_source != 1)
+            app_->play_last_search(hit.last_source, hit.last_index);
+        break;
+    default:
+        break;
+    }
+}
+
+void MainWindow::toggle_sidebar_group(const SidebarHit& hit)
+{
+    if (!app_)
+        return;
+    switch (hit.kind) {
+    case SidebarHit::LibraryHeader:
+        sidebar_.toggle_section(SidebarSection::Library);
+        break;
+    case SidebarHit::PlaylistsHeader:
+        sidebar_.toggle_section(SidebarSection::Playlists);
+        break;
+    case SidebarHit::FoldersHeader:
+        sidebar_.toggle_section(SidebarSection::Folders);
+        break;
+    case SidebarHit::MyRadiosHeader:
+        sidebar_.toggle_section(SidebarSection::MyRadios);
+        break;
+    case SidebarHit::RecentHeader:
+        sidebar_.toggle_section(hit.last_source == 2 ? SidebarSection::RecentRadio
+                                                     : SidebarSection::RecentYouTube);
+        break;
+    case SidebarHit::CountriesHeader:
+        sidebar_.toggle_section(SidebarSection::Countries);
+        break;
+    case SidebarHit::CategoriesHeader:
+        sidebar_.toggle_section(SidebarSection::Categories);
+        break;
+    case SidebarHit::FavsHeader:
+        sidebar_.toggle_section(SidebarSection::Favs);
+        break;
+    case SidebarHit::FavsGroupHeader:
+        sidebar_.toggle_section(hit.fav_group == 0   ? SidebarSection::FavsMtv
+                                : hit.fav_group == 1 ? SidebarSection::FavsTatw
+                                : hit.fav_group == 2 ? SidebarSection::FavsNumetal
+                                : hit.fav_group == 3 ? SidebarSection::FavsPop
+                                : hit.fav_group == 4 ? SidebarSection::FavsDnb
+                                                     : SidebarSection::FavsLiquid);
+        break;
+    case SidebarHit::YouTubeHeader:
+        sidebar_.toggle_section(SidebarSection::MyYouTube);
+        break;
+    default:
+        return;
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::expand_collapse_sidebar_row(const SidebarHit& hit, bool expand)
+{
+    if (!app_)
+        return;
+    auto set_section = [this, expand](SidebarSection section) {
+        if (sidebar_.is_section_expanded(section) != expand)
+            sidebar_.toggle_section(section);
+    };
+    switch (hit.kind) {
+    case SidebarHit::LibraryHeader:
+        set_section(SidebarSection::Library);
+        break;
+    case SidebarHit::PlaylistsHeader:
+        set_section(SidebarSection::Playlists);
+        break;
+    case SidebarHit::FoldersHeader:
+        set_section(SidebarSection::Folders);
+        break;
+    case SidebarHit::MyRadiosHeader:
+        set_section(SidebarSection::MyRadios);
+        break;
+    case SidebarHit::RecentHeader:
+        set_section(hit.last_source == 2 ? SidebarSection::RecentRadio
+                                         : SidebarSection::RecentYouTube);
+        break;
+    case SidebarHit::CountriesHeader:
+        set_section(SidebarSection::Countries);
+        break;
+    case SidebarHit::CategoriesHeader:
+        set_section(SidebarSection::Categories);
+        break;
+    case SidebarHit::FavsHeader:
+        set_section(SidebarSection::Favs);
+        break;
+    case SidebarHit::FavsGroupHeader:
+        set_section(hit.fav_group == 0   ? SidebarSection::FavsMtv
+                    : hit.fav_group == 1 ? SidebarSection::FavsTatw
+                    : hit.fav_group == 2 ? SidebarSection::FavsNumetal
+                    : hit.fav_group == 3 ? SidebarSection::FavsPop
+                    : hit.fav_group == 4 ? SidebarSection::FavsDnb
+                                         : SidebarSection::FavsLiquid);
+        break;
+    case SidebarHit::YouTubeHeader:
+        set_section(SidebarSection::MyYouTube);
+        break;
+    case SidebarHit::RadioGroupHeader:
+        if (sidebar_.is_radio_group_expanded(hit.fav_group) != expand)
+            sidebar_.toggle_radio_group(hit.fav_group);
+        break;
+    case SidebarHit::Root:
+        if (sidebar_.is_expanded(hit.root) != expand)
+            sidebar_.set_expanded(hit.root, expand);
+        break;
+    case SidebarHit::Child:
+        if (!expand && sidebar_.is_expanded(hit.root))
+            sidebar_.set_expanded(hit.root, false);
+        break;
+    default:
+        return;
+    }
+    if (hwnd_)
+        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+}
+
+void MainWindow::activate_sidebar_row(const SidebarHit& hit, bool double_click)
+{
+    if (!app_)
+        return;
+    app_->cancel_pending_sidebar_play();
+    if (hit.kind == SidebarHit::Root && hit.chevron) {
+        if (!double_click && hit.root < sidebar_.root_count()) {
+            sidebar_.toggle_expanded(hit.root);
+            if (hwnd_)
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        }
+        return;
+    }
+    if (hit.kind == SidebarHit::RadioGroupHeader && hit.chevron) {
+        if (!double_click) {
+            sidebar_.toggle_radio_group(hit.fav_group);
+            if (hwnd_)
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        }
+        return;
+    }
+    switch (classify_sidebar_row(hit)) {
+    case SidebarRowKind::Playable:
+        open_sidebar_row(hit);
+        if (double_click)
+            play_sidebar_row_all(hit);
+        break;
+    case SidebarRowKind::ContentOnly:
+        open_sidebar_row(hit);
+        break;
+    case SidebarRowKind::Group:
+        if (!double_click)
+            toggle_sidebar_group(hit);
+        break;
+    case SidebarRowKind::Station: {
+        // Click selects the station row only; main view, scroll, selection,
+        // history and playback stay untouched. Double click adds playback.
+        active_radio_station_ = static_cast<int>(hit.root);
+        SidebarSelection station_sel;
+        station_sel.kind = SidebarSelection::RadioDefault;
+        station_sel.root = hit.root;
+        sidebar_.set_selection(station_sel);
+        if (double_click)
+            app_->play_radio_station_from_sidebar(static_cast<int>(hit.root));
+        if (hwnd_)
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        break;
+    }
+    case SidebarRowKind::None:
+        break;
+    }
+}
+
 void MainWindow::on_mouse_down(POINT pt)
 {
     if (!app_)
@@ -4335,6 +4727,7 @@ void MainWindow::on_mouse_down(POINT pt)
     if (!point_in(rc_sidebar_, pt)) {
         clear_sidebar_playlist_selection();
         clear_sidebar_folder_selection();
+        sidebar_key_active_ = false;
     }
 
     const int caption = caption_button_at(pt);
@@ -4435,6 +4828,7 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
+        sidebar_key_active_ = false;
         const SidebarHit hit = sidebar_.hit_test(pt);
         if (hit.kind == SidebarHit::Playlist || hit.kind == SidebarHit::YouTubePlaylist) {
             const bool youtube = hit.kind == SidebarHit::YouTubePlaylist;
@@ -4571,90 +4965,8 @@ void MainWindow::on_mouse_down(POINT pt)
             }
         }
         switch (hit.kind) {
-        case SidebarHit::AllTracks:
-            playlist_active_ = false;
-            if (app_->explorer_mode()) {
-                app_->set_explorer_view(false);
-                app_->set_view_all();
-            } else {
-                app_->set_view_all();
-            }
-            return;
         case SidebarHit::AddFolder:
             app_->add_folder_dialog();
-            return;
-        case SidebarHit::Root:
-            playlist_active_ = false;
-            if (hit.chevron) {
-                sidebar_.toggle_expanded(hit.root);
-                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            } else if (app_->explorer_mode()) {
-                app_->explorer_open_root(hit.root);
-            } else {
-                app_->set_view_folder(static_cast<int64_t>(hit.root),
-                                      prefixed_dir(sidebar_.root_path(hit.root)),
-                                      sidebar_.root_name(hit.root));
-            }
-            return;
-        case SidebarHit::Child:
-            playlist_active_ = false;
-            if (app_->explorer_mode()) {
-                app_->explorer_enter_folder(sidebar_.child_path(hit.root, hit.child));
-            } else {
-                app_->set_view_folder(static_cast<int64_t>(hit.root),
-                                      prefixed_dir(sidebar_.child_path(hit.root, hit.child)),
-                                      sidebar_.child_name(hit.root, hit.child));
-            }
-            return;
-        case SidebarHit::Playlist:
-            playlist_active_ = false;
-            app_->open_saved_playlist(static_cast<int>(hit.playlist));
-            drag_ = DRAG_SIDEBAR_PLAYLIST;
-            sidebar_playlist_drag_started_ = false;
-            sidebar_playlist_drag_youtube_ = false;
-            sidebar_playlist_drag_from_ = static_cast<int>(hit.playlist);
-            sidebar_playlist_drag_drop_ = -1;
-            drag_start_x_ = pt.x;
-            drag_start_y_ = pt.y;
-            SetCapture(hwnd_);
-            return;
-        case SidebarHit::CountriesHeader:
-            sidebar_.toggle_section(SidebarSection::Countries);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::CategoriesHeader:
-            sidebar_.toggle_section(SidebarSection::Categories);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::PlaylistsHeader:
-            sidebar_.toggle_section(SidebarSection::Playlists);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::FoldersHeader:
-            sidebar_.toggle_section(SidebarSection::Folders);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::SmartList:
-            playlist_active_ = false;
-            app_->open_smart_list(hit.smart_kind);
-            return;
-        case SidebarHit::RadioGroupHeader:
-            sidebar_.toggle_radio_group(hit.fav_group);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::RadioDefault:
-            playlist_active_ = false;
-            active_radio_station_ = static_cast<int>(hit.root);
-            app_->open_radio_group_for_station(static_cast<int>(hit.root));
-            return;
-        case SidebarHit::RadioUser:
-            playlist_active_ = false;
-            app_->open_user_radios();
             return;
         case SidebarHit::RadioAdd:
             prompt_add_user_radio();
@@ -4676,11 +4988,6 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
-        case SidebarHit::LastSearch:
-            playlist_active_ = false;
-            app_->open_last_search(hit.last_source, hit.last_index);
-            set_search_focus(true);
-            return;
         case SidebarHit::TabLocal:
         case SidebarHit::TabRadio:
         case SidebarHit::TabYouTube: {
@@ -4688,6 +4995,7 @@ void MainWindow::on_mouse_down(POINT pt)
                                        ? SidebarTab::Radio
                                        : (hit.kind == SidebarHit::TabYouTube ? SidebarTab::YouTube
                                                                              : SidebarTab::Local);
+            app_->cancel_pending_sidebar_play();
             // Tab switch clears every multi-selection inside the sidebar;
             // invalidate the owners' anchors here too (sync_sidebar only
             // sees it when the derived tab differs, which a direct tab
@@ -4772,52 +5080,41 @@ void MainWindow::on_mouse_down(POINT pt)
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
         }
-        case SidebarHit::FavsGroupHeader:
-            sidebar_.toggle_section(hit.fav_group == 0   ? SidebarSection::FavsMtv
-                                    : hit.fav_group == 1 ? SidebarSection::FavsTatw
-                                    : hit.fav_group == 2 ? SidebarSection::FavsNumetal
-                                    : hit.fav_group == 3 ? SidebarSection::FavsPop
-                                    : hit.fav_group == 4 ? SidebarSection::FavsDnb
-                                                         : SidebarSection::FavsLiquid);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::FavsHeader:
-            sidebar_.toggle_section(SidebarSection::Favs);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
-        case SidebarHit::YouTubeHeader:
-            sidebar_.toggle_section(SidebarSection::MyYouTube);
-            hover_sidebar_ = sidebar_.hit_test(pt);
-            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            return;
         case SidebarHit::YouTubeAdd: {
             POINT screen{ hit.rect.left, hit.rect.bottom + s(2) };
             ClientToScreen(hwnd_, &screen);
             show_youtube_add_menu(screen);
             return;
         }
-        case SidebarHit::YouTubePlaylist:
-            playlist_active_ = false;
-            app_->open_youtube_playlist(static_cast<int>(hit.youtube));
-            drag_ = DRAG_SIDEBAR_PLAYLIST;
-            sidebar_playlist_drag_started_ = false;
-            sidebar_playlist_drag_youtube_ = true;
-            sidebar_playlist_drag_from_ = static_cast<int>(hit.youtube);
-            sidebar_playlist_drag_drop_ = -1;
-            drag_start_x_ = pt.x;
-            drag_start_y_ = pt.y;
-            SetCapture(hwnd_);
-            return;
         case SidebarHit::PlaylistsAdd: {
             POINT screen{ hit.rect.left, hit.rect.bottom + s(2) };
             ClientToScreen(hwnd_, &screen);
             show_playlists_header_menu(screen);
             return;
         }
-        default:
+        default: {
+            if (classify_sidebar_row(hit) == SidebarRowKind::None)
+                return;
+            sidebar_key_active_ = true;
+            sidebar_key_hit_ = hit;
+            activate_sidebar_row(hit, false);
+            if (hit.kind == SidebarHit::Playlist || hit.kind == SidebarHit::YouTubePlaylist) {
+                drag_ = DRAG_SIDEBAR_PLAYLIST;
+                sidebar_playlist_drag_started_ = false;
+                sidebar_playlist_drag_youtube_ = hit.kind == SidebarHit::YouTubePlaylist;
+                sidebar_playlist_drag_from_ =
+                    static_cast<int>(hit.kind == SidebarHit::YouTubePlaylist ? hit.youtube
+                                                                             : hit.playlist);
+                sidebar_playlist_drag_drop_ = -1;
+                drag_start_x_ = pt.x;
+                drag_start_y_ = pt.y;
+                SetCapture(hwnd_);
+            }
+            hover_sidebar_ = sidebar_.hit_test(pt);
+            if (hwnd_)
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
             return;
+        }
         }
     }
 
@@ -4825,6 +5122,8 @@ void MainWindow::on_mouse_down(POINT pt)
     if (point_in(track_list_.bounds(), pt)) {
         set_search_focus(false);
         playlist_active_ = false;
+        if (app_->main_view_loading() || !app_->main_view_error().empty())
+            return;
         const int resize_col = fixed_columns_view()
                                    ? -1
                                    : track_list_.column_resize_target_at(pt);
@@ -5111,76 +5410,14 @@ void MainWindow::on_mouse_dblclk(POINT pt)
     }
     if (point_in(rc_sidebar_, pt)) {
         const SidebarHit hit = sidebar_.hit_test(pt);
-        if (hit.kind == SidebarHit::YouTubePlaylist) {
-            playlist_active_ = false;
-            app_->play_youtube_playlist_from_start(static_cast<int>(hit.youtube));
+        if (classify_sidebar_row(hit) == SidebarRowKind::None)
             return;
-        }
-        if (hit.kind == SidebarHit::RadioDefault) {
-            playlist_active_ = false;
-            active_radio_station_ = static_cast<int>(hit.root);
-            app_->play_radio_station_group(static_cast<int>(hit.root));
-            return;
-        }
-        if (hit.kind == SidebarHit::RadioUser) {
-            playlist_active_ = false;
-            app_->open_user_radios();
-            app_->play_liked_radios();
-            return;
-        }
-        // Local rows: double-click on a saved playlist name renames it;
-        // elsewhere in the row it plays the playlist. Other rows keep their
-        // double-click play meaning (the chevron zone toggles expansion).
-        if (hit.kind == SidebarHit::Playlist) {
-            if (hit.on_name && !sidebar_playlist_protected(false, hit.playlist)) {
-                prompt_rename_saved_playlist(static_cast<int>(hit.playlist));
-                return;
-            }
-            playlist_active_ = false;
-            app_->open_saved_playlist(static_cast<int>(hit.playlist));
-            if (app_->row_count() > 0)
-                app_->play_visible_rows({ 0 }, 0);
-            return;
-        }
-        if (hit.kind == SidebarHit::AllTracks) {
-            playlist_active_ = false;
-            if (app_->explorer_mode())
-                app_->set_explorer_view(false);
-            app_->set_view_all();
-            const std::shared_ptr<const std::vector<Track>> snapshot =
-                app_->library_snapshot();
-            if (snapshot && !snapshot->empty()) {
-                TabViewMemory origin;
-                origin.kind = TabViewKind::AllTracks;
-                origin.title = L"All Tracks";
-                app_->play_tracks(*snapshot, 0, &origin);
-            }
-            return;
-        }
-        if (hit.kind == SidebarHit::SmartList) {
-            playlist_active_ = false;
-            const std::vector<SmartGroup>& groups = app_->smart_groups(hit.smart_kind);
-            if (!groups.empty())
-                app_->play_smart_group(hit.smart_kind, groups.front().name,
-                                       groups.front().artist);
-            return;
-        }
-        if (hit.kind == SidebarHit::Root) {
-            if (hit.chevron) {
-                sidebar_.toggle_expanded(hit.root);
-                sidebar_.ensure_visible();
-                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-            } else {
-                playlist_active_ = false;
-                app_->play_folder(sidebar_.root_path(hit.root));
-            }
-            return;
-        }
-        if (hit.kind == SidebarHit::Child) {
-            playlist_active_ = false;
-            app_->play_folder(sidebar_.child_path(hit.root, hit.child));
-            return;
-        }
+        sidebar_key_active_ = true;
+        sidebar_key_hit_ = hit;
+        activate_sidebar_row(hit, true);
+        hover_sidebar_ = sidebar_.hit_test(pt);
+        if (hwnd_ && rc_sidebar_.right > rc_sidebar_.left)
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
         return;
     }
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
@@ -5204,6 +5441,8 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         return;
     }
     if (point_in(track_list_.bounds(), pt)) {
+        if (app_->main_view_loading() || !app_->main_view_error().empty())
+            return;
         const size_t count = app_->row_count();
         if (app_->view_mode() == ViewMode::SmartList ||
             app_->view_mode() == ViewMode::CollectionList) {
@@ -5646,30 +5885,12 @@ void MainWindow::on_mouse_up(POINT pt)
                     toggle_sidebar_folder(folder_press_path_saved);
                 } else {
                     // Short plain click: clear the batch selection and open
-                    // the folder, exactly as the old press-time activation.
+                    // the folder through the single sidebar dispatch path.
                     clear_sidebar_folder_selection();
                     sidebar_folder_anchor_path_ = folder_press_path_saved;
-                    const SidebarHit press = folder_press_hit_saved;
-                    playlist_active_ = false;
-                    if (press.kind == SidebarHit::Root) {
-                        if (app_->explorer_mode()) {
-                            app_->explorer_open_root(press.root);
-                        } else {
-                            app_->set_view_folder(static_cast<int64_t>(press.root),
-                                                  prefixed_dir(sidebar_.root_path(press.root)),
-                                                  sidebar_.root_name(press.root));
-                        }
-                    } else if (press.kind == SidebarHit::Child) {
-                        if (app_->explorer_mode()) {
-                            app_->explorer_enter_folder(
-                                sidebar_.child_path(press.root, press.child));
-                        } else {
-                            app_->set_view_folder(
-                                static_cast<int64_t>(press.root),
-                                prefixed_dir(sidebar_.child_path(press.root, press.child)),
-                                sidebar_.child_name(press.root, press.child));
-                        }
-                    }
+                    sidebar_key_active_ = true;
+                    sidebar_key_hit_ = folder_press_hit_saved;
+                    activate_sidebar_row(folder_press_hit_saved, false);
                 }
             } else if (folder_started_saved) {
                 // Finalize the range with the RELEASE point: WM_MOUSEMOVE
@@ -5981,6 +6202,20 @@ void MainWindow::on_key_down(WPARAM vk)
     if ((GetKeyState(VK_MENU) & 0x8000) && (vk == VK_LEFT || vk == VK_RIGHT)) {
         go_history(vk == VK_LEFT ? -1 : 1);
         return;
+    }
+
+    // Sidebar keyboard focus: Enter = click, Left/Right = collapse/expand.
+    if (!search_focused_ && sidebar_key_active_ && !ctrl &&
+        classify_sidebar_row(sidebar_key_hit_) != SidebarRowKind::None) {
+        if (vk == VK_RETURN) {
+            const SidebarHit hit = sidebar_key_hit_;
+            activate_sidebar_row(hit, false);
+            return;
+        }
+        if (vk == VK_LEFT || vk == VK_RIGHT) {
+            expand_collapse_sidebar_row(sidebar_key_hit_, vk == VK_RIGHT);
+            return;
+        }
     }
 
     if (search_focused_) {
@@ -7814,7 +8049,9 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
     // add action buttons have no context menu; only the four tree headers
     // (MUSIC FOLDERS / COUNTRIES / CATEGORIES / LIGHTMUSIC FAVS) do.
     if (hit.kind == SidebarHit::None || hit.kind == SidebarHit::PlaylistsHeader ||
-        hit.kind == SidebarHit::RadioAdd || hit.kind == SidebarHit::AddFolder) {
+        hit.kind == SidebarHit::LibraryHeader || hit.kind == SidebarHit::MyRadiosHeader ||
+        hit.kind == SidebarHit::RecentHeader || hit.kind == SidebarHit::RadioAdd ||
+        hit.kind == SidebarHit::AddFolder) {
         return;
     }
     if (hit.kind == SidebarHit::PlaylistsAdd) {

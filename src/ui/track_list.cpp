@@ -1270,7 +1270,7 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     // Rows background.
     canvas.fill_rect(rows.left, rows.top, rows.right, rows.bottom, theme.card);
 
-    const int count = static_cast<int>(model.row_count());
+    const int count = empty.hide_rows ? 0 : static_cast<int>(model.row_count());
     if (count == 0) {
         const int cy = (rows.top + rows.bottom) / 2;
         const int cx = (rows.left + rows.right - gutter_) / 2;

@@ -10,9 +10,11 @@
 #include <wincodec.h>
 
 #include "core/artwork.h"
+#include "core/radio_search.h"
 #include "core/track.h"
 #include "core/youtube.h"
 #include "platform/platform_internal.h"
+#include "platform/radio_logos.h"
 #include "platform/youtube_thumbnails.h"
 
 namespace {
@@ -87,7 +89,7 @@ bool stat_file(const std::wstring& path, uint64_t& size, int64_t& mtime_unix)
 // no file to stat and key by path alone (size/mtime 0).
 bool artwork_key_identity(const std::wstring& path, uint64_t& size, int64_t& mtime_unix)
 {
-    if (is_youtube_artwork_path(path)) {
+    if (is_youtube_artwork_path(path) || is_radio_artwork_path(path)) {
         size = 0;
         mtime_unix = 0;
         return true;
@@ -401,15 +403,25 @@ HBITMAP ArtworkCache::get_thumbnail_for_path(const std::wstring& raw_path, int m
             return nullptr; // COM not initialized; do not cache the failure
         }
 
-        // 0. Synthetic YouTube artwork: download (blocking, worker threads
-        // only) to the thumbnail disk cache and decode that file. Failures
-        // become a negative entry like any other missing art, so paints
-        // never re-download in a loop.
-        if (is_youtube_artwork_path(path)) {
-            const std::wstring thumb_file =
-                is_youtube_playlist_thumb_path(path)
-                    ? ensure_youtube_playlist_thumbnail(youtube_playlist_id_from_thumb_path(path))
-                    : ensure_youtube_video_thumbnail(youtube_video_id_from_path(path), edge);
+        // 0. Synthetic YouTube / radio artwork: download (blocking, worker
+        // threads only) to the artwork disk cache and decode that file.
+        // Failures become negative entries like any other missing art, so
+        // paints never re-download in a loop.
+        if (is_youtube_artwork_path(path) || is_radio_artwork_path(path)) {
+            std::wstring thumb_file;
+            if (is_radio_artwork_path(path)) {
+                RadioArtworkRequest request;
+                if (parse_radio_station_artwork_path(path, request))
+                    thumb_file = ensure_radio_logo(request);
+                else
+                    thumb_file = ensure_radio_logo(radio_logo_url_from_artwork_path(path));
+            } else {
+                thumb_file =
+                    is_youtube_playlist_thumb_path(path)
+                        ? ensure_youtube_playlist_thumbnail(
+                              youtube_playlist_id_from_thumb_path(path))
+                        : ensure_youtube_video_thumbnail(youtube_video_id_from_path(path), edge);
+            }
             ArtworkBlob thumb_blob;
             HBITMAP thumb_bitmap = nullptr;
             if (!thumb_file.empty() && read_sidecar_image(thumb_file, thumb_blob))

@@ -67,6 +67,11 @@ public:
     static constexpr int kColumnsLogical = 28;
     static constexpr int kGutterLogical = 12;
     static constexpr int kMinThumbLogical = 28;
+    static constexpr int kActionColumnLogical = 88;
+    static constexpr int kActionButtonLogical = 32;
+    static constexpr int kActionIconLogical = 20;
+    static constexpr int kActionGapLogical = 8;
+    enum class ActionButton { None, Save, AddToQueue };
 
     enum FullColumn {
         FCOL_NUMBER = 0,
@@ -119,16 +124,22 @@ public:
     RECT rows_rect() const;
     RECT full_column_rect(int column) const;
     RECT queue_row_rect(int queue_row) const;
-    // Liked check / hover "+" button: fixed anchor right before the
-    // Duration column (else Format, else right edge) in the full-width
-    // queue; same anchor before the duration text in compact mode.
+    // Fixed 88px action column before Duration (else Format): save button is
+    // the rightmost 32x32 slot (same position for queue and recommended rows),
+    // Add-to-Queue sits 8px left of it on recommended rows.
     RECT full_like_rect(int queue_row, const QueueRowModel& model) const;
     RECT like_rect(int queue_row, const QueueRowModel& model) const;
+    RECT autoplay_like_rect(int autoplay_index, const QueueRowModel& model) const;
+    RECT autoplay_add_rect(int autoplay_index, const QueueRowModel& model) const;
     int like_button_row_at(POINT pt, const QueueRowModel& model, size_t count) const;
-    // Autoplay-row trailing actions: Liked (same anchor as queue rows) and
-    // the hover-only Add-to-Queue icon immediately left of it.
     int autoplay_like_button_at(POINT pt, const QueueRowModel& model) const;
     int autoplay_add_button_at(POINT pt, const QueueRowModel& model) const;
+    void set_hover_action(ActionButton button, int row, bool autoplay);
+    ActionButton hover_action() const { return hover_action_; }
+    int hover_action_row() const { return hover_action_row_; }
+    bool hover_action_autoplay() const { return hover_action_autoplay_; }
+    RECT hover_action_rect(const QueueRowModel& model) const;
+    std::wstring hover_action_tooltip(const QueueRowModel& model) const;
     RECT autoplay_switch_rect() const { return autoplay_switch_rect_; }
     RECT autoplay_header_rect() const { return autoplay_header_rect_; }
     RECT clear_rect() const { return clear_rect_; }
@@ -183,6 +194,9 @@ private:
     };
     int total_rows(size_t count) const;
     int display_index_for_queue(int queue_row) const;
+    int display_index_for_autoplay(int autoplay_index) const;
+    RECT display_action_column_rect(int display_row, const QueueRowModel& model) const;
+    RECT display_action_button_rect(int display_row, bool add, const QueueRowModel& model) const;
     int row_height_at(int display_row) const;
     int row_top_at(int display_row) const;
     int display_row_at_y(int y, size_t count) const;
@@ -203,6 +217,9 @@ private:
     bool synced_ = false;
     int selected_autoplay_ = -1;
     int hover_autoplay_ = -1;
+    ActionButton hover_action_ = ActionButton::None;
+    int hover_action_row_ = -1;
+    bool hover_action_autoplay_ = false;
     mutable RECT autoplay_switch_rect_{};
     mutable RECT autoplay_header_rect_{};
 

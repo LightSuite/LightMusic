@@ -1358,9 +1358,22 @@ void test_area_a()
         const SidebarHit gh_hit = gh_ok ? mw.sidebar_.hit_test(gh) : SidebarHit{};
         qc("A.radio_sidebar_group_expand",
            gh_ok && gh_hit.kind == SidebarHit::RadioGroupHeader && gh_hit.fav_group == 0 &&
-               app.queue_.size() == 1, // queue untouched by sidebar folding
-           "hit=" + std::to_string(static_cast<int>(gh_hit.kind)));
+               app.view_mode() == ViewMode::Radio && app.radio_group_view() &&
+               app.radio_view_group_name() == L"Argentina" &&
+               app.queue_.size() == 1, // queue untouched by sidebar group click
+           "hit=" + std::to_string(static_cast<int>(gh_hit.kind)) + " group=" +
+               to_utf8(app.radio_view_group_name()));
 
+        // Chevron still expands/collapses the inline station list.
+        const POINT gh2 = find_sidebar(mw, [](const SidebarHit& h) {
+            return h.kind == SidebarHit::RadioGroupHeader && h.fav_group == 0;
+        });
+        const SidebarHit gh2_hit = gh2.x >= 0 ? mw.sidebar_.hit_test(gh2) : SidebarHit{};
+        if (gh2.x >= 0) {
+            const POINT chevron{ gh2_hit.rect.left + 10, (gh2_hit.rect.top + gh2_hit.rect.bottom) / 2 };
+            qa_click(mw, chevron, false, false);
+            mw.layout();
+        }
         const POINT station_pt = find_sidebar(mw, [](const SidebarHit& h) {
             return h.kind == SidebarHit::RadioDefault;
         });
@@ -1374,14 +1387,28 @@ void test_area_a()
                     ? to_utf8(app.radio_default_tracks()[static_cast<size_t>(station_flat)].title)
                     : std::string()));
         if (station_pt.x >= 0) {
-            // Left click opens the station's group view, queue untouched.
+            // Left click selects only: main view/scroll/selection/queue stay
+            // untouched.
+            app.open_user_radios();
+            mw.layout();
+            const POINT sp_click = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::RadioDefault;
+            });
             const size_t q_before = app.queue_.size();
-            qa_click(mw, station_pt, false, false);
-            qc("A.radio_sidebar_station_click_opens_group",
-               app.view_mode() == ViewMode::Radio && app.radio_group_view() &&
-                   app.queue_.size() == q_before,
-               "view=" + std::to_string(static_cast<int>(app.view_mode())) + " group=" +
-                   to_utf8(app.radio_view_group_name()));
+            const int scroll_before = mw.track_list_.scroll_row();
+            const std::vector<int> sel_before = mw.track_list_.selected_rows();
+            if (sp_click.x >= 0)
+                qa_click(mw, sp_click, false, false);
+            qc("A.radio_sidebar_station_click_selects_only",
+               sp_click.x >= 0 && app.view_mode() == ViewMode::Radio &&
+                   app.radio_user_view() && app.queue_.size() == q_before &&
+                   mw.sidebar_.selection_.kind == SidebarSelection::RadioDefault &&
+                   mw.sidebar_.selection_.root == static_cast<size_t>(station_flat) &&
+                   mw.track_list_.scroll_row() == scroll_before &&
+                   mw.track_list_.selected_rows() == sel_before,
+               "view=" + std::to_string(static_cast<int>(app.view_mode())) + " sel=" +
+                   std::to_string(static_cast<int>(mw.sidebar_.selection_.kind)) +
+                   " queue=" + std::to_string(app.queue_.size()));
 
             // Back on sidebar station row: right-click menu, no navigation.
             const POINT sp2 = find_sidebar(mw, [](const SidebarHit& h) {
@@ -1393,33 +1420,63 @@ void test_area_a()
                sp2.x >= 0 && sd == radio_row_menu_expected(false) && menu_no_grey(g_menu),
                "menu=" + sd);
 
-            // Double-click plays the station with its group context.
+            // Double-click plays the station with its group context without
+            // changing the main view.
             const RadioCategory* cat = nullptr;
             const int pos = category_for_flat(station_flat, cat);
             mw.mouse_button_state_ = MK_LBUTTON;
             mw.on_mouse_down(sp2);
             mw.on_mouse_up(sp2);
             mw.mouse_button_state_ = 0;
-            // (click opened the group again; double-click repeats down/dblclk)
             mw.mouse_button_state_ = MK_LBUTTON;
             mw.on_mouse_dblclk(sp2);
             mw.mouse_button_state_ = 0;
             const size_t expected_group = cat ? cat->stations.size() : 0;
             qc("A.radio_sidebar_station_dblclick_group_context",
                sp2.x >= 0 && pos >= 0 && cat != nullptr &&
+                   app.view_mode() == ViewMode::Radio && app.radio_user_view() &&
                    app.queue_.size() == expected_group && app.radio_active() &&
                    app.radio_group_queue() &&
                    app.queue_.current_index() == pos &&
                    app.queue_.current() && app.queue_.current()->path == cat->stations[pos].url &&
                    app.queue_.track_at(0) &&
-                   app.queue_.track_at(0)->path == cat->stations[0].url,
+                   app.queue_.track_at(0)->path == cat->stations[0].url &&
+                   app.queue_origin_title() == cat->name,
                "queue=" + std::to_string(app.queue_.size()) + " expected=" +
                    std::to_string(expected_group) + " cur=" +
                    std::to_string(app.queue_.current_index()) + " expected_cur=" +
-                   std::to_string(pos));
+                   std::to_string(pos) + " origin=" + to_utf8(app.queue_origin_title()));
             f.paint("A.radio_group_play_png", L"a_radio_group_play.png");
         } else {
             qc("A.radio_sidebar_station_flows", false, "no RadioDefault row found");
+        }
+
+        // Sidebar radio group row (type B): double-click opens the group in
+        // main only; never downloads or touches the queue.
+        {
+            const POINT gh_play = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::RadioGroupHeader && h.fav_group == 0;
+            });
+            const bool gh_play_ok = gh_play.x >= 0;
+            const std::vector<std::wstring> q_before_group_row = f.queue_paths();
+            const int cur_before_group_row = app.queue_.current_index();
+            if (gh_play_ok) {
+                mw.mouse_button_state_ = MK_LBUTTON;
+                mw.on_mouse_down(gh_play);
+                mw.on_mouse_up(gh_play);
+                mw.mouse_button_state_ = 0;
+                mw.mouse_button_state_ = MK_LBUTTON;
+                mw.on_mouse_dblclk(gh_play);
+                mw.mouse_button_state_ = 0;
+            }
+            qc("A.radio_sidebar_group_dblclick_no_play",
+               gh_play_ok && app.view_mode() == ViewMode::Radio &&
+                   app.radio_group_view() && app.radio_view_group_name() == L"Argentina" &&
+                   f.queue_paths() == q_before_group_row &&
+                   app.queue_.current_index() == cur_before_group_row,
+               "group=" + to_utf8(app.radio_view_group_name()) + " queue=" +
+                   std::to_string(app.queue_.size()) + " cur=" +
+                   std::to_string(app.queue_.current_index()));
         }
 
         // Catalog group view: double-click a station row queues the visible
@@ -1878,6 +1935,67 @@ void test_area_a()
                std::to_string(app.row_count()));
         f.paint("A.sidebar_folder_view_png", L"a_sidebar_folder_view.png");
 
+        // Folder chevron (type C): double-click toggles once; main view,
+        // scroll and selection stay untouched.
+        {
+            const POINT rf = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::Root && h.root == 0 && !h.chevron;
+            });
+            const SidebarHit rh = rf.x >= 0 ? mw.sidebar_.hit_test(rf) : SidebarHit{};
+            const POINT chev{ rh.rect.left + 10, (rh.rect.top + rh.rect.bottom) / 2 };
+            const bool chev_hit = rh.rect.right > rh.rect.left &&
+                                  mw.sidebar_.hit_test(chev).kind == SidebarHit::Root &&
+                                  mw.sidebar_.hit_test(chev).chevron;
+            const bool expanded_before = mw.sidebar_.is_expanded(0);
+            const int scroll_before = mw.track_list_.scroll_row();
+            const std::vector<int> sel_before = mw.track_list_.selected_rows();
+            if (chev_hit) {
+                mw.mouse_button_state_ = MK_LBUTTON;
+                mw.on_mouse_down(chev);
+                mw.on_mouse_up(chev);
+                mw.mouse_button_state_ = 0;
+                mw.mouse_button_state_ = MK_LBUTTON;
+                mw.on_mouse_dblclk(chev);
+                mw.mouse_button_state_ = 0;
+            }
+            qc("A.sidebar_chevron_dblclick_toggles_once",
+               chev_hit && mw.sidebar_.is_expanded(0) != expanded_before &&
+                   app.view_mode() == ViewMode::Folder && app.folder_root_id() == 0 &&
+                   mw.track_list_.scroll_row() == scroll_before &&
+                   mw.track_list_.selected_rows() == sel_before,
+               "expanded=" + std::to_string(mw.sidebar_.is_expanded(0)) +
+                   " view=" + std::to_string(static_cast<int>(app.view_mode())));
+            mw.sidebar_.set_expanded(0, expanded_before);
+            mw.layout();
+        }
+
+        // Section header (type C): click toggles only the sidebar; main view,
+        // scroll and selection are unchanged and pending sidebar play cancels.
+        {
+            const POINT ph = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::PlaylistsHeader;
+            });
+            const bool exp_before = mw.sidebar_.is_section_expanded(SidebarSection::Playlists);
+            const int scroll_before = mw.track_list_.scroll_row();
+            const std::vector<int> sel_before = mw.track_list_.selected_rows();
+            app.pending_search_action_ = App::PendingSearchAction::Play;
+            app.pending_search_query_ = L"pending-row";
+            if (ph.x >= 0)
+                qa_click(mw, ph, false, false);
+            qc("A.sidebar_section_click_main_unchanged",
+               ph.x >= 0 &&
+                   mw.sidebar_.is_section_expanded(SidebarSection::Playlists) != exp_before &&
+                   app.view_mode() == ViewMode::Folder && app.folder_root_id() == 0 &&
+                   mw.track_list_.scroll_row() == scroll_before &&
+                   mw.track_list_.selected_rows() == sel_before &&
+                   app.pending_search_action_ == App::PendingSearchAction::None,
+               "view=" + std::to_string(static_cast<int>(app.view_mode())) + " pending=" +
+                   std::to_string(static_cast<int>(app.pending_search_action_)));
+            if (mw.sidebar_.is_section_expanded(SidebarSection::Playlists) != exp_before)
+                mw.sidebar_.toggle_section(SidebarSection::Playlists);
+            mw.layout();
+        }
+
         // Sidebar All Tracks menu: Play plays whole library; origin = All Tracks
         // even when another view is open. No navigation.
         app.open_saved_playlist(road);
@@ -1952,11 +2070,11 @@ void test_area_a()
            "queue=" + std::to_string(app.queue_.size()) + " origin=" +
                to_utf8(app.queue_origin_title()) + " expected=" + to_utf8(folder_leaf));
 
-        // Sidebar saved playlist double-click outside the name label: opens
-        // + plays whole playlist (double-click on the name renames it).
+        // Sidebar saved playlist double-click (including the name label):
+        // opens + plays whole playlist from the start.
         const POINT rp3 = find_sidebar(mw, [&](const SidebarHit& h) {
             return h.kind == SidebarHit::Playlist && static_cast<int>(h.playlist) == road &&
-                   !h.on_name;
+                   h.on_name;
         });
         if (rp3.x >= 0) {
             mw.mouse_button_state_ = MK_LBUTTON;
@@ -1976,12 +2094,42 @@ void test_area_a()
                std::to_string(app.queue_.current_index()) + " origin=" +
                to_utf8(app.queue_origin_title()));
 
-        // Sidebar smart list double-click: plays first group; origin = group.
+        // Shuffle on: double-clicking a playlist starts from a random track
+        // (not always the first one), while the queue still holds the whole
+        // playlist.
+        {
+            app.settings_.shuffle = true;
+            const POINT sp_shuf = find_sidebar(mw, [&](const SidebarHit& h) {
+                return h.kind == SidebarHit::Playlist &&
+                       static_cast<int>(h.playlist) == road && h.on_name;
+            });
+            std::unordered_set<int> starts;
+            bool queue_ok = true;
+            for (int i = 0; i < 24; ++i) {
+                if (sp_shuf.x >= 0)
+                    qa_dblclick(mw, sp_shuf);
+                starts.insert(app.queue_.current_index());
+                if (app.queue_.size() != 3 || app.queue_.current_index() < 0 ||
+                    app.queue_.current_index() >= 3)
+                    queue_ok = false;
+            }
+            qc("A.sidebar_playlist_shuffle_random_start",
+               sp_shuf.x >= 0 && queue_ok && starts.size() >= 2 &&
+                   app.view_mode() == ViewMode::SavedPlaylist &&
+                   app.active_saved_playlist() == road,
+               "starts=" + std::to_string(starts.size()) + " queue=" +
+                   std::to_string(app.queue_.size()));
+            app.settings_.shuffle = false;
+        }
+
+        // Sidebar smart list double-click (type B): opens list only; never
+        // plays or touches the queue.
         const POINT sp = find_sidebar(mw, [](const SidebarHit& h) {
             return h.kind == SidebarHit::SmartList &&
                    h.smart_kind == SmartGroupKind::Artist;
         });
-        const std::vector<SmartGroup>& artists = app.smart_groups(SmartGroupKind::Artist);
+        const std::vector<std::wstring> q_before_smart = f.queue_paths();
+        const int cur_before_smart = app.queue_.current_index();
         if (sp.x >= 0) {
             mw.mouse_button_state_ = MK_LBUTTON;
             mw.on_mouse_down(sp);
@@ -1991,20 +2139,13 @@ void test_area_a()
             mw.on_mouse_dblclk(sp);
             mw.mouse_button_state_ = 0;
         }
-        const size_t expected_group_tracks =
-            artists.empty() ? 0
-                            : app.smart_group_tracks(SmartGroupKind::Artist, artists.front().name,
-                                                      artists.front().artist)
-                                  .size();
-        qc("A.sidebar_smart_list_dblclick_plays_group_origin",
-           sp.x >= 0 && !artists.empty() && app.queue_.size() == expected_group_tracks &&
-               app.queue_.current_index() == 0 &&
-               app.queue_origin_selection().kind == SidebarSelection::SmartGroup &&
-               app.queue_origin_title() == artists.front().name &&
-               app.queue_header_title() == L"Queue \u00B7 " + artists.front().name,
-           "queue=" + std::to_string(app.queue_.size()) + " expected=" +
-               std::to_string(expected_group_tracks) + " origin=" +
-               to_utf8(app.queue_header_title()));
+        qc("A.sidebar_smart_list_dblclick_no_play",
+           sp.x >= 0 && app.view_mode() == ViewMode::SmartList &&
+               f.queue_paths() == q_before_smart &&
+               app.queue_.current_index() == cur_before_smart,
+           "view=" + std::to_string(static_cast<int>(app.view_mode())) + " queue=" +
+               std::to_string(app.queue_.size()) + " cur=" +
+               std::to_string(app.queue_.current_index()));
 
         // Sidebar RECENT rows (YouTube songs + radio): click reopens cached
         // results, right-click menu matches contract, never touches queue.
@@ -2062,6 +2203,44 @@ void test_area_a()
                mw.search_focused_,
            "view=" + std::to_string(static_cast<int>(app.view_mode())) + " rows=" +
                std::to_string(app.row_count()));
+
+        // YouTube playlist-search recent row is type B: click shows results;
+        // double-click does not open the first playlist, change view or touch
+        // the queue. Song-search recent rows stay A.
+        {
+            const POINT tab_yt2 = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::TabYouTube;
+            });
+            qa_click(mw, tab_yt2, false, false);
+            Track mix;
+            mix.path = L"https://www.youtube.com/playlist?list=PLsaved0001";
+            mix.title = L"Synth Mix 2025";
+            mix.artist = L"Channel Saved";
+            app.youtube_playlist_result_cache_ = { { L"mixes", { mix } } };
+            mw.layout();
+            const POINT ypr = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::LastSearch && h.last_source == 1 &&
+                       h.last_index == 0;
+            });
+            const std::vector<std::wstring> q_before_ypr = f.queue_paths();
+            qa_click(mw, ypr, false, false);
+            const bool open_ok = ypr.x >= 0 && app.view_mode() == ViewMode::YouTubeSearch &&
+                                 !app.youtube_search_songs() &&
+                                 app.youtube_query() == L"mixes" && app.row_count() == 1;
+            qa_dblclick(mw, ypr);
+            qc("A.sidebar_recent_yt_playlist_dblclick_no_play",
+               open_ok && app.view_mode() == ViewMode::YouTubeSearch &&
+                   !app.youtube_search_songs() && app.youtube_query() == L"mixes" &&
+                   f.queue_paths() == q_before_ypr,
+               "view=" + std::to_string(static_cast<int>(app.view_mode())) +
+                   " queue=" + std::to_string(app.queue_.size()) +
+                   " query=" + to_utf8(app.youtube_query()));
+            const POINT tab_radio_back = find_sidebar(mw, [](const SidebarHit& h) {
+                return h.kind == SidebarHit::TabRadio;
+            });
+            qa_click(mw, tab_radio_back, false, false);
+            mw.layout();
+        }
 
         // Headers: only the four tree headers have Collapse/Expand All; the
         // other section headers and tabs have no menu and never fold/play.
@@ -2954,6 +3133,7 @@ void test_area_b()
         App& app = f.app;
         MainWindow& mw = f.mw;
         click_tab(f, 1);
+        app.settings_.radio_last_searches = { L"jazz fm", L"rock" };
         f.setup_radio_search();
         mw.layout();
         f.set_player_state(PlayerState::Playing, 0.0, 0.0);
@@ -2975,6 +3155,39 @@ void test_area_b()
                std::to_string(origin_row) + " ok=" + std::to_string(origin_row_ok) +
                " slot_accent=" + std::to_string(rsp.slot_accent) + " right_accent=" +
                std::to_string(rsp.right_accent));
+        int other_recent = -1;
+        for (int i = 0; i < static_cast<int>(mw.sidebar_.visible_rows_.size()); ++i) {
+            const auto& row = mw.sidebar_.visible_rows_[static_cast<size_t>(i)];
+            if (static_cast<int>(row.type) == SR_LastSearchRow && row.last_source == 2 &&
+                row.last_index != 0)
+                other_recent = i;
+        }
+        qc("B.radio_recent_only_origin_marked",
+           origin_row >= 0 && other_recent >= 0 &&
+               sidebar_marker_absent(mw, other_recent, app.theme_.accent),
+           "other_row=" + std::to_string(other_recent));
+        app.open_user_radios();
+        app.radio_active_ = true;
+        app.radio_track_ = app.radio_user_tracks_.empty() ? Track{} : app.radio_user_tracks_[0];
+        app.capture_queue_origin();
+        mw.layout();
+        mw.sync_sidebar();
+        int recent_after = -1;
+        for (int i = 0; i < static_cast<int>(mw.sidebar_.visible_rows_.size()); ++i) {
+            const auto& row = mw.sidebar_.visible_rows_[static_cast<size_t>(i)];
+            if (static_cast<int>(row.type) == SR_LastSearchRow && row.last_source == 2 &&
+                row.last_index == 0)
+                recent_after = i;
+        }
+        qc("B.radio_recent_mark_clears_on_other_source",
+           recent_after >= 0 &&
+               sidebar_marker_absent(mw, recent_after, app.theme_.accent) &&
+               mw.sidebar_.playing_source_.kind == SidebarSelection::RadioUser &&
+               mw.sidebar_.queue_origin_.kind == SidebarSelection::RadioUser,
+           "recent=" + std::to_string(recent_after) + " src=" +
+               std::to_string(static_cast<int>(mw.sidebar_.playing_source_.kind)) +
+               " origin=" +
+               std::to_string(static_cast<int>(mw.sidebar_.queue_origin_.kind)));
     }
 
     // ---- B6: restored origin survives restart (no player, no view) -------
@@ -3415,7 +3628,11 @@ void test_area_c()
            app.view_mode() == ViewMode::SavedPlaylist &&
                app.active_saved_playlist() == temp &&
                mw.track_list_.selected_rows() == std::vector<int>{ 1 },
-           "active=" + std::to_string(app.active_saved_playlist()));
+           "active=" + std::to_string(app.active_saved_playlist()) + " view=" +
+               std::to_string(static_cast<int>(app.view_mode())) + " hit=" +
+               std::to_string(static_cast<int>(mw.sidebar_.hit_test(temp_pt).kind)) +
+               " pt=" + std::to_string(temp_pt.x) + "," + std::to_string(temp_pt.y) +
+               " sidebar_tab=" + std::to_string(static_cast<int>(mw.sidebar_.tab())));
         // Open Road Trip via sidebar, select row 2.
         const POINT road_pt = find_sidebar(mw, [&](const SidebarHit& h) {
             return h.kind == SidebarHit::Playlist &&
@@ -4706,14 +4923,14 @@ void test_area_d()
                                std::wstring::npos &&
                            dup_rejected && app.view_mode() == ViewMode::SavedPlaylist &&
                            app.active_saved_playlist() == renamed;
-        // Double-click on the sidebar name opens the same validated rename.
+        // Double-click on the sidebar name plays the playlist (rename is F2
+        // or the row context menu only); it never opens the rename prompt.
         mw.layout();
         mw.sync_sidebar();
         const POINT name_pt = find_sidebar(mw, [&](const SidebarHit& h) {
             return h.kind == SidebarHit::Playlist && static_cast<int>(h.playlist) == renamed &&
                    h.on_name;
         });
-        g_prompt_result = L"Road Trip 2025";
         if (name_pt.x >= 0) {
             mw.mouse_button_state_ = MK_LBUTTON;
             mw.on_mouse_down(name_pt);
@@ -4723,13 +4940,23 @@ void test_area_d()
             mw.on_mouse_dblclk(name_pt);
             mw.mouse_button_state_ = 0;
         }
+        const bool dbl_ok = name_pt.x >= 0 && f.playlist_index(L"Road Trip 2026") >= 0 &&
+                            app.queue_.size() == 3 && app.queue_.current_index() == 0 &&
+                            app.queue_origin_title() == L"Road Trip 2026" &&
+                            app.view_mode() == ViewMode::SavedPlaylist &&
+                            app.active_saved_playlist() == renamed &&
+                            g_prompt_initial == L"Road Trip 2025";
+        // Restore the original name via F2 for the follow-up checks.
+        if (dbl_ok) {
+            g_prompt_result = L"Road Trip 2025";
+            mw.on_key_down(VK_F2);
+        }
         set_prompt_text_test_hook(nullptr);
-        const bool dbl_ok = name_pt.x >= 0 && f.playlist_index(L"Road Trip 2025") >= 0 &&
-                            g_prompt_initial == L"Road Trip 2026";
         qc("D.saved_playlist_rename_f2_dblclick_validates",
            f2_ok && dbl_ok && !empty_err.empty() && !dup_err.empty() && dup_rejected,
            "f2=" + std::to_string(f2_ok) + " dbl=" + std::to_string(dbl_ok) +
-               " empty=" + to_utf8(empty_err) + " dup=" + to_utf8(dup_err));
+               " queue=" + std::to_string(app.queue_.size()) + " header=" +
+               to_utf8(app.queue_header_title()));
 
         // Context menu Duplicate copies tracks into "Copy of <name>".
         mw.layout();
@@ -4871,6 +5098,7 @@ void test_area_e()
         app.radio_active_ = false;
         app.radio_group_queue_ = false;
         app.set_view_all();
+        app.recompute_view();
         mw.on_roots_changed();
         mw.layout();
         mw.sync_sidebar();
@@ -4952,8 +5180,9 @@ void test_area_e()
         app.radio_search_state_ = rstate;
         const TrackListEmptyState rr = mw.compute_empty_state();
         qc("E.radio_search_running_state",
-           app.radio_search_running() && rr.title == L"Searching radio stations...",
-           "title=" + to_utf8(rr.title));
+           app.radio_search_running() && rr.title == L"Radio: " + q &&
+               rr.hint == L"Loading\u2026" && rr.hide_rows,
+           "title=" + to_utf8(rr.title) + " hint=" + to_utf8(rr.hint));
         f.paint("E.radio_search_running_png", L"e_radio_search_running.png");
         app.radio_search_state_.reset();
 
@@ -4982,8 +5211,9 @@ void test_area_e()
         app.youtube_search_state_ = ystate;
         const TrackListEmptyState yr = mw.compute_empty_state();
         qc("E.youtube_songs_running_state",
-           app.youtube_search_running() && yr.title == L"Searching YouTube songs...",
-           "title=" + to_utf8(yr.title));
+           app.youtube_search_running() && yr.title == L"YouTube: none" &&
+               yr.hint == L"Loading\u2026" && yr.hide_rows,
+           "title=" + to_utf8(yr.title) + " hint=" + to_utf8(yr.hint));
         f.paint("E.yt_songs_running_png", L"e_yt_songs_running.png");
         app.youtube_search_state_.reset();
         // YouTube playlist search empty state.
@@ -5008,6 +5238,91 @@ void test_area_e()
         mw.on_key_down(VK_RETURN);
         qc("E.search_empty_interaction_safe", app.queue_.size() == 0,
            "queue=" + std::to_string(app.queue_.size()));
+
+        // Search error state in main: message + Retry action (clicking the
+        // action calls retry_current_view; no network needed to verify UI).
+        app.youtube_query_ = L"offline query";
+        app.youtube_search_title_.clear();
+        app.youtube_search_tracks_.clear();
+        app.youtube_search_state_.reset();
+        app.youtube_playlist_search_state_.reset();
+        app.youtube_search_error_ = L"YouTube: offline (fake)";
+        app.recompute_view();
+        mw.layout();
+        const TrackListEmptyState er = mw.compute_empty_state();
+        mw.hover_id_ = MainWindow::ID_NONE;
+        const POINT act{ (mw.rc_empty_action_.left + mw.rc_empty_action_.right) / 2,
+                         (mw.rc_empty_action_.top + mw.rc_empty_action_.bottom) / 2 };
+        qc("E.search_error_message_and_retry",
+           er.title == L"YouTube: offline (fake)" && er.hide_rows &&
+               mw.show_empty_action() &&
+               mw.control_at(act) == MainWindow::ID_EMPTY_ACTION,
+           "title=" + to_utf8(er.title) + " action=" +
+               std::to_string(mw.control_at(act)));
+        f.paint("E.search_error_retry_png", L"e_search_error_retry.png");
+        app.youtube_search_error_.clear();
+
+        // Stale response from an older row/search is discarded and never
+        // starts playback or overwrites the newer view.
+        app.radio_query_ = L"new query";
+        app.radio_search_title_.clear();
+        app.radio_search_tracks_.clear();
+        app.radio_search_error_.clear();
+        app.restore_radio_search();
+        auto stale = std::make_shared<App::RadioPendingSearch>();
+        stale->query = L"old query";
+        stale->ok = true;
+        stale->done = true;
+        stale->results.push_back(yt_track(kYtS1, L"Old Station", L"Old", 120.0));
+        app.radio_search_state_ = stale;
+        app.pending_search_action_ = App::PendingSearchAction::Play;
+        app.pending_search_source_ = 2;
+        app.pending_search_query_ = L"old query";
+        const auto q_before_stale = f.queue_paths();
+        app.drain_radio_search();
+        qc("E.stale_search_response_discarded",
+           app.view_mode() == ViewMode::RadioSearch && app.radio_query() == L"new query" &&
+               app.radio_search_tracks_.empty() && f.queue_paths() == q_before_stale &&
+               app.pending_search_action_ == App::PendingSearchAction::None,
+           "query=" + to_utf8(app.radio_query()) + " rows=" +
+               std::to_string(app.row_count()) + " pending=" +
+               std::to_string(static_cast<int>(app.pending_search_action_)));
+
+        // Playing something explicit from main or the queue cancels any
+        // pending sidebar search/preview playback.
+        {
+            const Track main_track = yt_track(kYtS3, L"Main Pick", L"Artist", 123.0);
+            app.play_tracks(std::vector<Track>{ main_track }, 0);
+            app.pending_search_action_ = App::PendingSearchAction::Play;
+            app.pending_search_source_ = 0;
+            app.pending_search_query_ = L"pending";
+            app.pending_search_generation_ = app.user_play_generation_;
+            auto imp = std::make_shared<App::YouTubePendingImport>();
+            imp->id = L"PLpending";
+            imp->url = L"https://www.youtube.com/playlist?list=PLpending";
+            imp->save = false;
+            imp->autoplay = false;
+            app.youtube_imports_ = { imp };
+            app.youtube_pending_play_ = true;
+            app.youtube_pending_play_url_ = imp->url;
+            app.youtube_pending_generation_ = app.user_play_generation_;
+            app.play_tracks(std::vector<Track>{ main_track }, 0);
+            const bool main_ok =
+                app.pending_search_action_ == App::PendingSearchAction::None &&
+                !app.youtube_pending_play_ && app.youtube_imports_.empty() &&
+                app.queue_.size() == 1 && app.queue_.current() &&
+                app.queue_.current()->path == main_track.path;
+            app.pending_search_action_ = App::PendingSearchAction::Play;
+            app.pending_search_query_ = L"pending";
+            app.pending_search_generation_ = app.user_play_generation_;
+            app.play_queue_row(0);
+            const bool queue_ok =
+                app.pending_search_action_ == App::PendingSearchAction::None &&
+                app.pending_search_query_.empty();
+            qc("E.explicit_playback_cancels_pending_sidebar_play",
+               main_ok && queue_ok,
+               "main=" + std::to_string(main_ok) + " queue=" + std::to_string(queue_ok));
+        }
     }
 
     // ---- E3: very long texts ---------------------------------------------
@@ -5259,7 +5574,7 @@ void test_area_e()
                order_user_only && app.autoplay_size() == 2 &&
                app.autoplay_track(0) && app.autoplay_track(0)->path == r1.path &&
                app.autoplay_seed_title() == L"Neon Synth One" &&
-               st.up_next == std::wstring(L"\u221E Recommended for you: Rec One \u203A"),
+               st.up_next == std::wstring(L"\u221E Next: Rec One \u203A"),
            "queue=" + std::to_string(app.queue_.size()) + " autoplay=" +
                std::to_string(app.autoplay_size()) + " up_next=" + to_utf8(st.up_next));
         // Sidebar displays the autoplay section below my queue (own header).
@@ -5436,12 +5751,20 @@ void test_area_e()
                app.recommended_.empty() && auto_headers_off == 1 &&
                f.queue_paths() == q_before && app.queue_.current_index() == cur_before &&
                player_state_is(app, PlayerState::Playing) &&
-               app.transport_state().up_next.empty() && app.youtube_imports_.empty() &&
-               app.youtube_downloads_.empty() && app.youtube_streams_.empty(),
+               app.transport_state().up_next ==
+                   std::wstring(L"\u221E Next: Rec Two \u203A") &&
+               app.youtube_imports_.empty() && app.youtube_downloads_.empty() &&
+               app.youtube_streams_.empty(),
            "auto=" + std::to_string(app.autoplay_size()) + " headers=" +
                std::to_string(auto_headers_off) + " state=" +
                std::to_string(static_cast<int>(app.player_state())) +
-               " hdr_pt=" + std::to_string(off_hdr.x));
+               " hdr_pt=" + std::to_string(off_hdr.x) + " up=" +
+                to_utf8(app.transport_state().up_next) + " q=" +
+                std::to_string(app.queue_.size()) + " cur=" +
+                std::to_string(app.queue_.current_index()) + " imp=" +
+                std::to_string(app.youtube_imports_.size()) + " dl=" +
+                std::to_string(app.youtube_downloads_.size()) + " st=" +
+                std::to_string(app.youtube_streams_.size()));
         qc("E.autoplay_header_stays_without_recs",
            auto_headers_off == 1 && off_hdr.x >= 0 && app.queue_.size() > 0,
            "headers=" + std::to_string(auto_headers_off) + " hdr_pt=" +
@@ -5509,7 +5832,7 @@ void test_area_e()
            app.queue_.current() && app.queue_.current()->path == r1.path &&
                app.autoplay_size() == 2 &&
                app.transport_state().up_next ==
-                   std::wstring(L"\u221E Recommended for you: Rec Two \u203A"),
+                   std::wstring(L"\u221E Next: Rec Two \u203A"),
            "cur=" + std::to_string(app.queue_.current_index()) + " auto=" +
                std::to_string(app.autoplay_size()) + " up_next=" +
                to_utf8(app.transport_state().up_next));
@@ -5577,6 +5900,168 @@ void test_area_e()
            "cur=" + std::to_string(app.queue_.current_index()) + " rows=" +
                std::to_string(app.row_count()) + " auto=" +
                std::to_string(app.autoplay_size()));
+
+        // Unified next resolver: single loose YouTube song, loading text, and
+        // recommendations arriving while paused update the same line.
+        {
+            Fixture g;
+            App& ga = g.app;
+            ga.settings_.autoplay_youtube = true;
+            const Track lone = yt_track(kYtB1, L"Lone Song", L"Artist", 180.0);
+            ga.queue_.set_shuffle(false);
+            ga.queue_.set_repeat(RepeatMode::Off);
+            ga.queue_.set_items({ lone }, 0);
+            ga.recommended_.clear();
+            ga.autoplay_failed_for_.clear();
+            ga.autoplay_pending_for_.clear();
+            g.set_player_state(PlayerState::Paused, 30.0, 180.0);
+            const std::wstring loading = ga.transport_state().up_next;
+            const bool loading_kind =
+                ga.decide_next_playback(false).kind ==
+                App::NextDecision::LoadingRecommendations;
+            auto state = std::make_shared<App::YouTubePendingImport>();
+            state->id = std::wstring(L"RD") + kYtB1;
+            state->url = L"https://www.youtube.com/playlist?list=RD" + std::wstring(kYtB1);
+            state->save = false;
+            state->open_after = false;
+            state->autoplay = true;
+            state->autoplay_for = kYtB1;
+            state->autoplay_seed_title = L"Lone Song";
+            state->playlist.id = state->id;
+            state->playlist.url = state->url;
+            state->playlist.title = L"Lone Mix";
+            state->playlist.entries = {
+                yt_entry(kYtR2, L"Paused Rec", L"Rec Chan", 160.0)
+            };
+            state->ok = true;
+            state->done = true;
+            ga.youtube_imports_.push_back(state);
+            ga.drain_youtube_imports();
+            const std::wstring arrived = ga.transport_state().up_next;
+            const bool paused_still =
+                g.app.player_state() == PlayerState::Paused;
+            qc("E.next_line_single_loading_and_paused_arrival",
+               loading_kind && loading == L"\u221E Finding recommendations\u2026" &&
+                   arrived == L"\u221E Next: Paused Rec \u203A" && paused_still,
+               "loading=" + to_utf8(loading) + " arrived=" + to_utf8(arrived));
+        }
+
+        // Shuffle active at the last track of the play order: Next line and
+        // Next action agree (recommendation), and Next promotes that same rec.
+        {
+            Fixture g;
+            App& ga = g.app;
+            ga.settings_.autoplay_youtube = true;
+            ga.settings_.shuffle = true;
+            const Track a = yt_track(kYtB1, L"Shuffle A", L"Artist", 180.0);
+            const Track b = yt_track(kYtB2, L"Shuffle B", L"Artist", 181.0);
+            const Track c = yt_track(kYtB3, L"Shuffle C", L"Artist", 182.0);
+            ga.queue_.set_shuffle(true);
+            ga.queue_.set_repeat(RepeatMode::Off);
+            ga.queue_.set_items({ a, b, c }, 0);
+            for (int guard = 0; guard < 10 && ga.queue_.advance(false); ++guard) {
+            }
+            ga.autoplay_failed_for_.clear();
+            ga.recommended_ = { yt_track(kYtR3, L"Shuffle Rec", L"Rec", 170.0) };
+            ga.autoplay_seed_title_ = L"Shuffle Seed";
+            ++ga.recommended_revision_;
+            const std::wstring line = ga.transport_state().up_next;
+            const App::NextDecision decision = ga.decide_next_playback(false);
+            const bool decision_ok =
+                decision.kind == App::NextDecision::Recommendation &&
+                decision.track && decision.track->path ==
+                    yt_track(kYtR3, L"Shuffle Rec", L"Rec", 170.0).path;
+            ga.next_track();
+            qc("E.next_line_shuffle_last_matches_next",
+               line == L"\u221E Next: Shuffle Rec \u203A" && decision_ok &&
+                   ga.queue_.current() && ga.queue_.current()->title == L"Shuffle Rec",
+               "line=" + to_utf8(line) + " cur=" +
+                   (ga.queue_.current() ? to_utf8(ga.queue_.current()->title)
+                                        : std::string("none")));
+        }
+    }
+
+    // ---- E8b: queue row action buttons ------------------------------------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        app.queue_.set_items({ f.lib[0], f.lib[1], f.lib[2], f.lib[3] }, 1);
+        app.update_current_row();
+        app.settings_.autoplay_youtube = true;
+        app.recommended_ = {
+            yt_track(kYtR1, L"Rec One", L"Rec Chan", 150.0, L"Mix"),
+            yt_track(kYtR2, L"Rec Two", L"Rec Chan", 160.0, L"Mix")
+        };
+        app.autoplay_seed_title_ = L"Seed";
+        ++app.recommended_revision_;
+        mw.on_queue_changed();
+        mw.layout();
+        const size_t count = app.queue_.size();
+        const RECT save_q = mw.playlist_.like_rect(0, app);
+        const RECT save_rec = mw.playlist_.autoplay_like_rect(0, app);
+        const RECT add_rec = mw.playlist_.autoplay_add_rect(0, app);
+        const RECT col_rec = mw.playlist_.display_action_column_rect(
+            mw.playlist_.display_index_for_autoplay(0), app);
+        const bool geometry_ok =
+            save_q.right - save_q.left == 32 && save_q.bottom - save_q.top == 32 &&
+            save_rec.left == save_q.left && save_rec.right == save_q.right &&
+            add_rec.right - add_rec.left == 32 && save_rec.left - add_rec.right == 8 &&
+            col_rec.right - col_rec.left == 88;
+        qc("E.queue_action_buttons_geometry",
+           geometry_ok,
+           "save=" + std::to_string(save_q.right - save_q.left) + "x" +
+               std::to_string(save_q.bottom - save_q.top) + " gap=" +
+               std::to_string(save_rec.left - add_rec.right) + " col=" +
+               std::to_string(col_rec.right - col_rec.left));
+
+        mw.playlist_.set_selected(0, count, false);
+        const int cur_before = app.queue_.current_index();
+        const std::wstring cur_path =
+            app.queue_.current() ? app.queue_.current()->path : L"";
+        const POINT add_pt = rect_center(add_rec);
+        qa_click(mw, add_pt, false, false);
+        const bool add_click_ok =
+            app.autoplay_size() == 1 && app.autoplay_track(0) &&
+            app.autoplay_track(0)->path ==
+                yt_track(kYtR2, L"Rec Two", L"Rec Chan", 160.0, L"Mix").path &&
+            app.queue_.size() == count + 1 &&
+            mw.playlist_.selected() == 0 && app.queue_.current_index() == cur_before &&
+            app.queue_.current() && app.queue_.current()->path == cur_path;
+        mw.playlist_.set_hover_action(PlaylistSidebar::ActionButton::AddToQueue, 0, true);
+        const std::wstring tip_add = mw.playlist_.hover_action_tooltip(app);
+        int unsaved_row = -1;
+        for (size_t r = 0; r < count; ++r) {
+            const Track* t = app.queue_track(r);
+            if (t && !app.is_track_liked(*t)) {
+                unsaved_row = static_cast<int>(r);
+                break;
+            }
+        }
+        mw.playlist_.set_hover_action(PlaylistSidebar::ActionButton::Save,
+                                      unsaved_row, false);
+        const std::wstring tip_save = mw.playlist_.hover_action_tooltip(app);
+        bool save_click_ok = false;
+        if (unsaved_row >= 0) {
+            const RECT save_b = mw.playlist_.like_rect(unsaved_row, app);
+            mw.playlist_.set_selected(0, count, false);
+            qa_click(mw, rect_center(save_b), false, false);
+            save_click_ok = app.queue_row_is_liked(static_cast<size_t>(unsaved_row)) &&
+                            mw.playlist_.selected() == 0 &&
+                            app.queue_.current_index() == cur_before &&
+                            app.queue_.current() && app.queue_.current()->path == cur_path;
+        }
+        qc("E.queue_action_buttons_click_and_tooltips",
+           add_click_ok && save_click_ok && tip_add == L"Add to queue" &&
+               tip_save == L"Save to Liked Songs",
+           "add=" + std::to_string(add_click_ok) + " save=" +
+               std::to_string(save_click_ok) + " tip=" + to_utf8(tip_add) + "/" +
+               to_utf8(tip_save) + " auto=" + std::to_string(app.autoplay_size()) +
+               " q=" + std::to_string(app.queue_.size()) + " cnt=" +
+               std::to_string(count) + " sel=" + std::to_string(mw.playlist_.selected()) +
+               " cur=" + std::to_string(app.queue_.current_index()) + "/" +
+               std::to_string(cur_before) + " addhit=" +
+               std::to_string(mw.playlist_.autoplay_add_button_at(add_pt, app)));
     }
 
     // ---- E7: double rapid actions ----------------------------------------

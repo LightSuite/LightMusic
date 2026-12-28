@@ -28,6 +28,9 @@ struct TransportState {
     // Current queue track path (embedded cover art source). Empty when stopped
     // or no track is selected; App::transport_state fills it from queue_.current().
     std::wstring now_path;
+    // Artwork-cache key for the current track (local path, synthetic YouTube
+    // thumbnail path, or synthetic radio logo key). Empty when none.
+    std::wstring now_art_path;
     bool now_liked = false;
     std::wstring info_line;
     std::wstring up_next; // "What's next" label for the info line, empty when none

@@ -38,6 +38,7 @@ struct PickerState {
     bool search_focused = true;
     bool tracking = false;
     bool closing = false;
+    bool activated = false;
     bool accepted = false;
     bool create_new = false;
     HWND prev_focus = nullptr;
@@ -550,6 +551,19 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
+    case WM_ACTIVATE:
+        if (state) {
+            const int action = LOWORD(wparam);
+            if (action == WA_ACTIVE || action == WA_CLICKACTIVE) {
+                state->activated = true;
+            } else if (action == WA_INACTIVE && state->activated && !state->closing) {
+                // Owner/taskbar click: dismiss the popup instead of blocking
+                // the owner window (no modal EnableWindow lock).
+                state->closing = true;
+                return 0;
+            }
+        }
+        break;
     case WM_CLOSE:
         state->closing = true;
         return 0;
@@ -646,9 +660,14 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
 
     const bool has_owner = owner && IsWindow(owner);
     const int anchor_gap = MulDiv(10, dpi, 96);
+    const int edge_margin = MulDiv(8, dpi, 96);
+    RECT owner_rect{};
+    if (has_owner)
+        GetWindowRect(owner, &owner_rect);
+    const bool owner_centered = anchor.x == 0 && anchor.y == 0;
     int x = 0;
     int y = 0;
-    if (anchor.x != 0 || anchor.y != 0) {
+    if (!owner_centered) {
         if (open_above_right) {
             x = anchor.x;
             y = anchor.y - height - anchor_gap;
@@ -657,10 +676,8 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
             y = anchor.y + anchor_gap;
         }
     } else if (has_owner) {
-        RECT orc{};
-        GetWindowRect(owner, &orc);
-        x = orc.left + ((orc.right - orc.left) - width) / 2;
-        y = orc.top + ((orc.bottom - orc.top) - height) / 2;
+        x = owner_rect.left + ((owner_rect.right - owner_rect.left) - width) / 2;
+        y = owner_rect.top + ((owner_rect.bottom - owner_rect.top) - height) / 2;
     } else {
         RECT work{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
@@ -675,16 +692,37 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
         const int work_top = static_cast<int>(mi.rcWork.top);
         const int work_right = static_cast<int>(mi.rcWork.right);
         const int work_bottom = static_cast<int>(mi.rcWork.bottom);
-        x = std::clamp(x, work_left, std::max(work_left, work_right - width));
-        if (anchor.x != 0 || anchor.y != 0) {
-            if (open_above_right) {
-                if (y < work_top)
-                    y = anchor.y + anchor_gap; // no room above: drop below the anchor
-            } else if (y + height > work_bottom) {
-                y = anchor.y - height - anchor_gap;
-            }
+        // Keep the popup inside the owner window when it fits there; otherwise
+        // use the monitor work area. Never clamp to the monitor's top-right
+        // corner just because the anchor sits low in the queue.
+        RECT place{ work_left, work_top, work_right, work_bottom };
+        if (has_owner && owner_rect.right - owner_rect.left >= width + 2 * edge_margin &&
+            owner_rect.bottom - owner_rect.top >= height + 2 * edge_margin) {
+            place = owner_rect;
         }
-        y = std::clamp(y, work_top, std::max(work_top, work_bottom - height));
+        const int min_x = static_cast<int>(place.left) + edge_margin;
+        const int max_x = std::max(min_x, static_cast<int>(place.right) - width - edge_margin);
+        const int min_y = static_cast<int>(place.top) + edge_margin;
+        const int max_y = std::max(min_y, static_cast<int>(place.bottom) - height - edge_margin);
+        x = std::clamp(x, min_x, max_x);
+        if (!owner_centered) {
+            const int below = anchor.y + anchor_gap;
+            const int above = anchor.y - height - anchor_gap;
+            const bool below_fits = below >= min_y && below <= max_y;
+            const bool above_fits = above >= min_y && above <= max_y;
+            if (open_above_right && above_fits)
+                y = above;
+            else if (!open_above_right && below_fits)
+                y = below;
+            else if (above_fits)
+                y = above;
+            else if (below_fits)
+                y = below;
+            else
+                y = static_cast<int>(place.top) +
+                    ((place.bottom - place.top) - height) / 2; // stable centered fallback
+        }
+        y = std::clamp(y, min_y, max_y);
     }
 
     HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kPickerClass, title.c_str(), WS_POPUP, x, y,
@@ -695,8 +733,6 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
     state.owner = has_owner ? owner : nullptr;
     dialogui::apply_frame(hwnd, width, height, dpi, theme);
     layout_picker(&state);
-    if (has_owner)
-        EnableWindow(owner, FALSE);
     ShowWindow(hwnd, SW_SHOWNORMAL);
     UpdateWindow(hwnd);
     SetForegroundWindow(hwnd);
@@ -728,10 +764,8 @@ bool pick_playlists(HWND owner, const Theme& theme, int dpi, const std::wstring&
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
     }
-    if (has_owner && IsWindow(owner)) {
-        EnableWindow(owner, TRUE);
+    if (has_owner && IsWindow(owner) && !IsIconic(owner))
         SetForegroundWindow(owner);
-    }
     if (IsWindow(hwnd))
         DestroyWindow(hwnd);
     dialogui::restore_owner_focus(has_owner ? owner : nullptr, state.prev_focus);

@@ -40,15 +40,17 @@ inline constexpr uint32_t kRadioColumnsDefault = 0x23u;          // # Station Fo
 inline constexpr uint32_t kRadioColumnsAllowed = 0x2Fu;          // # Station Tags Country Format
 inline constexpr int kSidebarWidthDefault = 230;
 inline constexpr int kSidebarWidthMin = 160;
-inline constexpr int kSidebarWidthMax = 420;
+inline constexpr int kSidebarWidthMax = 520;
 inline constexpr int kPlaylistWidthDefault = 280;
-inline constexpr int kPlaylistWidthMin = 200;
-inline constexpr int kPlaylistWidthMax = 420;
+inline constexpr int kPlaylistWidthMin = 280;
+inline constexpr int kPlaylistWidthMax = 520;
 
 struct UserRadio {
     std::wstring name;
     std::wstring url;
     std::wstring format; // mp3, aac, aacp
+    std::wstring favicon;  // station logo URL (http/https), empty when none
+    std::wstring homepage; // station website (http/https), logo fallback source
 };
 
 // Persisted sort state of one saved playlist view, keyed by playlist name.

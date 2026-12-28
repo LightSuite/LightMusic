@@ -117,6 +117,11 @@ struct FakeCase {
     std::wstring youtube_query;
     int recommended = 0;
     bool recommended_enabled = true;
+    int hover_playlist_row = -1;
+    int hover_autoplay_row = -1;
+    int hover_action = 0; // 0 none, 1 save, 2 add-to-queue
+    int hover_action_row = -1;
+    bool hover_action_autoplay = false;
 };
 
 std::vector<FakeCase> fake_cases()
@@ -222,6 +227,29 @@ std::vector<FakeCase> fake_cases()
         c.recommended_enabled = false;
         cases.push_back(c);
     }
+    auto add_queue_actions_case = [&](const wchar_t* name, int hover_row,
+                                      int hover_auto, int action, int action_row,
+                                      bool action_autoplay) {
+        FakeCase c{ name };
+        c.library = lib;
+        c.queue.assign(lib.begin(), lib.begin() + 2);
+        c.queue_current = 0;
+        c.recommended = 2;
+        c.recommended_enabled = true;
+        c.hover_playlist_row = hover_row;
+        c.hover_autoplay_row = hover_auto;
+        c.hover_action = action;
+        c.hover_action_row = action_row;
+        c.hover_action_autoplay = action_autoplay;
+        cases.push_back(c);
+    };
+    // Four queue-action states: rest (hidden buttons + always-visible saved
+    // marks), my-queue row hover (save only), recommended row hover (add +
+    // save), and button hover (own radius-6 background + tooltip).
+    add_queue_actions_case(L"queue-actions-rest", -1, -1, 0, -1, false);
+    add_queue_actions_case(L"queue-actions-myqueue-hover", 1, -1, 0, -1, false);
+    add_queue_actions_case(L"queue-actions-recommended-hover", -1, 0, 0, -1, false);
+    add_queue_actions_case(L"queue-actions-button-hover", -1, 0, 2, 0, true);
     return cases;
 }
 
@@ -410,6 +438,12 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
         SavedPlaylist liked;
         liked.name = kLikedSongsName;
         liked.tracks = { fc.library[0], fc.library[2] };
+        if (fc.recommended >= 2) {
+            Track saved_rec = fake_track(101, L"Recommended track 2", L"Recommended Artist",
+                                         L"Mix", L"webm", 213.0, 0, 0);
+            saved_rec.path = L"yt:rec1";
+            liked.tracks.push_back(saved_rec);
+        }
         SavedPlaylist road;
         road.name = L"Road Trip 2025";
         road.tracks = { fc.library[1] };
@@ -438,6 +472,19 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     if (fc.select_row >= 0 &&
         fc.select_row < static_cast<int>(app.row_count()))
         mw.track_list_.select_single(fc.select_row, app.row_count(), false);
+    if (fc.hover_playlist_row >= 0) {
+        mw.hover_playlist_row_ = fc.hover_playlist_row;
+        mw.playlist_.set_hover(fc.hover_playlist_row);
+    }
+    if (fc.hover_autoplay_row >= 0)
+        mw.playlist_.set_hover_autoplay(fc.hover_autoplay_row);
+    if (fc.hover_action == 1) {
+        mw.playlist_.set_hover_action(PlaylistSidebar::ActionButton::Save,
+                                      fc.hover_action_row, fc.hover_action_autoplay);
+    } else if (fc.hover_action == 2) {
+        mw.playlist_.set_hover_action(PlaylistSidebar::ActionButton::AddToQueue,
+                                      fc.hover_action_row, fc.hover_action_autoplay);
+    }
 
     HDC mem = CreateCompatibleDC(nullptr);
     if (!mem)

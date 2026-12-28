@@ -101,6 +101,7 @@ struct TrackListHit {
 struct TrackListEmptyState {
     std::wstring title;
     std::wstring hint;
+    bool hide_rows = false; // loading/error overlay: never show the old list
 };
 
 struct TrackListSection {

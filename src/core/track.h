@@ -34,6 +34,11 @@ struct Track {
     uint64_t file_size = 0;
     int64_t mtime_unix = 0;
     int64_t root_id = -1; // watched library root id, -1 = none
+    // Runtime-only remote artwork URL (radio station logos/favicons) and the
+    // station website used as a logo fallback. Local covers still come from
+    // the file or its folder; never serialized.
+    std::wstring artwork_url;
+    std::wstring radio_homepage;
 };
 
 // Cue virtual tracks append "#cueNN" to the real file path so every

@@ -47,8 +47,11 @@ Start-Sleep -Milliseconds 300
 
 $BuildLog = Join-Path $env:TEMP "LightMusic-release-$Version-build.log"
 Log-Step "Building (full log: $BuildLog)"
+$PreviousEap = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 & (Join-Path $Root 'scripts\build.bat') 2>&1 | Tee-Object -FilePath $BuildLog
 $BuildExit = $LASTEXITCODE
+$ErrorActionPreference = $PreviousEap
 if ($BuildExit -ne 0) { throw "Build failed with exit code $BuildExit (see $BuildLog)" }
 Log-Step "Build OK"
 

@@ -252,7 +252,12 @@ std::wstring settings_to_ini(const AppSettings& settings)
         if (radio.name.empty() || radio.url.empty())
             continue;
         const std::wstring& format = radio.format.empty() ? L"mp3" : radio.format;
-        line(L"radio", format + L"\t" + radio.name + L"\t" + radio.url);
+        std::wstring entry = format + L"\t" + radio.name + L"\t" + radio.url;
+        if (!radio.favicon.empty() || !radio.homepage.empty())
+            entry += L"\t" + radio.favicon;
+        if (!radio.homepage.empty())
+            entry += L"\t" + radio.homepage;
+        line(L"radio", entry);
     }
     for (const std::wstring& query : settings.youtube_last_song_searches)
         line(L"youtube_last_song_search", query);
@@ -489,10 +494,30 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             const size_t tab2 = tab1 == std::wstring::npos ? std::wstring::npos
                                                            : value.find(L'\t', tab1 + 1);
             if (tab1 != std::wstring::npos && tab2 != std::wstring::npos) {
+                const size_t tab3 = value.find(L'\t', tab2 + 1);
+                const size_t tab4 =
+                    tab3 == std::wstring::npos ? std::wstring::npos : value.find(L'\t', tab3 + 1);
                 UserRadio radio;
                 radio.format = to_lower_ascii(trim_ws(value.substr(0, tab1)));
                 radio.name = trim_ws(value.substr(tab1 + 1, tab2 - tab1 - 1));
-                radio.url = trim_ws(value.substr(tab2 + 1));
+                radio.url = trim_ws(tab3 == std::wstring::npos
+                                        ? value.substr(tab2 + 1)
+                                        : value.substr(tab2 + 1, tab3 - tab2 - 1));
+                if (tab3 != std::wstring::npos) {
+                    const std::wstring favicon =
+                        trim_ws(tab4 == std::wstring::npos
+                                    ? value.substr(tab3 + 1)
+                                    : value.substr(tab3 + 1, tab4 - tab3 - 1));
+                    const std::wstring lower = to_lower_ascii(favicon);
+                    if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0)
+                        radio.favicon = favicon;
+                }
+                if (tab4 != std::wstring::npos) {
+                    const std::wstring homepage = trim_ws(value.substr(tab4 + 1));
+                    const std::wstring lower = to_lower_ascii(homepage);
+                    if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0)
+                        radio.homepage = homepage;
+                }
                 if (radio.format != L"aac" && radio.format != L"aacp")
                     radio.format = L"mp3";
                 if (!radio.name.empty() && !radio.url.empty())

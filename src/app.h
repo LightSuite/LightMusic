@@ -214,6 +214,13 @@ public:
     int current_row() const { return current_row_; }
     const std::wstring& filter_text() const { return filter_text_; }
     const std::wstring& view_title() const { return view_title_; }
+    // Sidebar-opened main views: loading / error overlay state and Retry.
+    bool main_view_loading() const;
+    std::wstring main_view_error() const;
+    void retry_current_view();
+    // A new sidebar row / tab navigation supersedes any deferred play from a
+    // previous asynchronously loaded row (last navigation wins).
+    void cancel_pending_sidebar_play();
     bool scanning() const { return scan_active_; }
     size_t view_count() const { return displayed_count_; }
     double view_duration_sec() const { return displayed_duration_; }
@@ -252,8 +259,12 @@ public:
     void open_radio_all();
     void open_user_radios();
     void open_radio_group(const std::wstring& category_id);
+    void open_radio_group_by_index(int group_index);
     void open_radio_group_for_station(int flat_index);
     void play_radio_station_group(int flat_index);
+    void play_radio_station_from_sidebar(int flat_index);
+    void play_radio_group_by_index(int group_index);
+    int random_start_index(int count) const;
     void play_youtube_playlist_from_start(int index);
     bool radio_group_view() const { return !radio_view_group_id_.empty(); }
     // Clears one search-history list (0 = YouTube songs, 1 = YouTube
@@ -418,6 +429,14 @@ public:
     void explorer_toggle_sort(int column);
 
     // Playback.
+    // Single source of truth for "what plays next": used by the transport
+    // up-next line and by Next/natural-end advancement.
+    struct NextDecision {
+        enum Kind { None, QueueTrack, Recommendation, LoadingRecommendations };
+        Kind kind = None;
+        const Track* track = nullptr;
+    };
+    NextDecision decide_next_playback(bool natural_end) const;
     void play_visible_row(int row);
     void play_visible_rows(const std::vector<int>& rows, int current_row);
     void explorer_play_row(int row);
@@ -426,7 +445,8 @@ public:
                      const TabViewMemory* origin_override = nullptr);
     void play_radio_context(const std::vector<Track>& stations, int current,
                             bool group_queue,
-                            const std::wstring& queue_title = std::wstring());
+                            const std::wstring& queue_title = std::wstring(),
+                            const TabViewMemory* origin_override = nullptr);
     void play_liked_radios();
     const std::wstring& queue_title() const { return queue_title_; }
     void play_radio_queue_current();
@@ -676,6 +696,8 @@ private:
     void record_autoplay_played(const std::wstring& video_id);
     void drain_youtube_search();
     void drain_radio_search();
+    std::wstring radio_artwork_key(const Track& track) const;
+    std::wstring track_artwork_path(const Track& track) const;
     void preload_next();
     const Track* next_queue_track() const;
     void advance_and_play(bool natural_end);
@@ -756,6 +778,9 @@ private:
     bool youtube_preview_ = false;
     bool youtube_pending_play_ = false; // play first track when the preview import lands
     bool youtube_pending_queue_ = false; // queue preview-import tracks when it lands
+    std::wstring youtube_pending_play_url_;
+    std::wstring youtube_pending_queue_url_;
+    uint64_t youtube_pending_generation_ = 0;
     std::wstring autoplay_pending_for_; // video id with an RD mix fetch in flight
     std::wstring autoplay_pending_title_; // seed track title for the in-flight fetch
     std::wstring autoplay_failed_for_; // video id whose last RD fetch failed/was dismissed
@@ -780,6 +805,7 @@ private:
         bool autoplay = false; // RD mix continuation, never saved/opened as a playlist
         std::wstring autoplay_for; // video id the mix was requested for
         std::wstring autoplay_seed_title; // title of the seed track at fetch time
+        std::wstring url; // imported playlist URL (pending preview match)
         int replace_index = -1;
         std::wstring id;
         YouTubePlaylist playlist;
@@ -866,6 +892,13 @@ private:
     };
     std::shared_ptr<RadioPendingSearch> radio_search_state_;
     std::shared_ptr<RadioPendingSearch> radio_page_state_;
+    std::wstring youtube_search_error_;
+    std::wstring radio_search_error_;
+    int youtube_playlist_error_index_ = -1;
+    std::wstring youtube_playlist_error_;
+    bool current_youtube_search_pending() const;
+    bool current_radio_search_pending() const;
+    void play_settled_last_search(int source, const std::wstring& query);
     bool radio_has_more_ = true;
     size_t radio_search_shown_ = 25;
     int64_t source_root_id_ = -1;

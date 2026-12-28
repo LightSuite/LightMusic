@@ -149,8 +149,7 @@ TransportControl Transport::hit_test(POINT pt, const TransportState& state) cons
         return TransportControl::Repeat;
     // The "Up next" line is clickable only when it is actually painted
     // (error/status notes take the info line instead).
-    if (!state.up_next.empty() && state.error.empty() && state.status.empty() &&
-        point_in(rc_info_, pt))
+    if (!state.up_next.empty() && state.error.empty() && point_in(rc_info_, pt))
         return TransportControl::UpNext;
     if (!player_mode_ && point_in(rc_queue_, pt))
         return TransportControl::Queue;
@@ -303,7 +302,7 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     // block has no hit targets, and without artwork the layout is unchanged.
     RECT title_area = rc_title_;
     RECT info_area = rc_info_;
-    if (state.has_track && !state.now_path.empty()) {
+    if (state.has_track && !state.now_art_path.empty()) {
         const int cover_edge = S(44);
         const int title_left = static_cast<int>(rc_title_.left);
         const int title_right = static_cast<int>(rc_title_.right);
@@ -325,10 +324,10 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                 cover_rect.left < canvas.origin_x() + canvas.width() &&
                 cover_rect.bottom > canvas.origin_y() &&
                 cover_rect.top < canvas.origin_y() + canvas.height();
-            const bool has_art = cover_art_.has_art(state.now_path, edge_px);
+            const bool has_art = cover_art_.has_art(state.now_art_path, edge_px);
             bool shown = has_art;
             if (has_art && cover_in_clip) {
-                shown = cover_art_.paint(canvas, theme, state.now_path, cover_rect, 4);
+                shown = cover_art_.paint(canvas, theme, state.now_art_path, cover_rect, 4);
             } else if (!has_art && cover_in_clip) {
                 // No embedded/sidecar art: show the themed app icon instead
                 // of an empty slot (cached per accent + pixel size).
@@ -464,6 +463,9 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     if (!state.error.empty()) {
         canvas.text(fonts.small_strong, state.error, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.bad);
+    } else if (!state.up_next.empty()) {
+        canvas.text(fonts.small, info_text, info_area, DT_LEFT | DT_END_ELLIPSIS,
+                    theme.text2);
     } else if (!state.status.empty()) {
         canvas.text(fonts.small_strong, state.status, info_area, DT_LEFT | DT_END_ELLIPSIS,
                     theme.accent);

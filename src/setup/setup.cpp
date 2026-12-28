@@ -4,9 +4,12 @@
 //   (no args)                     Installer UI (asInvoker; elevates on Install)
 //   --uninstall                   Uninstaller UI
 //   --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch] [--no-assoc]
+//                [--relaunch]
 //                                 Silent install for QA/automation. Never
 //                                 launches the app (--no-launch is accepted for
-//                                 symmetry and has no additional effect).
+//                                 symmetry and has no additional effect) unless
+//                                 --relaunch is passed (used by the in-app
+//                                 updater to restart LightMusic after install).
 //   --uninstall-continue <dir> <0|1>
 //                                 Internal: cleanup step run from a temp copy
 //   --elevated                    Internal: marks the elevated relaunch
@@ -77,6 +80,7 @@ struct Options {
     bool uninstall_continue = false;
     bool auto_install = false;
     bool auto_uninstall = false;
+    bool relaunch = false;
 };
 
 Options g_opt;
@@ -1175,6 +1179,8 @@ Options parse_options()
             o.no_startmenu = true;
         else if (a == L"--no-launch")
             o.no_launch = true;
+        else if (a == L"--relaunch")
+            o.relaunch = true;
         else if (a == L"--no-assoc")
             o.no_assoc = true;
         else if (a == L"--remove-data")
@@ -1250,6 +1256,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         const bool ok = install_product(dir, !g_opt.no_shortcuts, !g_opt.no_shortcuts,
                                         !g_opt.no_assoc, !g_opt.no_system && g_opt.elevated,
                                         status, error);
+        if (ok && g_opt.relaunch)
+            launch_app_unelevated(join_ws(dir, L"LightMusic.exe"));
         return ok ? 0 : 1;
     }
 

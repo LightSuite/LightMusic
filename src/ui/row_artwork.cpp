@@ -29,7 +29,7 @@ AlphaBlendFn alpha_blend_fn()
 RowArtwork::RowArtwork()
 {
     const unsigned hw = std::thread::hardware_concurrency();
-    const unsigned count = std::clamp(hw == 0 ? 2u : hw, 2u, 4u);
+    const unsigned count = std::clamp(hw == 0 ? 4u : hw, 4u, 8u);
     workers_.reserve(count);
     for (unsigned i = 0; i < count; ++i)
         workers_.emplace_back([this]() { worker_main(); });

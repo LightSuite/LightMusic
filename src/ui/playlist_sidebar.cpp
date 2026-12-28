@@ -14,24 +14,42 @@
 
 namespace {
 
-void paint_liked_check(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
-                       const RECT& area)
-{
-    const int size = std::min<int>(canvas.s(16), static_cast<int>(area.bottom - area.top));
-    if (size <= 0)
-        return;
-    const int left = (area.left + area.right - size) / 2;
-    const int top = (area.top + area.bottom - size) / 2;
-    canvas.round_fill(left, top, left + size, top + size, size / 2, theme.accent);
-    RECT ir{ left, top, left + size, top + size };
-    canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER, theme.on_accent);
-}
-
 void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int phase)
 {
     // Shared 3-bar indicator (row_paint.h): sidebar marker and queue rows
     // use the exact same glyph.
     paint_eq_bars(canvas, theme, area, phase);
+}
+
+// Add-to-queue glyph: list lines with an arrow, intentionally distinct from
+// the transport panel's queue glyph. Drawn in a 20x20 logical box inside the
+// button rect so the ink stays 20px logical (canvas.s scales with DPI).
+void paint_add_to_queue_icon(Canvas& canvas, COLORREF color, const RECT& button)
+{
+    const int size = std::min(canvas.s(20), static_cast<int>(
+                                               std::min(button.right - button.left,
+                                                        button.bottom - button.top)));
+    if (size <= 0)
+        return;
+    const int left = (button.left + button.right - size) / 2;
+    const int top = (button.top + button.bottom - size) / 2;
+    auto X = [&](int logical) { return left + MulDiv(logical, size, 20); };
+    auto Y = [&](int logical) { return top + MulDiv(logical, size, 20); };
+    const int stroke = std::max(1, MulDiv(2, size, 20));
+    auto hline = [&](int x0, int x1, int y) {
+        canvas.fill_rect(X(x0), Y(y) - stroke / 2, X(x1), Y(y) + stroke / 2 + (stroke & 1),
+                         color);
+    };
+    hline(1, 11, 4);
+    hline(1, 7, 10);
+    hline(1, 11, 16);
+    hline(8, 16, 10);
+    // Arrow head pointing right at x=14..19.
+    for (int dy = -4; dy <= 4; ++dy) {
+        const int len = 4 - std::abs(dy);
+        canvas.fill_rect(X(15), Y(10 + dy) - stroke / 2, X(15 + len + 1),
+                         Y(10 + dy) + stroke / 2 + (stroke & 1), color);
+    }
 }
 
 } // namespace
@@ -156,7 +174,8 @@ void PlaylistSidebar::relayout()
     const int like_anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
                             : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
                                                                              : -1;
-    const int like_spacer = like_anchor >= 0 ? sy(28) : 0;
+    const int like_spacer =
+        like_anchor >= 0 ? MulDiv(kActionColumnLogical, dpi_, 96) : 0;
     const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96);
     const int avail = right - left - like_spacer;
     if (avail <= 0)
@@ -428,9 +447,7 @@ void PlaylistSidebar::resize_column_to_px(int column, int pixel_width)
                             : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
                                                                              : -1;
     const int like_spacer =
-        like_anchor >= 0
-            ? std::max(1, static_cast<int>(std::lround(28.0 * font_scale_ * dpi_ / 96.0)))
-            : 0;
+        like_anchor >= 0 ? MulDiv(kActionColumnLogical, dpi_, 96) : 0;
     const int right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96) - like_spacer;
     const int avail = std::max(1, right - left);
     auto sy = [this](int logical) {
@@ -578,9 +595,10 @@ RECT PlaylistSidebar::compact_like_rect(int queue_row, const QueueRowModel& mode
     return display_like_rect(di, model);
 }
 
-// Single geometry source for the Liked anchor of any display row (queue or
-// autoplay): paint and hit-testing both go through here.
-RECT PlaylistSidebar::display_like_rect(int display_row, const QueueRowModel& model) const
+// Single geometry source for the fixed action column and its buttons (paint
+// and hit-testing both go through these helpers).
+RECT PlaylistSidebar::display_action_column_rect(int display_row,
+                                                 const QueueRowModel& model) const
 {
     const RECT rows = rows_rect();
     if (display_row < 0 || row_h_ <= 0)
@@ -593,51 +611,79 @@ RECT PlaylistSidebar::display_like_rect(int display_row, const QueueRowModel& mo
     const int row_h = row_height_at(display_row);
     if (y0 < rows.top || y0 + row_h > rows.bottom)
         return RECT{};
-    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
+    auto A = [this](int logical) { return MulDiv(logical, dpi_, 96); };
     auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
-    int right;
-    int size;
+    const bool narrow = !full_mode_ && (bounds_.right - bounds_.left) < S(250);
+    int right = 0;
     if (full_mode_) {
-        size = std::max(1, static_cast<int>(std::lround(20.0 * scale)));
-        // Fixed anchor, same rule as TrackList: 8px (scaled) left of the
-        // Duration column (else Format); no anchor -> right-edge fallback.
         const int anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
                            : (columns_mask_ & (1u << FCOL_FORMAT)) != 0   ? FCOL_FORMAT
                                                                            : -1;
-        if (anchor >= 0 && full_cols_[anchor].right > full_cols_[anchor].left) {
-            right = full_cols_[anchor].left -
-                    std::max(1, static_cast<int>(std::lround(8.0 * scale)));
-        } else {
-            const int gutter_left = bounds_.right - gutter_;
-            right = gutter_left - MulDiv(14, dpi_, 96);
-        }
+        if (anchor >= 0 && full_cols_[anchor].right > full_cols_[anchor].left)
+            right = full_cols_[anchor].left;
+        else
+            right = bounds_.right - gutter_ - S(4);
+    } else if (narrow) {
+        right = rows.right - gutter_ - S(8);
     } else {
-        // Same geometry as the compact paint path (canvas.s == MulDiv units):
-        // box right edge 6px left of the duration rect, 16px glyph centered.
         const int content_right = rows.right - gutter_ - S(4);
         const int dur_right = content_right - S(8);
         const int dur_left = dur_right - S(40);
-        size = S(16);
-        if (size <= 0)
-            return RECT{};
-        right = dur_left - S(6);
+        right = dur_left;
     }
-    const int left = right - size;
-    const int top = y0 + (row_h - size) / 2;
-    return RECT{ left, top, right, top + size };
+    const int width = A(kActionColumnLogical);
+    return RECT{ right - width, y0, right, y0 + row_h };
+}
+
+RECT PlaylistSidebar::display_action_button_rect(int display_row, bool add,
+                                                 const QueueRowModel& model) const
+{
+    const RECT col = display_action_column_rect(display_row, model);
+    if (col.right <= col.left || col.bottom <= col.top)
+        return RECT{};
+    auto A = [this](int logical) { return MulDiv(logical, dpi_, 96); };
+    const int btn = A(kActionButtonLogical);
+    const int gap = A(kActionGapLogical);
+    const int margin = A(kActionGapLogical);
+    const int save_right = col.right - margin;
+    const int right = add ? save_right - btn - gap : save_right;
+    const int left = right - btn;
+    const int mid = (col.top + col.bottom) / 2;
+    const int top = mid - btn / 2;
+    return RECT{ left, top, right, top + btn };
+}
+
+int PlaylistSidebar::display_index_for_autoplay(int autoplay_index) const
+{
+    for (int i = 0; i < static_cast<int>(display_rows_.size()); ++i) {
+        if (display_rows_[static_cast<size_t>(i)].autoplay_index == autoplay_index)
+            return i;
+    }
+    return -1;
+}
+
+RECT PlaylistSidebar::display_like_rect(int display_row, const QueueRowModel& model) const
+{
+    return display_action_button_rect(display_row, false, model);
 }
 
 RECT PlaylistSidebar::display_add_rect(int display_row, const QueueRowModel& model) const
 {
-    const RECT like = display_like_rect(display_row, model);
-    if (like.right <= like.left)
-        return RECT{};
-    const double scale = static_cast<double>(dpi_) * font_scale_ / 96.0;
-    const int gap = full_mode_ ? std::max(1, static_cast<int>(std::lround(8.0 * scale)))
-                               : MulDiv(6, dpi_, 96);
-    const int size = like.bottom - like.top;
-    const int right = like.left - gap;
-    return RECT{ right - size, like.top, right, like.bottom };
+    return display_action_button_rect(display_row, true, model);
+}
+
+RECT PlaylistSidebar::autoplay_like_rect(int autoplay_index,
+                                         const QueueRowModel& model) const
+{
+    const int di = display_index_for_autoplay(autoplay_index);
+    return di >= 0 ? display_like_rect(di, model) : RECT{};
+}
+
+RECT PlaylistSidebar::autoplay_add_rect(int autoplay_index,
+                                        const QueueRowModel& model) const
+{
+    const int di = display_index_for_autoplay(autoplay_index);
+    return di >= 0 ? display_add_rect(di, model) : RECT{};
 }
 
 int PlaylistSidebar::autoplay_like_button_at(POINT pt, const QueueRowModel& model) const
@@ -676,6 +722,43 @@ int PlaylistSidebar::autoplay_add_button_at(POINT pt, const QueueRowModel& model
         pt.y < b.bottom)
         return dr.autoplay_index;
     return -1;
+}
+
+void PlaylistSidebar::set_hover_action(ActionButton button, int row, bool autoplay)
+{
+    hover_action_ = button;
+    hover_action_row_ = row;
+    hover_action_autoplay_ = autoplay;
+}
+
+RECT PlaylistSidebar::hover_action_rect(const QueueRowModel& model) const
+{
+    if (hover_action_ == ActionButton::None || hover_action_row_ < 0)
+        return RECT{};
+    if (hover_action_autoplay_) {
+        return hover_action_ == ActionButton::AddToQueue
+                   ? autoplay_add_rect(hover_action_row_, model)
+                   : autoplay_like_rect(hover_action_row_, model);
+    }
+    if (hover_action_ != ActionButton::Save)
+        return RECT{};
+    const int di = display_index_for_queue(hover_action_row_);
+    return di >= 0 ? display_like_rect(di, model) : RECT{};
+}
+
+std::wstring PlaylistSidebar::hover_action_tooltip(const QueueRowModel& model) const
+{
+    if (hover_action_ == ActionButton::AddToQueue)
+        return L"Add to queue";
+    if (hover_action_ != ActionButton::Save || hover_action_row_ < 0)
+        return std::wstring();
+    bool liked = false;
+    if (hover_action_autoplay_) {
+        liked = model.autoplay_row_is_liked(static_cast<size_t>(hover_action_row_));
+    } else {
+        liked = model.queue_row_is_liked(static_cast<size_t>(hover_action_row_));
+    }
+    return liked ? L"Save to playlist" : L"Save to Liked Songs";
 }
 
 RECT PlaylistSidebar::like_rect(int queue_row, const QueueRowModel& model) const
@@ -1197,6 +1280,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     autoplay_switch_rect_ = RECT{};
     autoplay_header_rect_ = RECT{};
     auto S = [&canvas](int v) { return canvas.s(v); };
+    const bool narrow = !full_mode_ && (bounds_.right - bounds_.left) < S(250);
     const RECT header = header_rect();
     const RECT rows = rows_rect();
 
@@ -1269,7 +1353,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         // generic "Queue" label only for untitled contexts (both modes).
         // Counts (tracks · recommended) sit on a second line as a subtitle.
         const std::wstring header_label =
-            !queue_title_.empty() ? queue_title_ : std::wstring(L"Queue");
+            narrow ? std::wstring(L"Queue")
+                   : (!queue_title_.empty() ? queue_title_ : std::wstring(L"Queue"));
         const SIZE title_sz = canvas.text_size(fonts.section, header_label);
         const int text_right = std::max(left + S(20), meta_right - S(8));
         RECT tr{ left, header.top,
@@ -1277,21 +1362,25 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                  header.bottom };
         title_rect_ = tr;
         const int mid = (header.top + header.bottom) / 2;
-        RECT label_r{ left, header.top + S(5), text_right, mid + S(2) };
+        RECT label_r{ left, narrow ? header.top : header.top + S(5), text_right,
+                      narrow ? header.bottom : mid + S(2) };
         canvas.text(fonts.section, header_label, label_r, DT_LEFT | DT_END_ELLIPSIS,
                     theme.accent);
 
-        std::wstring count_text =
-            format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
-        if (count > 0)
-            count_text += L" \u00B7 " + format_total_duration(queue_duration);
-        if (autoplay_n > 0)
-            count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
-                          L" recommended";
-        RECT sr{ left, mid, text_right, header.bottom - S(5) };
+        std::wstring count_text;
+        if (!narrow) {
+            count_text =
+                format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
+            if (count > 0)
+                count_text += L" \u00B7 " + format_total_duration(queue_duration);
+            if (autoplay_n > 0)
+                count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
+                              L" recommended";
+        }
+        RECT sr = narrow ? RECT{} : RECT{ left, mid, text_right, header.bottom - S(5) };
         subtitle_rect_ = sr;
         subtitle_text_ = count_text;
-        if (sr.right - sr.left > S(28))
+        if (!narrow && sr.right - sr.left > S(28))
             canvas.text(fonts.small, count_text, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
 
         if (header_action_rect_.right > header_action_rect_.left) {
@@ -1334,11 +1423,14 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         RECT tr{ cx - half, cy - S(42), cx + half, cy - S(18) };
         canvas.text(fonts.body_strong, L"Playlist is empty", tr, DT_CENTER | DT_END_ELLIPSIS,
                     theme.text);
-        RECT h1{ cx - half, cy - S(10), cx + half, cy + S(10) };
-        canvas.text(fonts.small, L"Double-click a track or right-click >", h1,
-                    DT_CENTER | DT_END_ELLIPSIS, theme.text2);
-        RECT h2{ cx - half, cy + S(10), cx + half, cy + S(30) };
-        canvas.text(fonts.small, L"Add to Queue", h2, DT_CENTER | DT_END_ELLIPSIS, theme.text2);
+        if (!narrow) {
+            RECT h1{ cx - half, cy - S(10), cx + half, cy + S(10) };
+            canvas.text(fonts.small, L"Double-click a track or right-click >", h1,
+                        DT_CENTER | DT_END_ELLIPSIS, theme.text2);
+            RECT h2{ cx - half, cy + S(10), cx + half, cy + S(30) };
+            canvas.text(fonts.small, L"Add to Queue", h2, DT_CENTER | DT_END_ELLIPSIS,
+                        theme.text2);
+        }
         return;
     }
 
@@ -1354,6 +1446,46 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     std::wstring scratch_title;
     wchar_t buf_number[24];
     wchar_t buf_ext[16];
+
+    auto paint_action_button = [&](const RECT& b, bool hovered, bool saved, bool add_to_queue) {
+        if (b.right <= b.left || b.bottom <= b.top)
+            return;
+        if (hovered)
+            canvas.round_fill(b.left, b.top, b.right, b.bottom, S(ui_metrics::kRadiusSmall),
+                              style_selected_focus_card(theme));
+        // Same 20px circular mark style/size as the main track list's Liked
+        // widget (accent circle + check; ring circle + plus/queue-add).
+        const int sz =
+            std::max(1, static_cast<int>(std::lround(20.0 * font_scale_ * dpi_ / 96.0)));
+        const int cx = (b.left + b.right) / 2;
+        const int cy = (b.top + b.bottom) / 2;
+        const RECT mark{ cx - sz / 2, cy - sz / 2, cx + sz / 2, cy + sz / 2 };
+        if (saved) {
+            const COLORREF fill = hovered ? style_accent_hover(theme) : theme.accent;
+            canvas.round_fill(mark.left, mark.top, mark.right, mark.bottom,
+                              std::max(1, sz / 2), fill);
+            RECT ir = mark;
+            ir.top += canvas.s(1);
+            canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER, theme.on_accent);
+        } else {
+            const COLORREF edge =
+                blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
+            const COLORREF fill =
+                blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
+            canvas.ring(mark.left, mark.top, mark.right, mark.bottom, std::max(1, sz / 2),
+                        std::max(1, canvas.s(1)), edge, fill);
+            if (add_to_queue) {
+                const int inset = std::max(2, MulDiv(5, sz, 20));
+                const RECT icon{ mark.left + inset, mark.top + inset,
+                                 mark.right - inset, mark.bottom - inset };
+                paint_add_to_queue_icon(canvas, hovered ? theme.text : theme.text2, icon);
+            } else {
+                RECT ir = mark;
+                ir.top += canvas.s(1);
+                canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
+            }
+        }
+    };
 
     int y = static_cast<int>(rows.top);
     for (int d = first; d < total && y < rows.bottom; ++d) {
@@ -1405,7 +1537,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 const int text_right = chev.left - S(2);
                 RECT tr{ text_left, y0 + S(8), text_right, mid + S(3) };
                 RECT sr{ text_left, mid - S(1), text_right, y1 - S(7) };
-                if (tr.right > tr.left) {
+                if (!narrow && tr.right > tr.left) {
                     canvas.text(fonts.body_strong, L"Recommended for you", tr,
                                 DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
                     canvas.text(fonts.small,
@@ -1555,47 +1687,17 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 autoplay_row
                     ? model.autoplay_row_is_liked(static_cast<size_t>(autoplay_index))
                     : (!pending_row && model.queue_row_is_liked(static_cast<size_t>(r)));
-            if (liked || is_hover) {
-                const RECT b =
-                    autoplay_row ? display_like_rect(d, model) : full_like_rect(r, model);
-                if (b.right > b.left) {
-                    const int radius = static_cast<int>(b.bottom - b.top) / 2;
-                    if (liked) {
-                        const COLORREF fill = is_hover ? style_accent_hover(theme) : theme.accent;
-                        canvas.round_fill(b.left, b.top, b.right, b.bottom, radius, fill);
-                        RECT ir = b;
-                        ir.top += canvas.s(1);
-                        canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER,
-                                    theme.on_accent);
-                    } else {
-                        const COLORREF edge =
-                            blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
-                        const COLORREF fill =
-                            blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
-                        canvas.ring(b.left, b.top, b.right, b.bottom, radius,
-                                    std::max(1, canvas.s(1)), edge, fill);
-                        RECT ir = b;
-                        ir.top += canvas.s(1);
-                        canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
-                    }
-                }
-            }
-            if (autoplay_row && is_hover) {
-                // Hover-only Add-to-Queue icon, left of the Liked anchor.
-                const RECT b = display_add_rect(d, model);
-                if (b.right > b.left) {
-                    const int radius = static_cast<int>(b.bottom - b.top) / 2;
-                    const COLORREF edge =
-                        blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
-                    const COLORREF fill =
-                        blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
-                    canvas.ring(b.left, b.top, b.right, b.bottom, radius,
-                                std::max(1, canvas.s(1)), edge, fill);
-                    RECT ir = b;
-                    ir.top += canvas.s(1);
-                    canvas.text(fonts.icons_small, glyph::kQueue, ir, DT_CENTER, theme.text2);
-                }
-            }
+            const int action_row = autoplay_row ? autoplay_index : r;
+            const bool save_hover = hover_action_ == ActionButton::Save &&
+                                    hover_action_autoplay_ == autoplay_row &&
+                                    hover_action_row_ == action_row;
+            const bool add_hover = hover_action_ == ActionButton::AddToQueue &&
+                                   hover_action_autoplay_ && autoplay_row &&
+                                   hover_action_row_ == autoplay_index;
+            if (liked || is_hover)
+                paint_action_button(display_like_rect(d, model), save_hover, liked, false);
+            if (autoplay_row && is_hover)
+                paint_action_button(display_add_rect(d, model), add_hover, false, true);
             continue;
         }
 
@@ -1622,77 +1724,56 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         const int dur_w = S(40);
         const int dur_right = content_right - pad;
         RECT dr{ dur_right - dur_w, y0, dur_right, y1 };
-        canvas.text(fonts.small, display_duration, dr, DT_RIGHT, theme.text2);
-
-        const int mid_left = num_left + num_w + S(6);
+        const RECT action_col = display_action_column_rect(d, model);
+        if (!narrow) {
+            canvas.text(fonts.small, display_duration, dr, DT_RIGHT, theme.text2);
+            const int mid_left = num_left + num_w + S(6);
+            // Fixed 88px action column before Duration: both queue and
+            // recommended rows clip the title at the same x.
+            const int mid_right =
+                (action_col.right > action_col.left ? action_col.left : dr.left) - S(4);
+            const int mid_w = mid_right - mid_left;
+            if (mid_w >= S(24)) {
+                if (display_artist.empty()) {
+                    // No subtitle: the title is vertically centered in the row.
+                    RECT title_rect{ mid_left, y0 + S(4), mid_right, y1 - S(4) };
+                    canvas.text(fonts.body_strong, *title, title_rect,
+                                DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
+                                title_color);
+                } else {
+                    const int mid = y0 + (y1 - y0) / 2;
+                    RECT title_rect{ mid_left, y0 + S(4), mid_right, mid + S(2) };
+                    canvas.text(fonts.body_strong, *title, title_rect,
+                                DT_LEFT | DT_END_ELLIPSIS, title_color);
+                    RECT artist_rect{ mid_left, mid - S(1), mid_right, y1 - S(4) };
+                    canvas.text(fonts.small, display_artist, artist_rect,
+                                DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+                }
+            }
+        } else if (autoplay_row) {
+            // Narrow queue: no title/artist/duration; keep an icon marker
+            // (queue rows keep their number / playing bars at the left).
+            const int icon_right = action_col.right > action_col.left ? action_col.left
+                                                                       : content_right;
+            RECT gr{ content_left, y0, std::max<LONG>(content_left, icon_right), y1 };
+            canvas.text(fonts.icons_large, glyph::kMusicNote, gr, DT_CENTER,
+                        is_hover ? theme.text : theme.text2);
+        }
         const bool liked =
             autoplay_row
                 ? model.autoplay_row_is_liked(static_cast<size_t>(autoplay_index))
                 : (!pending_row && model.queue_row_is_liked(static_cast<size_t>(r)));
-        const int check_sz = S(16);
-        // Fixed anchor before the duration text: the box is reserved on
-        // every row (titles end before it); check when liked, hover "+"
-        // otherwise. Same geometry as compact_like_rect hit-testing.
-        const RECT like_box{ dr.left - S(6) - check_sz, y0, dr.left - S(6), y1 };
-        // Autoplay rows reserve the hover Add-to-Queue box left of Liked.
-        const RECT add_box{ like_box.left - S(6) - check_sz, y0, like_box.left - S(6), y1 };
-        int mid_right = (autoplay_row ? add_box.left : like_box.left) - S(4);
-        if (liked) {
-            paint_liked_check(canvas, theme, fonts, like_box);
-        } else if (is_hover) {
-            const int size = std::min(check_sz, y1 - y0);
-            if (size > 0) {
-                const int l = (like_box.left + like_box.right - size) / 2;
-                const int t = (like_box.top + like_box.bottom - size) / 2;
-                const RECT b{ l, t, l + size, t + size };
-                const COLORREF edge =
-                    blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
-                const COLORREF fill =
-                    blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
-                canvas.ring(b.left, b.top, b.right, b.bottom, size / 2,
-                            std::max(1, canvas.s(1)), edge, fill);
-                RECT ir = b;
-                ir.top += canvas.s(1);
-                canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
-            }
-        }
-        if (autoplay_row && is_hover) {
-            // Hover-only Add-to-Queue icon, left of the Liked anchor.
-            const int size = std::min(check_sz, y1 - y0);
-            if (size > 0) {
-                const int l = (add_box.left + add_box.right - size) / 2;
-                const int t = (add_box.top + add_box.bottom - size) / 2;
-                const RECT b{ l, t, l + size, t + size };
-                const COLORREF edge =
-                    blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
-                const COLORREF fill =
-                    blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
-                canvas.ring(b.left, b.top, b.right, b.bottom, size / 2,
-                            std::max(1, canvas.s(1)), edge, fill);
-                RECT ir = b;
-                ir.top += canvas.s(1);
-                canvas.text(fonts.icons_small, glyph::kQueue, ir, DT_CENTER, theme.text2);
-            }
-        }
-        const int mid_w = mid_right - mid_left;
-        if (mid_w < S(24))
-            continue;
-
-        if (display_artist.empty()) {
-            // No subtitle: the title is vertically centered in the row.
-            RECT title_rect{ mid_left, y0 + S(4), mid_right, y1 - S(4) };
-            canvas.text(fonts.body_strong, *title, title_rect,
-                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
-                        title_color);
-        } else {
-            const int mid = y0 + (y1 - y0) / 2;
-            RECT title_rect{ mid_left, y0 + S(4), mid_right, mid + S(2) };
-            canvas.text(fonts.body_strong, *title, title_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        title_color);
-            RECT artist_rect{ mid_left, mid - S(1), mid_right, y1 - S(4) };
-            canvas.text(fonts.small, display_artist, artist_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text2);
-        }
+        const int action_row = autoplay_row ? autoplay_index : r;
+        const bool save_hover = hover_action_ == ActionButton::Save &&
+                                hover_action_autoplay_ == autoplay_row &&
+                                hover_action_row_ == action_row;
+        const bool add_hover = hover_action_ == ActionButton::AddToQueue &&
+                               hover_action_autoplay_ && autoplay_row &&
+                               hover_action_row_ == autoplay_index;
+        if (liked || is_hover)
+            paint_action_button(display_like_rect(d, model), save_hover, liked, false);
+        if (autoplay_row && is_hover)
+            paint_action_button(display_add_rect(d, model), add_hover, false, true);
     }
 
     // Drag-reorder insertion line.

@@ -27,7 +27,21 @@ struct SidebarSelection {
     size_t last_index = 0;
 };
 
-enum class SidebarSection { Playlists, Folders, MyYouTube, Countries, Categories, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
+inline bool operator==(const SidebarSelection& a, const SidebarSelection& b)
+{
+    return a.kind == b.kind && a.root == b.root && a.child == b.child &&
+           a.playlist == b.playlist && a.youtube == b.youtube &&
+           a.smart_kind == b.smart_kind && a.smart_name == b.smart_name &&
+           a.smart_artist == b.smart_artist && a.last_source == b.last_source &&
+           a.last_index == b.last_index;
+}
+
+inline bool operator!=(const SidebarSelection& a, const SidebarSelection& b)
+{
+    return !(a == b);
+}
+
+enum class SidebarSection { Library, Playlists, Folders, MyYouTube, MyRadios, RecentRadio, RecentYouTube, Countries, Categories, Favs, FavsMtv, FavsTatw, FavsNumetal, FavsPop, FavsDnb, FavsLiquid };
 // Section subtrees with a right-click Expand/Collapse All menu.
 enum class SidebarTree { Folders, Countries, Categories, Favs };
 enum class SidebarTab { Local, Radio, YouTube };
@@ -37,6 +51,9 @@ struct SidebarHit {
         None,
         AllTracks,
         AddFolder,
+        LibraryHeader,
+        MyRadiosHeader,
+        RecentHeader,
         Root,
         Child,
         CountriesHeader,
@@ -191,6 +208,7 @@ public:
 
     bool is_section_expanded(SidebarSection section) const;
     void toggle_section(SidebarSection section);
+    bool is_radio_group_expanded(int group) const;
 
     bool is_expanded(size_t root) const;
     void toggle_expanded(size_t root);
@@ -343,6 +361,10 @@ private:
     // Stored playlist with no sidebar row (legacy "LightMusic Favs" list,
     // replaced by the section above); its data stays in the store.
     int youtube_hidden_index_ = -1;
+    bool library_expanded_ = true; // LIBRARY section
+    bool my_radios_expanded_ = true; // MY RADIOS section
+    bool recent_radio_expanded_ = false; // Radio RECENT section (collapsed until user expands)
+    bool recent_youtube_expanded_ = false; // YouTube RECENT section (collapsed until user expands)
     bool countries_expanded_ = false; // COUNTRIES section (collapsed by default)
     bool categories_expanded_ = false; // CATEGORIES section (collapsed by default)
     bool youtube_expanded_ = true; // MY YOUTUBE section

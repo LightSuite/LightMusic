@@ -37,3 +37,4 @@ void run_assoc_hash_tests();
 void run_cue_tests();
 void run_track_list_tests();
 void run_playlist_scroll_tests();
+void run_update_tests();

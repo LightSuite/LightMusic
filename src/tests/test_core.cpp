@@ -1179,6 +1179,23 @@ void test_settings()
         CHECK(round.youtube_last_playlist_searches ==
               with_history.youtube_last_playlist_searches);
         CHECK(round.radio_last_searches == with_history.radio_last_searches);
+        AppSettings with_radio;
+        with_radio.user_radios = {
+            UserRadio{ L"Jazz FM", L"https://stream.example/jazz", L"mp3",
+                       L"https://img.example/jazz.png", L"https://jazz.example/" },
+            UserRadio{ L"Old FM", L"https://stream.example/old", L"aac", L"" },
+        };
+        const AppSettings radio_round = settings_from_ini(settings_to_ini(with_radio));
+        CHECK_EQ(radio_round.user_radios.size(), size_t{2});
+        CHECK_EQ(radio_round.user_radios[0].favicon,
+                 std::wstring(L"https://img.example/jazz.png"));
+        CHECK_EQ(radio_round.user_radios[0].homepage, std::wstring(L"https://jazz.example/"));
+        CHECK(radio_round.user_radios[1].favicon.empty());
+        CHECK(radio_round.user_radios[1].homepage.empty());
+        CHECK_EQ(radio_round.user_radios[1].format, std::wstring(L"aac"));
+        CHECK_EQ(settings_from_ini(L"radio=mp3\tLegacy FM\thttps://stream.example/legacy\n")
+                     .user_radios.size(),
+                 size_t{1});
         // Renamed entries: label<tab>query storage, legacy plain entries,
         // query-based find/push, INI round-trip, removal.
         {

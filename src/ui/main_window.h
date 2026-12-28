@@ -204,6 +204,16 @@ private:
     bool playlist_visible() const;
     void sync_sidebar();
     bool sidebar_playlist_protected(bool youtube, size_t index) const;
+    // Single sidebar -> main -> playback dispatch path for every tab.
+    // Row kinds: A playable collection, B content-only, C expand/collapse
+    // group, D station.
+    enum class SidebarRowKind { None, Playable, ContentOnly, Group, Station };
+    SidebarRowKind classify_sidebar_row(const SidebarHit& hit) const;
+    void activate_sidebar_row(const SidebarHit& hit, bool double_click);
+    void open_sidebar_row(const SidebarHit& hit);
+    void play_sidebar_row_all(const SidebarHit& hit);
+    void toggle_sidebar_group(const SidebarHit& hit);
+    void expand_collapse_sidebar_row(const SidebarHit& hit, bool expand);
     void clear_sidebar_playlist_selection();
     // MUSIC FOLDERS multi-selection (hold-drag / Ctrl / Shift) for batch
     // Play / Add to Queue from the folder context menu.
@@ -446,6 +456,8 @@ private:
     int sidebar_playlist_drag_from_ = -1;
     int sidebar_playlist_drag_drop_ = -1;
     int active_radio_station_ = -1; // sidebar station row last opened
+    bool sidebar_key_active_ = false; // keyboard acts on the last sidebar row
+    SidebarHit sidebar_key_hit_;
     bool sidebar_playlist_anchor_valid_ = false;
     bool sidebar_playlist_anchor_youtube_ = false;
     size_t sidebar_playlist_anchor_index_ = 0;

@@ -1061,6 +1061,9 @@ void test_cache(const fs::path& dir, bool com_owned)
         CHECK(!negative);
         CHECK(yt_cache.lookup_cached_for_path(L"youtubepl:OLAK5uy_abc", 64, negative) == nullptr);
         CHECK(!negative);
+        CHECK(yt_cache.lookup_cached_for_path(L"radioart:https://img.example/logo.png", 64,
+                                              negative) == nullptr);
+        CHECK(!negative);
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
         bmi.bmiHeader.biWidth = 4;
