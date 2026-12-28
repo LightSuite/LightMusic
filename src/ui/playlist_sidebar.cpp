@@ -1254,27 +1254,29 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                                                                  : clear_rect_.left;
         // Queue context name as the header title (playlist/group name);
         // generic "Queue" label only for untitled contexts (both modes).
+        // Counts (tracks · recommended) sit on a second line as a subtitle.
         const std::wstring header_label =
             !queue_title_.empty() ? queue_title_ : std::wstring(L"Queue");
         const SIZE title_sz = canvas.text_size(fonts.section, header_label);
+        const int text_right = std::max(left + S(20), meta_right - S(8));
         RECT tr{ left, header.top,
-                 std::min(left + static_cast<int>(title_sz.cx) + S(4),
-                          std::max(left + S(40), meta_right)),
+                 std::min(left + static_cast<int>(title_sz.cx) + S(4), text_right),
                  header.bottom };
         title_rect_ = tr;
-        canvas.text(fonts.section, header_label, tr, DT_LEFT | DT_END_ELLIPSIS, theme.accent);
+        const int mid = (header.top + header.bottom) / 2;
+        RECT label_r{ left, header.top + S(5), text_right, mid + S(2) };
+        canvas.text(fonts.section, header_label, label_r, DT_LEFT | DT_END_ELLIPSIS,
+                    theme.accent);
 
         std::wstring count_text =
             format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
         if (autoplay_n > 0)
             count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
                           L" recommended";
-        const int count_left = tr.right + S(6);
-        const int count_right = meta_right - S(8);
-        if (count_right - count_left > S(28)) {
-            RECT cr{ count_left, header.top, count_right, header.bottom };
-            canvas.text(fonts.small, count_text, cr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-        }
+        RECT sr{ left, mid, text_right, header.bottom - S(5) };
+        subtitle_rect_ = sr;
+        if (sr.right - sr.left > S(28))
+            canvas.text(fonts.small, count_text, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
 
         if (header_action_rect_.right > header_action_rect_.left) {
             paint_neutral_button(canvas, theme, fonts.button, header_action_rect_,

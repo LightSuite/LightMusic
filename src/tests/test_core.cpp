@@ -1256,6 +1256,7 @@ void test_settings()
         CHECK_EQ(tab_index_for_kind(TabViewKind::YTPreview), 2);
         CHECK_EQ(tab_index_for_kind(TabViewKind::YTSongsSearch), 2);
         CHECK_EQ(tab_index_for_kind(TabViewKind::YTPlaylistsSearch), 2);
+        CHECK_EQ(tab_index_for_kind(TabViewKind::Recommended), 2);
         CHECK(decide_tab_restore(true, true, 2, 2) == TabRestoreAction::RestoreMemory);
         CHECK(decide_tab_restore(true, false, 0, 1) == TabRestoreAction::RestoreMemory);
         CHECK(decide_tab_restore(false, true, 2, 2) ==

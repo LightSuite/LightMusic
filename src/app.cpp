@@ -315,6 +315,8 @@ const std::vector<Track>& App::active_tracks() const
         return youtube_library_.tracks();
     if (view_mode_ == ViewMode::YouTubeSearch)
         return youtube_search_tracks_;
+    if (view_mode_ == ViewMode::Recommended)
+        return recommended_view_tracks_;
     return library_.tracks();
 }
 
@@ -326,7 +328,8 @@ std::shared_ptr<const std::vector<Track>> App::active_snapshot() const
         return smart_library_.snapshot();
     if (view_mode_ == ViewMode::YouTubePlaylist)
         return youtube_library_.snapshot();
-    if (view_mode_ == ViewMode::YouTubeSearch || view_mode_ == ViewMode::RadioSearch)
+    if (view_mode_ == ViewMode::YouTubeSearch || view_mode_ == ViewMode::RadioSearch ||
+        view_mode_ == ViewMode::Recommended)
         return nullptr;
     return library_.snapshot();
 }
@@ -1863,6 +1866,9 @@ TabViewMemory App::capture_current_view() const
         memory.query = youtube_query_;
         memory.search_kind = static_cast<int>(youtube_search_kind_);
         break;
+    case ViewMode::Recommended:
+        memory.kind = TabViewKind::Recommended;
+        break;
     }
     // Display name of the collection (queue header "Queue · <name>").
     switch (memory.kind) {
@@ -1924,6 +1930,9 @@ TabViewMemory App::capture_current_view() const
                                   : L"YouTube Playlists")
                            : L"YouTube: " + memory.query;
         break;
+    case TabViewKind::Recommended:
+        memory.title = L"Recommended for you";
+        break;
     case TabViewKind::None:
         break;
     }
@@ -1963,6 +1972,8 @@ SidebarSelection App::derive_origin_selection(const TabViewMemory& memory) const
         break;
     case TabViewKind::CollectionList:
         break; // collection lists are not queue origins
+    case TabViewKind::Recommended:
+        break; // transient recommendation view is not a sidebar origin
     case TabViewKind::RadioCatalog:
         sel.kind = SidebarSelection::RadioDefault;
         sel.root = 0;
@@ -2103,6 +2114,9 @@ bool App::restore_view_memory(const TabViewMemory& memory)
             return false;
         open_youtube_playlist(memory.playlist_index);
         break;
+    case TabViewKind::Recommended:
+        open_recommended_view();
+        break;
     case TabViewKind::YTPreview:
         youtube_preview_playlist_ = memory.preview_playlist;
         youtube_preview_ = true;
@@ -2176,6 +2190,8 @@ bool App::origin_view_resolvable(const TabViewMemory& memory) const
         // Only the cached in-memory results of the same query/kind.
         return youtube_query_ == memory.query && !memory.query.empty() &&
                static_cast<int>(youtube_search_kind_) == memory.search_kind;
+    case TabViewKind::Recommended:
+        return !recommended_view_tracks_.empty();
     case TabViewKind::AllTracks:
     case TabViewKind::Folder:
     case TabViewKind::SmartList:
@@ -2214,6 +2230,13 @@ bool App::restore_queue_origin_view()
     if (!has_queue_origin_ || !origin_view_resolvable(queue_origin_view_))
         return false;
     return restore_view_memory(queue_origin_view_);
+}
+
+bool App::current_belongs_to_recommendations() const
+{
+    const Track* current = queue_.current();
+    return current && !autoplay_current_path_.empty() &&
+           current->path == autoplay_current_path_;
 }
 
 void App::switch_view(ViewStateSpec spec)
@@ -2300,6 +2323,37 @@ void App::recompute_view()
         visible_.reserve(shown);
         for (uint32_t i = 0; i < shown; ++i)
             visible_.push_back(i);
+        displayed_count_ = visible_.size();
+        update_current_row();
+        return;
+    }
+    if (view_mode_ == ViewMode::Recommended) {
+        recommended_view_tracks_.clear();
+        if (const Track* current = queue_.current())
+            recommended_view_tracks_.push_back(*current);
+        for (const Track& rec : recommended_) {
+            if (!recommended_view_tracks_.empty() &&
+                recommended_view_tracks_.front().path == rec.path)
+                continue;
+            recommended_view_tracks_.push_back(rec);
+        }
+        view_title_ = L"Recommended for you";
+        const std::wstring needle = text_fold_key(filter_text_);
+        visible_.reserve(recommended_view_tracks_.size());
+        for (uint32_t i = 0; i < recommended_view_tracks_.size(); ++i) {
+            const Track& track = recommended_view_tracks_[i];
+            if (!needle.empty()) {
+                const bool match =
+                    text_fold_key(track.title).find(needle) != std::wstring::npos ||
+                    text_fold_key(track.artist).find(needle) != std::wstring::npos ||
+                    text_fold_key(track.album).find(needle) != std::wstring::npos ||
+                    text_fold_key(track.path).find(needle) != std::wstring::npos;
+                if (!match)
+                    continue;
+            }
+            visible_.push_back(i);
+            displayed_duration_ += track.duration_sec;
+        }
         displayed_count_ = visible_.size();
         update_current_row();
         return;
@@ -4520,6 +4574,8 @@ void App::toggle_sort(int ui_column)
         return;
     if (view_mode_ == ViewMode::RadioSearch)
         return;
+    if (view_mode_ == ViewMode::Recommended)
+        return;
     if (view_mode_ == ViewMode::Radio) {
         if (sort_column != 0 && sort_column != 4)
             return;
@@ -5408,6 +5464,9 @@ std::vector<std::wstring> App::breadcrumb_segments() const
         if (!radio_query_.empty())
             segments.push_back(radio_query_);
         break;
+    case ViewMode::Recommended:
+        segments.push_back(L"Recommended for you");
+        break;
     case ViewMode::YouTubePlaylist: {
         // No source prefix (the tab says it): the chain starts at the
         // sidebar section and ends at the playlist.
@@ -5573,6 +5632,7 @@ void App::open_breadcrumb_segment(size_t index)
     case ViewMode::SmartArtist:
     case ViewMode::SmartAlbum:
     case ViewMode::SmartGenre:
+    case ViewMode::Recommended:
         set_view_all();
         break;
     case ViewMode::Radio:
@@ -6107,6 +6167,29 @@ void App::open_saved_playlist(int index)
     main_window_.on_view_changed(false, true);
 }
 
+void App::open_recommended_view()
+{
+    if (settings_.explorer_view) {
+        settings_.explorer_view = false;
+        save_settings_now();
+    }
+    filter_text_.clear();
+    ViewStateSpec spec;
+    spec.mode = ViewMode::Recommended;
+    spec.title = L"Recommended for you";
+    switch_view(std::move(spec));
+    recompute_view();
+    main_window_.on_view_changed(false, true);
+}
+
+void App::refresh_recommended_view()
+{
+    if (view_mode_ != ViewMode::Recommended)
+        return;
+    recompute_view();
+    main_window_.on_view_changed(true, false);
+}
+
 void App::export_saved_playlist_dialog(int index)
 {
     if (!initialized_ || quitting_)
@@ -6588,6 +6671,26 @@ void App::reset_view_sort_default()
 
 void App::play_visible_row(int row)
 {
+    if (view_mode_ == ViewMode::Recommended) {
+        if (row < 0 || static_cast<size_t>(row) >= visible_.size())
+            return;
+        const uint32_t index = visible_[static_cast<size_t>(row)];
+        if (index >= recommended_view_tracks_.size())
+            return;
+        const std::wstring& path = recommended_view_tracks_[index].path;
+        if (const Track* current = queue_.current(); current && current->path == path) {
+            if (queue_.current_index() >= 0)
+                play_queue_row(queue_.current_index());
+            return;
+        }
+        for (size_t i = 0; i < recommended_.size(); ++i) {
+            if (recommended_[i].path == path) {
+                play_autoplay_row(static_cast<int>(i));
+                return;
+            }
+        }
+        return;
+    }
     if (view_mode_ == ViewMode::YouTubeSearch) {
         if (row < 0 || static_cast<size_t>(row) >= visible_.size())
             return;
@@ -6680,6 +6783,10 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
 {
     if (rows.empty())
         return;
+    if (view_mode_ == ViewMode::Recommended) {
+        play_visible_row(current_row);
+        return;
+    }
     if (view_mode_ == ViewMode::YouTubeSearch) {
         if (youtube_search_kind_ != YouTubeSearchKind::Songs) {
             play_visible_row(current_row); // playlist result: open/preview it
@@ -7286,6 +7393,7 @@ int App::promote_autoplay_row(int index, bool play_now)
     const int queue_row = static_cast<int>(queue_.size()) - 1;
     if (play_now) {
         ++user_play_generation_;
+        autoplay_current_path_ = track.path;
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
         queue_.set_current(queue_row);
@@ -7293,6 +7401,7 @@ int App::promote_autoplay_row(int index, bool play_now)
         play_current();
     }
     after_queue_changed();
+    refresh_recommended_view();
     return queue_row;
 }
 
@@ -7318,6 +7427,7 @@ void App::discard_autoplay_row(int index)
     recommended_.erase(recommended_.begin() + index);
     ++recommended_revision_;
     main_window_.on_queue_changed();
+    refresh_recommended_view();
 }
 
 void App::set_autoplay_enabled(bool on)
@@ -7328,6 +7438,7 @@ void App::set_autoplay_enabled(bool on)
         clear_autoplay_recommendations(); // OFF drops pending recommendations only
     main_window_.on_queue_changed();
     main_window_.invalidate_transport();
+    refresh_recommended_view();
 }
 
 void App::show_queue_sidebar()

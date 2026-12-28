@@ -59,7 +59,7 @@ inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
 
 UINT app_show_main_message();
 
-enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, SmartList, CollectionList, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch };
+enum class ViewMode { AllTracks, Folder, SavedPlaylist, SmartArtist, SmartAlbum, SmartGenre, SmartList, CollectionList, Radio, RadioSearch, YouTubePlaylist, YouTubeSearch, Recommended };
 enum class YouTubeSearchKind { Songs, Playlists };
 enum class PlaylistChoiceSource { Local, YouTube, Radio };
 
@@ -87,7 +87,7 @@ inline bool view_mode_allows_explorer(ViewMode mode)
 {
     return mode != ViewMode::Radio && mode != ViewMode::RadioSearch && mode != ViewMode::SmartList &&
            mode != ViewMode::CollectionList && mode != ViewMode::YouTubePlaylist &&
-           mode != ViewMode::YouTubeSearch;
+           mode != ViewMode::YouTubeSearch && mode != ViewMode::Recommended;
 }
 
 enum class DropTargetKind { Queue, Library, SavedPlaylist };
@@ -356,7 +356,8 @@ public:
     // Search box state: in YouTube views it searches songs (default) or playlists.
     bool youtube_view_active() const
     {
-        return view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch;
+        return view_mode_ == ViewMode::YouTubePlaylist || view_mode_ == ViewMode::YouTubeSearch ||
+               view_mode_ == ViewMode::Recommended;
     }
     const std::wstring& youtube_query() const { return youtube_query_; }
     void set_youtube_query(std::wstring text) { youtube_query_ = std::move(text); }
@@ -538,6 +539,10 @@ public:
     // "Queue · <origin>" while a queue with a known origin is loaded.
     std::wstring queue_header_title() const;
     bool restore_queue_origin_view();
+    bool current_belongs_to_recommendations() const;
+    // Opens the transient main-pane "Recommended for you" view: the currently
+    // playing song followed by the remaining autoplay recommendations.
+    void open_recommended_view();
     // "Go to <origin>" (UI §5): the loaded queue's origin view, when it can
     // be restored offline and the queue has a current track. The label is
     // always "Go to song" (single label for every origin source);
@@ -653,6 +658,7 @@ private:
     void drain_youtube_imports();
     void maybe_start_autoplay_prefetch(bool force = false);
     void clear_autoplay_recommendations();
+    void refresh_recommended_view();
     void record_autoplay_played(const std::wstring& video_id);
     void drain_youtube_search();
     void drain_radio_search();
@@ -743,6 +749,8 @@ private:
     uint64_t autoplay_generation_ = 0; // user_play_generation_ when the wait began
     // Autoplay recommendations, kept apart from PlayQueue (the user's queue).
     std::vector<Track> recommended_;
+    std::vector<Track> recommended_view_tracks_;
+    std::wstring autoplay_current_path_;
     std::wstring autoplay_seed_title_; // track the current recommendations came from
     std::deque<std::wstring> autoplay_played_; // last 50 played YouTube ids (FIFO)
     std::deque<std::wstring> autoplay_discarded_; // discarded ids this session (FIFO, max 200)

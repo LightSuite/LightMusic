@@ -2269,18 +2269,10 @@ RECT sidebar_marker_slot(MainWindow& mw, int row_index)
         const int left = (type == SR_SectionFavsGroup || type == SR_SectionRadioGroup)
                              ? r.left + S(44)
                              : r.left + S(28);
-        return RECT{ left, r.top, left + S(18), r.bottom };
+        return RECT{ left, r.top, left + S(102), r.bottom };
     }
-    const int mid = (r.top + r.bottom) / 2;
-    if (type == SR_RootRow)
-        return RECT{ r.left + S(48), mid - S(16), r.left + S(80), mid + S(16) };
-    if (type == SR_ChildRow)
-        return RECT{ r.left + S(64), mid - S(16), r.left + S(96), mid + S(16) };
-    // FAVS group children carry row.indent; radio station rows are indent 1.
-    const int indent = row.indent + (type == SR_RadioDefault ? 1 : 0);
-    const int sz = std::min(S(32), static_cast<int>(r.bottom - r.top) - S(8));
-    const int left = r.left + S(22) + S(indent * 16);
-    return RECT{ left, mid - sz / 2, left + sz, mid - sz / 2 + sz };
+    // Current marker (UI §2): 3px accent rail at the row's left edge.
+    return RECT{ r.left + S(2), r.top + S(6), r.left + S(7), r.bottom - S(6) };
 }
 
 // Left EQ-bars marker present: accent ink in the leading slot AND no accent
@@ -2600,8 +2592,8 @@ void test_area_b()
             const int saved_phase = mw.playing_phase_;
             mw.playing_phase_ = saved_phase + 2;
             const SidebarMarkerProbe np2 = sidebar_marker_probe(mw, narrow_origin, accent);
-            qc("B.local_left_bars_animated_phase",
-               np2.present && np2.slot_accent != before_accent,
+            qc("B.local_marker_static_phase",
+               np2.present && np2.slot_accent == before_accent,
                "phase0_accent=" + std::to_string(before_accent) + " phase2_accent=" +
                    std::to_string(np2.slot_accent));
             mw.playing_phase_ = saved_phase;
@@ -4949,7 +4941,7 @@ void test_area_e()
         const Track r1 = yt_track(kYtR1, L"Rec One", L"Rec Chan", 150.0, L"Mix");
         const Track r2 = yt_track(kYtR2, L"Rec Two", L"Rec Chan", 160.0, L"Mix");
         const Track r3 = yt_track(kYtR3, L"Rec Three", L"Rec Chan", 170.0, L"Mix");
-        app.queue_.set_items({ y1, y2 }, 0);
+        app.queue_.set_items({ y1, y2 }, 1);
         app.update_current_row();
         app.recommended_ = { r1, r2 };
         app.autoplay_seed_title_ = L"Neon Synth One";
@@ -4965,7 +4957,7 @@ void test_area_e()
                order_user_only && app.autoplay_size() == 2 &&
                app.autoplay_track(0) && app.autoplay_track(0)->path == r1.path &&
                app.autoplay_seed_title() == L"Neon Synth One" &&
-               st.up_next == std::wstring(L"\u221E Up next: Rec One \u203A"),
+               st.up_next == std::wstring(L"\u221E Recommended for you: Rec One \u203A"),
            "queue=" + std::to_string(app.queue_.size()) + " autoplay=" +
                std::to_string(app.autoplay_size()) + " up_next=" + to_utf8(st.up_next));
         // Sidebar displays the autoplay section below my queue (own header).
@@ -4986,6 +4978,19 @@ void test_area_e()
            "headers=" + std::to_string(auto_headers) + " rows=" +
                std::to_string(auto_rows));
         f.paint("E.autoplay_section_png", L"e_autoplay_section.png");
+        {
+            const RECT hdr = mw.playlist_.header_rect();
+            const RECT title = mw.playlist_.title_rect();
+            const RECT sub = mw.playlist_.subtitle_rect();
+            qc("E.queue_header_counts_subtitle_second_line",
+               sub.left == title.left && sub.top >= (hdr.top + hdr.bottom) / 2 - 1 &&
+                   sub.bottom <= hdr.bottom && sub.right <= hdr.right &&
+                   hdr.bottom - hdr.top > 40,
+               "hdr=" + std::to_string(hdr.top) + ".." + std::to_string(hdr.bottom) +
+                   " title=" + std::to_string(title.left) + "," + std::to_string(title.top) +
+                   " sub=" + std::to_string(sub.left) + "," + std::to_string(sub.top) + ".." +
+                   std::to_string(sub.bottom));
+        }
         // Double-click an autoplay row promotes it to my queue and plays it.
         const POINT auto_pt = find_playlist_point(app, mw, PlaylistHit::AutoplayRow, 0);
         qc("E.autoplay_row_hit", auto_pt.x >= 0, "pt=" + std::to_string(auto_pt.x));
@@ -5075,6 +5080,103 @@ void test_area_e()
         qc("E.autoplay_hidden_during_radio", app.autoplay_size() == 0,
            "auto=" + std::to_string(app.autoplay_size()));
         app.radio_active_ = false;
+    }
+
+    // ---- E8: recommended go-to-song + transport line click ----------------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        app.settings_.autoplay_youtube = true;
+        const Track y1 = yt_track(kYtB1, L"Neon Synth One", L"Synth Wave", 180.0,
+                                  L"Synth Mix 2025");
+        const Track r1 = yt_track(kYtR1, L"Rec One", L"Rec Chan", 150.0, L"Mix");
+        const Track r2 = yt_track(kYtR2, L"Rec Two", L"Rec Chan", 160.0, L"Mix");
+        const Track r3 = yt_track(kYtR3, L"Rec Three", L"Rec Chan", 170.0, L"Mix");
+        const int road = f.playlist_index(L"Road Trip 2025");
+        app.open_saved_playlist(road);
+        mw.layout();
+        f.set_player_state(PlayerState::Playing, 10.0, 199.0);
+        app.queue_.set_items({ y1 }, 0);
+        app.update_current_row();
+        app.capture_queue_origin();
+        app.recommended_ = { r1, r2, r3 };
+        app.autoplay_seed_title_ = L"Neon Synth One";
+        ++app.recommended_revision_;
+        app.promote_autoplay_row(0, true); // r1 current; r2/r3 remain pending
+        mw.layout();
+        qc("E.recommended_transport_line_after_promote",
+           app.queue_.current() && app.queue_.current()->path == r1.path &&
+               app.autoplay_size() == 2 &&
+               app.transport_state().up_next ==
+                   std::wstring(L"\u221E Recommended for you: Rec Two \u203A"),
+           "cur=" + std::to_string(app.queue_.current_index()) + " auto=" +
+               std::to_string(app.autoplay_size()) + " up_next=" +
+               to_utf8(app.transport_state().up_next));
+
+        // Single click: deferred reveal/flash, does not start playback.
+        const POINT up_pt = rect_center(mw.transport_.rc_info_);
+        const bool up_hit =
+            mw.transport_.hit_test(up_pt, app.transport_state()) == TransportControl::UpNext;
+        mw.on_mouse_down(up_pt);
+        mw.mouse_button_state_ = MK_LBUTTON;
+        mw.on_mouse_up(up_pt);
+        mw.mouse_button_state_ = 0;
+        const ULONGLONG deadline = mw.upnext_click_deadline_ms_;
+        const bool deferred = deadline != 0 && mw.autoplay_flash_index_ == -1 &&
+                              app.queue_.current() && app.queue_.current()->path == r1.path;
+        const bool consumed =
+            mw.consume_upnext_pending_click(deadline + 1) && mw.autoplay_flash_index_ == 0;
+        qc("E.upnext_single_click_defers_ping_no_play",
+           up_hit && deferred && consumed && mw.upnext_click_deadline_ms_ == 0 &&
+               mw.autoplay_flash_index_ == 0 &&
+               app.autoplay_size() == 2 && app.queue_.current() &&
+               app.queue_.current()->path == r1.path,
+           "hit=" + std::to_string(up_hit) + " deadline=" + std::to_string(deadline) +
+               " flash=" + std::to_string(mw.autoplay_flash_index_));
+
+        // Double click: plays Rec Two without flashing; Rec Three stays pending.
+        qa_dblclick(mw, up_pt);
+        qc("E.upnext_double_click_plays_recommendation_no_flash",
+           app.queue_.current() && app.queue_.current()->path == r2.path &&
+               app.autoplay_size() == 1 && app.autoplay_track_at(0) &&
+               app.autoplay_track_at(0)->path == r3.path &&
+               mw.upnext_click_deadline_ms_ == 0 && mw.autoplay_flash_index_ == -1 &&
+               mw.autoplay_flash_until_ms_ == 0,
+           "cur=" + std::to_string(app.queue_.current_index()) + " auto=" +
+               std::to_string(app.autoplay_size()) + " flash=" +
+               std::to_string(mw.autoplay_flash_index_));
+
+        // Go to song on the promoted recommendation opens the main-pane
+        // recommended view with that song + following recommendations.
+        const bool went = mw.go_to_playing_origin();
+        mw.layout();
+        qc("E.go_to_song_recommended_opens_main_view",
+           went && app.view_mode() == ViewMode::Recommended && app.row_count() == 2 &&
+               app.visible_track(0) && app.visible_track(0)->path == r2.path &&
+               app.visible_track(1) && app.visible_track(1)->path == r3.path &&
+               mw.track_list_.selected_rows() == std::vector<int>{ 0 } &&
+               app.queue_.current() && app.queue_.current()->path == r2.path &&
+               mw.sidebar_.tab() == SidebarTab::YouTube && app.youtube_view_active() &&
+               app.breadcrumb_segments() == std::vector<std::wstring>{ L"Recommended for you" },
+           "went=" + std::to_string(went) + " mode=" +
+               std::to_string(static_cast<int>(app.view_mode())) + " rows=" +
+               std::to_string(app.row_count()) + " tab=" +
+               std::to_string(static_cast<int>(mw.sidebar_.tab())));
+        f.paint("E.recommended_main_view_png", L"e_recommended_main_view.png");
+
+        // Double-click the following recommendation in that view promotes/plays it.
+        const POINT rec_pt = row_point(mw, 1);
+        qa_dblclick(mw, rec_pt);
+        mw.layout();
+        qc("E.recommended_view_plays_next_recommendation",
+           app.queue_.current() && app.queue_.current()->path == r3.path &&
+               app.autoplay_size() == 0 && app.view_mode() == ViewMode::Recommended &&
+               app.row_count() == 1 && app.visible_track(0) &&
+               app.visible_track(0)->path == r3.path,
+           "cur=" + std::to_string(app.queue_.current_index()) + " rows=" +
+               std::to_string(app.row_count()) + " auto=" +
+               std::to_string(app.autoplay_size()));
     }
 
     // ---- E7: double rapid actions ----------------------------------------

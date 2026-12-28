@@ -59,7 +59,7 @@ class PlaylistSidebar {
 public:
     static constexpr int kRowLogical = 42;
     static constexpr int kFullRowLogical = 46;
-    static constexpr int kHeaderLogical = 40;
+    static constexpr int kHeaderLogical = 52;
     static constexpr int kColumnsLogical = 28;
     static constexpr int kGutterLogical = 12;
     static constexpr int kMinThumbLogical = 28;
@@ -91,6 +91,7 @@ public:
     int header_height() const { return header_h_; }
     RECT header_action_rect() const { return header_action_rect_; }
     RECT title_rect() const { return title_rect_; }
+    RECT subtitle_rect() const { return subtitle_rect_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
@@ -207,6 +208,7 @@ private:
     RECT clear_rect_{};
     RECT header_action_rect_{};
     mutable RECT title_rect_{};
+    mutable RECT subtitle_rect_{};
     std::wstring header_action_label_;
     std::wstring queue_title_;
     RECT columns_rect_{};

@@ -25,6 +25,7 @@ enum class TabViewKind {
     YTSongsSearch,
     YTPlaylistsSearch,
     CollectionList,
+    Recommended,
 };
 
 struct TabViewMemory {
@@ -83,6 +84,7 @@ inline int tab_index_for_kind(TabViewKind kind, int collection_kind = 0)
     case TabViewKind::YTPreview:
     case TabViewKind::YTSongsSearch:
     case TabViewKind::YTPlaylistsSearch:
+    case TabViewKind::Recommended:
         return 2;
     default:
         return 0;
@@ -146,6 +148,8 @@ inline bool tab_view_equal(const TabViewMemory& a, const TabViewMemory& b)
     case TabViewKind::CollectionList:
         return a.collection_kind == b.collection_kind &&
                a.collection_param == b.collection_param;
+    case TabViewKind::Recommended:
+        return true;
     }
     return false;
 }

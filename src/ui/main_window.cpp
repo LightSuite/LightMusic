@@ -527,7 +527,8 @@ bool MainWindow::show_empty_action() const
             app_->view_mode() != ViewMode::Radio &&
             app_->view_mode() != ViewMode::RadioSearch &&
             app_->view_mode() != ViewMode::YouTubePlaylist &&
-            app_->view_mode() != ViewMode::YouTubeSearch);
+            app_->view_mode() != ViewMode::YouTubeSearch &&
+            app_->view_mode() != ViewMode::Recommended);
 }
 
 const std::wstring& MainWindow::search_box_text() const
@@ -873,9 +874,11 @@ void MainWindow::layout()
         const bool radio_view = app_->view_mode() == ViewMode::Radio ||
                                 app_->view_mode() == ViewMode::RadioSearch;
         const bool youtube_playlist_view = app_->view_mode() == ViewMode::YouTubePlaylist;
+        const bool recommended_view = app_->view_mode() == ViewMode::Recommended;
         const bool youtube_search_view = app_->view_mode() == ViewMode::YouTubeSearch;
         const bool youtube_song_search = youtube_search_view && app_->youtube_search_songs();
         const bool youtube_playlist_search = youtube_search_view && !app_->youtube_search_songs();
+        const bool youtube_list_view = youtube_playlist_view || recommended_view;
         track_list_.set_list_mode(app_->view_mode() == ViewMode::SmartList ||
                                   app_->view_mode() == ViewMode::CollectionList);
         track_list_.set_explorer_mode(app_->explorer_mode() && !radio_view);
@@ -895,7 +898,7 @@ void MainWindow::layout()
         }
         track_list_.set_radio_mode(radio_view);
         track_list_.set_youtube_mode(
-            youtube_playlist_view ? 1 : (youtube_playlist_search ? 2 : (youtube_song_search ? 3 : 0)));
+            youtube_list_view ? 1 : (youtube_playlist_search ? 2 : (youtube_song_search ? 3 : 0)));
         {
             // The Playlist column only earns its place in mixed lists
             // (Liked Songs with at least one row carrying playlist data);
@@ -927,7 +930,7 @@ void MainWindow::layout()
         }
         if (radio_view)
             track_list_.set_visible_columns(app_->settings().radio_visible_columns);
-        else if (youtube_playlist_view)
+        else if (youtube_list_view)
             track_list_.set_visible_columns(app_->settings().youtube_visible_columns);
         else if (youtube_song_search)
             track_list_.set_visible_columns(app_->settings().youtube_song_search_visible_columns);
@@ -937,7 +940,7 @@ void MainWindow::layout()
             track_list_.set_visible_columns(app_->settings().visible_columns);
         if (radio_view)
             track_list_.set_column_widths(app_->settings().radio_column_widths);
-        else if (youtube_playlist_view)
+        else if (youtube_list_view)
             track_list_.set_column_widths(app_->settings().youtube_column_widths);
         else if (youtube_song_search)
             track_list_.set_column_widths(app_->settings().youtube_song_search_column_widths);
@@ -1201,7 +1204,8 @@ void MainWindow::layout_pane_header()
     const bool local_view = header_mode != ViewMode::Radio &&
                             header_mode != ViewMode::RadioSearch &&
                             header_mode != ViewMode::YouTubePlaylist &&
-                            header_mode != ViewMode::YouTubeSearch;
+                            header_mode != ViewMode::YouTubeSearch &&
+                            header_mode != ViewMode::Recommended;
     if (local_view) {
         const auto scale = [this](int logical) { return s(logical); };
         const SIZE lib_sz = text_measure(fonts_.button, L"Library");
@@ -1988,7 +1992,7 @@ bool MainWindow::go_history(int direction)
 
 void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
 {
-    if (!app_ || !hwnd_)
+    if (!app_)
         return;
     if (!history_suppressed_) {
         // Save the outgoing view's list UI state, then push the new
@@ -2061,12 +2065,13 @@ void MainWindow::on_view_changed(bool keep_selection_by_path, bool reset_scroll)
     refresh_header_actions();
     painted_current_row_ = app_->current_row();
     painted_playing_ = app_->player_state() == PlayerState::Playing;
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::on_queue_changed()
 {
-    if (!app_ || !hwnd_)
+    if (!app_)
         return;
     layout();
     track_list_.clamp(app_->row_count(), false);
@@ -2093,12 +2098,15 @@ void MainWindow::on_queue_changed()
     else if (!playlist_visible())
         playlist_active_ = false;
     sync_sidebar();
-    InvalidateRect(hwnd_, nullptr, FALSE);
+    painted_current_row_ = app_->current_row();
+    painted_playing_ = app_->player_state() == PlayerState::Playing;
+    if (hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
 }
 
 void MainWindow::reveal_playlist_track(int queue_row)
 {
-    if (!app_ || !hwnd_ || queue_row < 0)
+    if (!app_ || queue_row < 0)
         return;
     playlist_.reveal_queue_row(queue_row, app_->queue_count());
     invalidate_playlist();
@@ -2216,7 +2224,16 @@ bool MainWindow::go_to_playing_origin()
                    : nullptr);
     if (current) {
         layout();
-        const int row = app_->find_visible_row_by_path(current->path);
+        int row = app_->find_visible_row_by_path(current->path);
+        if (row < 0 && !app_->radio_active() &&
+            app_->current_belongs_to_recommendations()) {
+            // Promoting an autoplay recommendation moves it out of the
+            // origin collection: show it in the main list together with
+            // the following recommendations.
+            app_->open_recommended_view();
+            layout();
+            row = app_->find_visible_row_by_path(current->path);
+        }
         const size_t count = app_->row_count();
         if (row >= 0) {
             track_list_.set_selection({ row }, row, row, count);
@@ -2254,6 +2271,8 @@ void MainWindow::sync_timer_interval()
     if (volume_indicator_until_ms_ != 0)
         desired = 100;
     if (autoplay_flash_until_ms_ != 0)
+        desired = 100;
+    if (upnext_click_deadline_ms_ != 0)
         desired = 100;
     if (desired != timer_interval_ms_) {
         timer_interval_ms_ = desired;
@@ -3446,6 +3465,10 @@ TrackListEmptyState MainWindow::compute_empty_state() const
             playlist_empty();
         return empty;
     }
+    if (app_->view_mode() == ViewMode::Recommended) {
+        set(L"No recommendations right now", L"Play a YouTube track to get recommendations.");
+        return empty;
+    }
     if (!app_->has_roots()) {
         no_folders();
     } else if (app_->library_count() == 0) {
@@ -3535,24 +3558,27 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const bool radio_search = app_->view_mode() == ViewMode::RadioSearch;
             const bool youtube = app_->view_mode() == ViewMode::YouTubePlaylist;
             const bool youtube_search = app_->view_mode() == ViewMode::YouTubeSearch;
+            const bool recommended_view = app_->view_mode() == ViewMode::Recommended;
             const int sort_column =
                 radio ? app_->radio_sort_column()
-                      : (radio_search ? -1
-                                      : (youtube
-                                             ? app_->youtube_sort_column()
-                                             : (youtube_search
-                                                    ? -1
-                                                    : (exp ? app_->explorer_sort_column()
-                                                           : app_->settings().sort_column))));
+                      : (radio_search || recommended_view
+                             ? -1
+                             : (youtube
+                                    ? app_->youtube_sort_column()
+                                    : (youtube_search
+                                           ? -1
+                                           : (exp ? app_->explorer_sort_column()
+                                                  : app_->settings().sort_column))));
             const bool sort_desc =
                 radio ? app_->radio_sort_desc()
-                      : (radio_search ? false
-                                      : (youtube
-                                             ? app_->youtube_sort_desc()
-                                             : (youtube_search
-                                                    ? false
-                                                    : (exp ? app_->explorer_sort_desc()
-                                                           : app_->settings().sort_descending))));
+                      : (radio_search || recommended_view
+                             ? false
+                             : (youtube
+                                    ? app_->youtube_sort_desc()
+                                    : (youtube_search
+                                           ? false
+                                           : (exp ? app_->explorer_sort_desc()
+                                                  : app_->settings().sort_descending))));
             track_list_.set_playing_phase(playing_phase_);
             track_list_.paint(canvas, theme, fonts_, *app_, sort_column, sort_desc,
                               hover_header_col_, player_state == PlayerState::Playing, empty,
@@ -3863,11 +3889,36 @@ void MainWindow::activate_control(int id)
     }
 }
 
+void MainWindow::perform_upnext_reveal()
+{
+    if (!app_)
+        return;
+    app_->show_queue_sidebar();
+    playlist_.reveal_autoplay(app_->queue_count(), app_->queue_current_index());
+    autoplay_flash_index_ = 0;
+    autoplay_flash_until_ms_ = GetTickCount64() + 1000;
+    sync_timer_interval();
+    invalidate_playlist();
+}
+
+bool MainWindow::consume_upnext_pending_click(ULONGLONG now)
+{
+    if (!app_ || upnext_click_deadline_ms_ == 0 || now < upnext_click_deadline_ms_)
+        return false;
+    upnext_click_deadline_ms_ = 0;
+    if (!app_->transport_state().up_next.empty())
+        perform_upnext_reveal();
+    sync_timer_interval();
+    return true;
+}
+
 void MainWindow::activate_transport(TransportControl control, POINT pt)
 {
     (void)pt;
     if (!app_)
         return;
+    if (control != TransportControl::UpNext)
+        upnext_click_deadline_ms_ = 0;
     switch (control) {
     case TransportControl::Prev: app_->prev_track(); break;
     case TransportControl::PlayPause: app_->toggle_play_pause(); break;
@@ -3878,14 +3929,18 @@ void MainWindow::activate_transport(TransportControl control, POINT pt)
         if (!app_->player_mode())
             app_->toggle_playlist_sidebar();
         break;
-    case TransportControl::UpNext:
-        app_->show_queue_sidebar();
-        playlist_.reveal_autoplay(app_->queue_count(), app_->queue_current_index());
-        autoplay_flash_index_ = 0;
-        autoplay_flash_until_ms_ = GetTickCount64() + 1000;
+    case TransportControl::UpNext: {
+        if (app_->autoplay_size() == 0) {
+            perform_upnext_reveal();
+            break;
+        }
+        // Defer the single-click reveal until the double-click window closes
+        // so a double click plays the recommendation without flashing first.
+        const DWORD dbl = std::max<DWORD>(200, GetDoubleClickTime());
+        upnext_click_deadline_ms_ = GetTickCount64() + dbl;
         sync_timer_interval();
-        invalidate_playlist();
         break;
+    }
     default: break;
     }
 }
@@ -4270,6 +4325,13 @@ void MainWindow::on_mouse_down(POINT pt)
 {
     if (!app_)
         return;
+    if (upnext_click_deadline_ms_ != 0) {
+        const TransportState tst = app_->transport_state();
+        const bool on_upnext = point_in(rc_transport_, pt) &&
+                               transport_.hit_test(pt, tst) == TransportControl::UpNext;
+        if (!on_upnext)
+            upnext_click_deadline_ms_ = 0;
+    }
 
     if (!point_in(rc_sidebar_, pt)) {
         clear_sidebar_playlist_selection();
@@ -5015,6 +5077,24 @@ void MainWindow::on_mouse_dblclk(POINT pt)
 {
     if (!app_)
         return;
+    if (point_in(rc_transport_, pt)) {
+        const TransportState st = app_->transport_state();
+        if (transport_.hit_test(pt, st) == TransportControl::UpNext) {
+            upnext_click_deadline_ms_ = 0;
+            if (app_->autoplay_size() > 0) {
+                autoplay_flash_index_ = -1;
+                autoplay_flash_until_ms_ = 0;
+                app_->play_autoplay_row(0);
+                playlist_.set_selected_autoplay(-1);
+                invalidate_playlist();
+                invalidate_transport();
+            } else {
+                perform_upnext_reveal();
+            }
+            sync_timer_interval();
+            return;
+        }
+    }
     if (point_in(rc_search_, pt)) {
         set_search_focus(true);
         // Double-click selects the whole query (this is a search bar, not
@@ -8369,6 +8449,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_TIMER:
         if (wparam == 1 && app_) {
             app_->on_timer();
+            consume_upnext_pending_click(GetTickCount64());
             app_->maybe_extend_search(track_list_.scroll_row() + track_list_.visible_rows() - 1);
             if (search_focused_ && search_caret_blink_deadline_ms_ != 0 &&
                 GetTickCount64() >= search_caret_blink_deadline_ms_) {

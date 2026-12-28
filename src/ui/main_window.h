@@ -234,6 +234,8 @@ private:
     void invalidate_playlist();
     void activate_control(int id);
     void activate_transport(TransportControl control, POINT pt);
+    void perform_upnext_reveal();
+    bool consume_upnext_pending_click(ULONGLONG now);
     void on_mouse_down(POINT pt);
     void on_mouse_dblclk(POINT pt);
     void on_mouse_move(POINT pt);
@@ -412,6 +414,7 @@ private:
     int playing_phase_ = 0;
     int autoplay_flash_index_ = -1;
     ULONGLONG autoplay_flash_until_ms_ = 0;
+    ULONGLONG upnext_click_deadline_ms_ = 0;
     double seek_drag_fraction_ = -1.0; // seek bar preview (drag + post-commit hold)
     double seek_preview_duration_ = 0.0; // duration at commit; mismatch clears preview
     ULONGLONG seek_preview_deadline_ms_ = 0; // failsafe: drop preview after this tick
