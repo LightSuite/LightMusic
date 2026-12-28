@@ -1,59 +1,43 @@
 #pragma once
-
 #include <cstdint>
 #include <string>
 #include <unordered_set>
 #include <vector>
-
 #include "track.h"
-
 // One playable audio entry inside a YouTube playlist.
 struct YouTubeEntry {
     std::wstring id; // YouTube video id
-    std::wstring title;
-    std::wstring channel;
-    double duration_sec = 0.0;
+    std::wstring title; std::wstring channel; double duration_sec = 0.0;
 };
-
 // An imported YouTube playlist (or a single video, stored with id "v_<video>").
 struct YouTubePlaylist {
     std::wstring id;  // playlist id, or "v_<videoId>" for single videos
     std::wstring url; // canonical URL passed to yt-dlp
-    std::wstring title;
-    std::vector<YouTubeEntry> entries;
+    std::wstring title; std::vector<YouTubeEntry> entries;
 };
-
-struct YouTubeUrlInfo {
-    bool valid = false;
-    bool is_playlist = false;
+struct YouTubeUrlInfo { bool valid = false; bool is_playlist = false;
     std::wstring id;          // raw playlist id or video id
     std::wstring playlist_id; // stored key: list id or "v_<videoId>"
     std::wstring canonical_url;
 };
-
 // Parses youtube.com / music.youtube.com / youtu.be playlist and video URLs.
 // A watch URL that also carries a playlist (except auto-generated RD mixes)
 // resolves to the playlist; single videos resolve to a video key.
 YouTubeUrlInfo parse_youtube_url(const std::wstring& input);
-
 // Remote tracks use "youtube:<videoId>" as their Track::path identity.
 inline constexpr const wchar_t* kYouTubeTrackPrefix = L"youtube:";
 bool is_youtube_track_path(const std::wstring& path);
 std::wstring youtube_track_path(const std::wstring& video_id);
 std::wstring youtube_video_id_from_path(const std::wstring& path);
 std::wstring youtube_watch_url(const std::wstring& video_id);
-
 // YouTube's auto-generated similar-tracks mix for a video ("RD<id>" playlist).
 // Empty when the id is not a valid video id.
 std::wstring youtube_mix_url(const std::wstring& video_id);
-
 // Filters a mix listing down to the autoplay continuation: entries whose
 // video id is not excluded (already queued/playing/discarded), de-duplicated
 // in order and capped at limit entries.
-std::vector<YouTubeEntry> autoplay_continuation_entries(
-    const std::vector<YouTubeEntry>& entries,
+std::vector<YouTubeEntry> autoplay_continuation_entries( const std::vector<YouTubeEntry>& entries,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20);
-
 // Synthetic artwork-cache key for a YouTube Music album/playlist cover
 // (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single
 // cover file, so their rows reuse the first entry's video thumbnail instead.
@@ -62,7 +46,6 @@ bool is_youtube_playlist_thumb_path(const std::wstring& path);
 std::wstring youtube_playlist_thumb_path(const std::wstring& playlist_id);
 std::wstring youtube_playlist_id_from_thumb_path(const std::wstring& path);
 bool is_youtube_artwork_path(const std::wstring& path);
-
 // Thumbnail URLs live on the public image CDN at predictable addresses:
 // https://i.ytimg.com/vi/<videoId>/<name>.jpg. Names: maxresdefault (1280),
 // sddefault (640), hqdefault (480), mqdefault (320), default (120). Only
@@ -81,10 +64,8 @@ bool youtube_thumbnail_acceptable(const std::wstring& name, int width, int heigh
 // YouTube Music album covers: https://i9.ytimg.com/s_p/<id>/maxresdefault.jpg
 // (square, unsigned). Empty for non-album playlist ids.
 std::wstring youtube_playlist_cover_url(const std::wstring& playlist_id);
-
 // Default built-in playlist name shared by Local, Radio and YouTube sources.
 inline constexpr const wchar_t* kLikedSongsName = L"Liked Songs";
-
 // Locally-created YouTube playlists (from search results or New Playlist)
 // use a synthetic id/url so they never collide with imported playlists.
 inline constexpr const wchar_t* kYouTubeLocalPlaylistPrefix = L"local_";
@@ -113,47 +94,34 @@ bool is_dnb_playlist_id(const std::wstring& id);
 // LIQUID DRUM AND BASS group of the same section.
 bool is_liquid_playlist_id(const std::wstring& id);
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists);
-
 // Appends non-duplicate entries (by video id) and returns how many were added.
 int add_youtube_entries(YouTubePlaylist& playlist, const std::vector<YouTubeEntry>& entries);
-
 // Converts a listing entry to a Track playing from the local YouTube cache.
 Track youtube_entry_to_track(const YouTubeEntry& entry, const std::wstring& playlist_title);
-
 // Parses yt-dlp --print output with tagged lines:
 //   E\t<id>\t<title>\t<channel>\t<duration>
 //   playlist:P\t<title>
 bool parse_youtube_listing(const std::wstring& output, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out);
-
 // Persistence format for %APPDATA%\LightMusic\youtube_playlists.txt (UTF-8).
 std::string serialize_youtube_playlists(const std::vector<YouTubePlaylist>& playlists);
 bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylist>& out);
-
 // Appends every playlist from `defaults` whose id is not already present in
 // `playlists` (curated defaults shipped with the app) and returns how many
 // were added. Existing playlists are never modified or reordered, so a
 // default the user deleted stays deleted until the caller seeds again.
 int merge_missing_youtube_playlists(std::vector<YouTubePlaylist>& playlists,
                                     const std::vector<YouTubePlaylist>& defaults);
-
 // One playlist search hit (YouTube search results filtered to playlists).
-struct YouTubeSearchResult {
-    std::wstring id;
-    std::wstring title;
-    std::wstring channel;
+struct YouTubeSearchResult { std::wstring id; std::wstring title; std::wstring channel;
     std::wstring url; // canonical playlist URL
 };
-
 // YouTube search URLs: songs (no filter) and playlists (sp=EgIQAw).
 std::wstring youtube_song_search_url(const std::wstring& query);
 std::wstring youtube_playlist_search_url(const std::wstring& query);
-
 // Parses yt-dlp --print output with tagged lines:
 //   S\t<playlistId>\t<title>\t<channel>
-bool parse_youtube_search_results(const std::wstring& output,
-                                  std::vector<YouTubeSearchResult>& out);
-
+bool parse_youtube_search_results(const std::wstring& output, std::vector<YouTubeSearchResult>& out);
 // Parses yt-dlp -g output: the first non-empty line that is an http(s) URL
 // (the direct media stream URL used for progressive playback).
 bool parse_youtube_stream_url(const std::wstring& output, std::wstring& url_out);

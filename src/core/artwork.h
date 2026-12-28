@@ -1,16 +1,10 @@
 #pragma once
-
 #include <cstdint>
 #include <string>
 #include <vector>
-
 // One embedded cover image and its MIME type ("image/jpeg", "image/png", ...;
 // empty when it cannot be determined from the tag or the image signature).
-struct ArtworkBlob {
-    std::vector<uint8_t> data;
-    std::wstring mime;
-};
-
+struct ArtworkBlob { std::vector<uint8_t> data; std::wstring mime; };
 // Extracts embedded cover art from the file headers (no audio decoding).
 // Supported containers:
 //   - ID3v2.2/2.3/2.4 APIC / PIC frames (MP3, AAC, WAV/AIFF ID3 chunks)
@@ -22,7 +16,6 @@ struct ArtworkBlob {
 // throws. Returns false and leaves out cleared when no artwork is found, the
 // file cannot be read, or the embedded data is corrupt/unsupported.
 bool extract_embedded_artwork(const std::wstring& path, ArtworkBlob& out);
-
 // Finds a conventional sidecar cover image in the track's own folder.
 // Candidate names (case-insensitive, in preference order):
 //   cover.jpg, cover.jpeg, cover.png, folder.jpg, folder.jpeg, folder.png,
@@ -32,7 +25,6 @@ bool extract_embedded_artwork(const std::wstring& path, ArtworkBlob& out);
 // true with the full path (actual on-disk casing) of the best match; clears
 // out_image_path and returns false when nothing matches. Never throws.
 bool find_sidecar_artwork(const std::wstring& track_path, std::wstring& out_image_path);
-
 // Maps a sidecar image extension (.jpg/.jpeg/.png, case-insensitive) to its
 // MIME type. Returns false and clears mime for any other extension.
 bool artwork_mime_from_extension(const std::wstring& path, std::wstring& mime);

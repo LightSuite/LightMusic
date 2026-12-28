@@ -1,12 +1,10 @@
 #pragma once
-
 #include <cstddef>
 #include <cstdint>
 #include <list>
 #include <memory>
 #include <string>
 #include <unordered_map>
-
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -14,29 +12,21 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-
 struct ArtworkBlob;
 struct IWICImagingFactory;
 struct Track;
-
 // Shared thumbnail edge buckets: UI surfaces snap their requested edge up to
 // one of these sizes before lookup, so nearby sizes (DPI steps, resize
 // intermediates) share one decoded bitmap instead of one entry per exact
 // pixel size. Edges up to 128 are returned exact: resampling a 64/128 bucket
 // down to a small thumbnail aliases against the exact-edge decode. The cache
 // itself keys by the exact edge it is given.
-inline int artwork_bucket_edge(int edge_px)
-{
-    const int edge = edge_px < 16 ? 16 : (edge_px > 1024 ? 1024 : edge_px);
-    if (edge <= 128)
-        return edge;
-    if (edge <= 256)
-        return 256;
-    if (edge <= 512)
-        return 512;
+inline int artwork_bucket_edge(int edge_px) {
+    const int edge = edge_px < 16 ? 16 : (edge_px > 1024 ? 1024 : edge_px); if (edge <= 128) return edge;
+    if (edge <= 256) return 256;
+    if (edge <= 512) return 512;
     return 1024;
 }
-
 // Decodes cover art into small HBITMAP thumbnails for the custom-drawn UI,
 // with a bounded LRU cache. Embedded artwork (via core/artwork) wins; when a
 // track has none (or its embedded image fails to decode), a conventional
@@ -66,11 +56,8 @@ class ArtworkCache {
 public:
     // max_entries bounds the LRU (0 is clamped to 1). Single-track surfaces
     // construct with a small cap; the row cache keeps the 256 default.
-    explicit ArtworkCache(size_t max_entries = 256);
-    ~ArtworkCache();
-    ArtworkCache(const ArtworkCache&) = delete;
-    ArtworkCache& operator=(const ArtworkCache&) = delete;
-
+    explicit ArtworkCache(size_t max_entries = 256); ~ArtworkCache();
+    ArtworkCache(const ArtworkCache&) = delete; ArtworkCache& operator=(const ArtworkCache&) = delete;
     // Returns a cached thumbnail for track.path, or decodes one when missing.
     // max_edge_px is clamped to [16, 1024]; the thumbnail fits within that box
     // while preserving the source aspect ratio (small covers are upscaled).
@@ -79,73 +66,37 @@ public:
     // not re-read the file.
     HBITMAP get_thumbnail(const Track& track, int max_edge_px);
     HBITMAP get_thumbnail_for_path(const std::wstring& path, int max_edge_px);
-
     // Non-blocking lookup for UI paint paths: returns a cached bitmap, or
     // nullptr with known_negative=true when the path is already known to have
     // no decodable artwork. A cache miss returns nullptr with
     // known_negative=false and performs no decode.
-    HBITMAP lookup_cached_for_path(const std::wstring& path, int max_edge_px,
-                                   bool& known_negative);
-
+    HBITMAP lookup_cached_for_path(const std::wstring& path, int max_edge_px, bool& known_negative);
     // Transfer helpers for background decoding: take removes an entry and
     // hands bitmap ownership to the caller; adopt inserts an externally
     // decoded bitmap (or a negative entry when bitmap is null) into this cache.
     HBITMAP take_thumbnail_for_path(const std::wstring& path, int max_edge_px);
     void adopt_thumbnail_for_path(const std::wstring& path, int max_edge_px, HBITMAP bitmap);
-
     // Destroys every cached HBITMAP (including negative entries).
     void clear();
-
     // Number of cached entries, including tracks known to have no artwork.
     size_t size() const;
-
-private:
-    struct BitmapHandle {
-        HBITMAP bitmap = nullptr;
-        ~BitmapHandle();
-    };
-    using BitmapPtr = std::shared_ptr<BitmapHandle>;
-
-    struct Entry {
-        std::wstring path;
-        uint64_t file_size = 0;
-        int64_t mtime_unix = 0;
-        int max_edge_px = 0;
+private: struct BitmapHandle { HBITMAP bitmap = nullptr; ~BitmapHandle(); };
+    using BitmapPtr = std::shared_ptr<BitmapHandle>; struct Entry { std::wstring path; uint64_t file_size = 0;
+        int64_t mtime_unix = 0; int max_edge_px = 0;
         BitmapPtr bitmap; // null = negative entry (no decodable artwork)
-    };
-    struct Key {
-        std::wstring path;
-        uint64_t file_size = 0;
-        int64_t mtime_unix = 0;
-        int max_edge_px = 0;
-        bool operator==(const Key& other) const
-        {
+    }; struct Key { std::wstring path; uint64_t file_size = 0; int64_t mtime_unix = 0; int max_edge_px = 0;
+        bool operator==(const Key& other) const {
             return file_size == other.file_size && mtime_unix == other.mtime_unix &&
-                   max_edge_px == other.max_edge_px && path == other.path;
-        }
-    };
-    struct KeyHash {
-        size_t operator()(const Key& key) const;
-    };
-    using EntryList = std::list<Entry>;
-    using EntryMap = std::unordered_map<Key, EntryList::iterator, KeyHash>;
-
-    bool ensure_factory();
+                   max_edge_px == other.max_edge_px && path == other.path; } }; struct KeyHash {
+        size_t operator()(const Key& key) const; }; using EntryList = std::list<Entry>;
+    using EntryMap = std::unordered_map<Key, EntryList::iterator, KeyHash>; bool ensure_factory();
     HBITMAP decode_thumbnail(const ArtworkBlob& blob, int max_edge_px) const;
     bool lookup_touch(const Key& key, HBITMAP& out_bitmap, BitmapPtr* out_owner);
-    HBITMAP insert_entry(Key key, BitmapPtr bitmap);
-    void evict_over_limit();
-
+    HBITMAP insert_entry(Key key, BitmapPtr bitmap); void evict_over_limit();
     // One-entry memo for the currently displayed track: skips the per-repaint
     // file stat and LRU lookup (transport repaints 10x/s while playing).
-    std::wstring last_path_;
-    int last_edge_ = 0;
-    bool last_valid_ = false;
-    HBITMAP last_bitmap_ = nullptr;
+    std::wstring last_path_; int last_edge_ = 0; bool last_valid_ = false; HBITMAP last_bitmap_ = nullptr;
     BitmapPtr last_owner_;
-
     EntryList entries_; // most recently used first
-    EntryMap map_;
-    size_t max_entries_ = 256;
-    IWICImagingFactory* factory_ = nullptr;
+    EntryMap map_; size_t max_entries_ = 256; IWICImagingFactory* factory_ = nullptr;
 };

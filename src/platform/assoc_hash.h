@@ -1,7 +1,5 @@
 #pragma once
-
 #include <string>
-
 // Per-user Windows default-app association writer.
 //
 // Windows 10/11 protect the effective file association behind the UserChoice /
@@ -17,18 +15,14 @@
 // cssxn/UserChoiceLatestHash and the PS-SFTA UserChoiceLatest fork (MIT).
 // Legacy UserChoice hash algorithm from Danysys PS-SFTA (MIT).
 namespace assoc_hash {
-
 // Pure hash engines (exposed for unit tests).
 std::string compute_userchoice_latest_hash(const std::wstring& canonical_input);
 std::string compute_legacy_hash(const std::wstring& base_info);
-
 // Writes the UserChoiceLatest and/or legacy UserChoice keys so ext (e.g.
 // L".mp3") opens with progid (e.g. L"LightMusic.mp3") for the current user.
 // Returns true when at least the authoritative key for this machine was written.
 bool set_default(const wchar_t* ext, const std::wstring& progid);
-
 // Removes the per-user default choice for ext only when it currently points at
 // progid, so the extension falls back to the system/registered default.
 bool clear_default(const wchar_t* ext, const std::wstring& progid);
-
 } // namespace assoc_hash

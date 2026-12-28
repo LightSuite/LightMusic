@@ -1,10 +1,8 @@
 #pragma once
-
 #include <cstddef>
 #include <cstdint>
 #include <string>
 #include <vector>
-
 // Shared persisted UI defaults/bounds (single source for settings, UI and core).
 inline constexpr int kZoomMinPercent = 90;
 inline constexpr int kZoomMaxPercent = 110;
@@ -13,18 +11,10 @@ inline constexpr int kZoomStepPercent = 5;
 inline constexpr int kVolumeDefault = 80;
 inline constexpr int kVolumeStep = 5;
 inline constexpr int kWheelDelta = 120;
-
-inline int volume_after_wheel_delta(int volume, int wheel_delta)
-{
-    if (wheel_delta == 0)
-        return volume;
-    int steps = wheel_delta / kWheelDelta;
-    if (steps == 0)
-        steps = wheel_delta > 0 ? 1 : -1;
-    const int next = volume + steps * kVolumeStep;
-    return next < 0 ? 0 : (next > 100 ? 100 : next);
+inline int volume_after_wheel_delta(int volume, int wheel_delta) { if (wheel_delta == 0) return volume;
+    int steps = wheel_delta / kWheelDelta; if (steps == 0) steps = wheel_delta > 0 ? 1 : -1;
+    const int next = volume + steps * kVolumeStep; return next < 0 ? 0 : (next > 100 ? 100 : next);
 }
-
 inline constexpr int kWindowDefaultWidth = 1120;
 inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;
@@ -45,33 +35,21 @@ inline constexpr int kSidebarWidthMax = 440;
 inline constexpr int kPlaylistWidthDefault = 300;
 inline constexpr int kPlaylistWidthMin = 300;
 inline constexpr int kPlaylistWidthMax = 520;
-
-struct UserRadio {
-    std::wstring name;
-    std::wstring url;
+struct UserRadio { std::wstring name; std::wstring url;
     std::wstring format; // mp3, aac, aacp
     std::wstring favicon{};  // station logo URL (http/https), empty when none
     std::wstring homepage{}; // station website (http/https), logo fallback source
 };
-
 // Persisted sort state of one saved playlist view, keyed by playlist name.
-struct SavedPlaylistSort {
-    std::wstring name;
-    int column = 0;
-    bool descending = false;
-};
-
-struct AppSettings {
-    bool close_to_tray = true;
+struct SavedPlaylistSort { std::wstring name; int column = 0; bool descending = false; };
+struct AppSettings { bool close_to_tray = true;
     int volume = kVolumeDefault; // 0..100
     bool shuffle = false;
     int repeat_mode = 0; // 0 off, 1 all, 2 one
     int sort_column = 0; // 0 title, 1 artist, 2 album, 3 duration, 4 format, 5 path
     bool sort_descending = false;
     int window_x = -32000; // -32000 = let Windows place it
-    int window_y = -32000;
-    int window_w = kWindowDefaultWidth;
-    int window_h = kWindowDefaultHeight;
+    int window_y = -32000; int window_w = kWindowDefaultWidth; int window_h = kWindowDefaultHeight;
     bool window_maximized = false;
     bool playlist_sidebar = true; // right Playlist sidebar visible
     int sidebar_width = kSidebarWidthDefault;           // left source sidebar (logical px)
@@ -98,12 +76,9 @@ struct AppSettings {
     int layout_version = 0; // 2 = Spotify-style two-line Title cell (migrated on load)
     // ReplayGain normalization (AIMP-style): tag gain wins when enabled and
     // present, on-the-fly analysis otherwise, default gain as last resort.
-    bool replaygain_enabled = false;
-    double replaygain_default_db = 0.0;
-    bool replaygain_analyse_on_fly = false;
-    double replaygain_preamp_analyse_db = 0.0;
-    bool replaygain_use_tags = true;
-    double replaygain_preamp_tags_db = 0.0;
+    bool replaygain_enabled = false; double replaygain_default_db = 0.0;
+    bool replaygain_analyse_on_fly = false; double replaygain_preamp_analyse_db = 0.0;
+    bool replaygain_use_tags = true; double replaygain_preamp_tags_db = 0.0;
     bool replaygain_album_source = false; // false = track/file gain
     // Per-column logical widths (empty = default flexible layout).
     std::vector<int> library_column_widths;  // TrackListColumn order
@@ -122,40 +97,32 @@ struct AppSettings {
     // YouTube keeps one list per search kind (songs/playlists are separate
     // histories); radio has its own. Local library search has no history.
     std::vector<std::wstring> youtube_last_song_searches;
-    std::vector<std::wstring> youtube_last_playlist_searches;
-    std::vector<std::wstring> radio_last_searches;
+    std::vector<std::wstring> youtube_last_playlist_searches; std::vector<std::wstring> radio_last_searches;
     // Cue sheet import during scan: 0 = ignore, 1 = replace covered files
     // with virtual segments (default), 2 = keep files and add segments.
     int cue_import_mode = 1;
 };
-
 std::wstring settings_to_ini(const AppSettings& settings);
 AppSettings settings_from_ini(const std::wstring& ini_text);
-
 inline constexpr size_t kLastSearchLimit = 10;
-
 // Records a completed search at the front of a history list: tabs/newlines
 // stripped, empty queries ignored, case-insensitive duplicates moved to
 // the front (latest casing wins), list capped at kLastSearchLimit. When
 // ts > 0 the entry is stamped with it (unix seconds) as a trailing
 // tab-separated field; re-pushing a renamed entry keeps its label.
-void push_last_search(std::vector<std::wstring>& list, const std::wstring& query,
-                      long long ts = 0);
+void push_last_search(std::vector<std::wstring>& list, const std::wstring& query, long long ts = 0);
 // Unix timestamp stamped on a stored entry, or 0 for legacy entries.
 long long last_search_ts_of(const std::wstring& entry);
-
 // One entry of a merged recent-search display list.
 struct RecentSearchItem {
     int source = 0; // passed through to the caller (0/1 YouTube kinds, 2 radio)
     size_t index = 0; // index inside that source's history list
     long long ts = 0; // 0 = legacy unstamped entry
 };
-
 // Merges two history lists newest-first: stamped entries sorted by ts
 // descending (source A wins ties), then legacy unstamped entries in
 // stored order (list A first, then list B). Capped at limit.
-std::vector<RecentSearchItem> merge_recent_searches(
-    const std::vector<std::wstring>& list_a, int source_a,
+std::vector<RecentSearchItem> merge_recent_searches( const std::vector<std::wstring>& list_a, int source_a,
     const std::vector<std::wstring>& list_b, int source_b, size_t limit);
 // Index of query in a history list (case-insensitive trimmed match), or -1.
 int find_last_search(const std::vector<std::wstring>& list, const std::wstring& query);
@@ -166,7 +133,6 @@ std::wstring last_search_query_of(const std::wstring& entry);
 std::wstring last_search_label_of(const std::wstring& entry);
 // Renames one entry (label == query stores the plain legacy form);
 // returns false for an out-of-range index or an empty label.
-bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index,
-                              const std::wstring& label);
+bool rename_last_search_entry(std::vector<std::wstring>& list, size_t index, const std::wstring& label);
 // Removes one entry; returns false for an out-of-range index.
 bool remove_last_search_entry(std::vector<std::wstring>& list, size_t index);

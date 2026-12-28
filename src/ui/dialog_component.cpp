@@ -10,327 +10,173 @@
 #include "themed_edit.h"
 
 namespace dialogui {
-
-int px(int dpi, int logical)
-{
-    return MulDiv(logical, dpi > 0 ? dpi : 96, 96);
-}
-
-UiFont title_font(int dpi)
-{
-    return make_ui_font(16, 600, L"Segoe UI Variable Display", dpi);
-}
-
-std::vector<std::wstring> wrap_lines(const UiFont& font, const std::wstring& text,
-                                     int max_width_px)
-{
+int px(int dpi, int logical) { return MulDiv(logical, dpi > 0 ? dpi : 96, 96); }
+UiFont title_font(int dpi) { return make_ui_font(16, 600, L"Segoe UI Variable Display", dpi); }
+std::vector<std::wstring> wrap_lines(const UiFont& font, const std::wstring& text, int max_width_px) {
     std::vector<std::wstring> lines;
     size_t start = 0;
     while (start <= text.size()) {
         const size_t nl = text.find(L'\n', start);
-        std::wstring para =
-            text.substr(start, nl == std::wstring::npos ? std::wstring::npos : nl - start);
-        if (!para.empty() && para.back() == L'\r')
-            para.pop_back();
-        if (para.empty()) {
-            lines.push_back(L"");
-        } else {
+        std::wstring para = text.substr(start, nl == std::wstring::npos ? std::wstring::npos : nl - start);
+        if (!para.empty() && para.back() == L'\r') para.pop_back();
+        if (para.empty()) lines.push_back(L"");
+        else {
             std::wstring cur;
             size_t i = 0;
             while (i < para.size()) {
                 size_t sp = para.find(L' ', i);
-                if (sp == std::wstring::npos)
-                    sp = para.size();
-                const std::wstring word = para.substr(i, sp - i);
-                const std::wstring trial = cur.empty() ? word : cur + L" " + word;
-                if (!cur.empty() && text_measure(font, trial).cx > max_width_px) {
-                    lines.push_back(cur);
-                    cur = word;
-                } else {
-                    cur = trial;
-                }
-                if (sp >= para.size())
-                    break;
+                if (sp == std::wstring::npos) sp = para.size();
+                const std::wstring word = para.substr(i, sp - i), trial = cur.empty() ? word : cur + L" " + word;
+                if (!cur.empty() && text_measure(font, trial).cx > max_width_px) { lines.push_back(cur); cur = word; } else cur = trial;
+                if (sp >= para.size()) break;
                 i = sp + 1;
             }
-            if (!cur.empty())
-                lines.push_back(cur);
+            if (!cur.empty()) lines.push_back(cur);
         }
-        if (nl == std::wstring::npos)
-            break;
+        if (nl == std::wstring::npos) break;
         start = nl + 1;
-        if (start == text.size()) {
-            lines.push_back(L"");
-            break;
-        }
+        if (start == text.size()) { lines.push_back(L""); break; }
     }
-    if (lines.empty())
-        lines.push_back(L"");
+    if (lines.empty()) lines.push_back(L"");
     return lines;
 }
-
-void apply_frame(HWND hwnd, int width_px, int height_px, int dpi, const Theme& theme)
-{
-    if (!hwnd)
-        return;
+void apply_frame(HWND hwnd, int width_px, int height_px, int dpi, const Theme& theme) {
+    if (!hwnd) return;
     apply_window_theme(hwnd, theme);
     if (!apply_rounded_corners(hwnd)) {
         const int r = px(dpi, kRadiusLogical);
-        if (HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, r * 2, r * 2))
-            SetWindowRgn(hwnd, rgn, TRUE);
+        if (HRGN rgn = CreateRoundRectRgn(0, 0, width_px + 1, height_px + 1, r * 2, r * 2)) SetWindowRgn(hwnd, rgn, TRUE);
     }
 }
-
-void paint_surface(Canvas& canvas, const Theme& theme, int w, int h, int dpi)
-{
+void paint_surface(Canvas& canvas, const Theme& theme, int w, int h, int dpi) { (void)dpi; canvas.ring(0, 0, w, h, canvas.s(kRadiusLogical), 1, theme.border, theme.card); }
+void paint_title_row(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const UiFont& title_font, int dpi, const RECT& title_rect,
+                     const RECT& close_rect, const std::wstring& title, bool close_hot, bool close_pressed) {
     (void)dpi;
-    canvas.ring(0, 0, w, h, canvas.s(kRadiusLogical), 1, theme.border, theme.card);
-}
-
-void paint_title_row(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
-                     const UiFont& title_font, int dpi, const RECT& title_rect,
-                     const RECT& close_rect, const std::wstring& title, bool close_hot,
-                     bool close_pressed)
-{
-    (void)dpi;
-    canvas.text(title_font, title, title_rect, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
-                theme.text);
+    canvas.text(title_font, title, title_rect, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
     if (close_rect.right > close_rect.left) {
         if (close_hot) {
             const int inset = canvas.s(2);
-            canvas.round_fill(close_rect.left + inset, close_rect.top + inset,
-                              close_rect.right - inset, close_rect.bottom - inset,
-                              canvas.s(ui_metrics::kRadiusSmall),
-                              close_pressed ? style_press_fill(theme) : style_control_hover(theme));
+            canvas.round_fill(close_rect.left + inset, close_rect.top + inset, close_rect.right - inset, close_rect.bottom - inset,
+                              canvas.s(ui_metrics::kRadiusSmall), close_pressed ? style_press_fill(theme) : style_control_hover(theme));
         }
-        canvas.text(fonts.icons, glyph::kCancel, close_rect, DT_CENTER,
-                    close_hot ? theme.text : theme.text2);
+        canvas.text(fonts.icons, glyph::kCancel, close_rect, DT_CENTER, close_hot ? theme.text : theme.text2);
     }
 }
-
-ButtonLayout layout_buttons(int content_left, int content_right, int y, int dpi,
-                            const std::wstring& action_label, bool show_cancel)
-{
+ButtonLayout layout_buttons(int content_left, int content_right, int y, int dpi, const std::wstring& action_label, bool show_cancel) {
     ButtonLayout out;
     out.has_cancel = show_cancel;
     const UiFont button_font = make_ui_font(12, 600, L"Segoe UI Variable Text", dpi);
-    const int h = px(dpi, kButtonHLogical);
-    const int gap = px(dpi, kButtonGapLogical);
-    const int min_w = px(dpi, kButtonMinWLogical);
-    const int pad_x = px(dpi, 12);
-    const int action_w =
-        std::max(min_w, static_cast<int>(text_measure(button_font, action_label).cx) + pad_x * 2);
+    const int h = px(dpi, kButtonHLogical), gap = px(dpi, kButtonGapLogical), min_w = px(dpi, kButtonMinWLogical), pad_x = px(dpi, 12);
+    const int action_w = std::max(min_w, static_cast<int>(text_measure(button_font, action_label).cx) + pad_x * 2);
     int right = content_right;
     if (show_cancel) {
-        const int cancel_w =
-            std::max(min_w, static_cast<int>(text_measure(button_font, L"Cancel").cx) +
-                                pad_x * 2);
+        const int cancel_w = std::max(min_w, static_cast<int>(text_measure(button_font, L"Cancel").cx) + pad_x * 2);
         out.cancel = { right - cancel_w, y, right, y + h };
         right = out.cancel.left - gap;
     }
     out.action = { right - action_w, y, right, y + h };
-    if (out.action.left < content_left)
-        out.action.left = content_left;
+    if (out.action.left < content_left) out.action.left = content_left;
     return out;
 }
-
-static void paint_button_frame(Canvas& canvas, const Theme& theme, const RECT& rect,
-                               COLORREF fill, COLORREF border, bool focused, int radius)
-{
+static void paint_button_frame(Canvas& canvas, const Theme& theme, const RECT& rect, COLORREF fill, COLORREF border, bool focused, int radius) {
     const int r = radius > 0 ? radius : canvas.s(kRadiusLogical);
     if (focused) {
         canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, r, fill, theme.accent);
-        const int th = std::max(1, canvas.s(2));
-        canvas.ring(rect.left, rect.top, rect.right, rect.bottom, r, th, theme.accent, fill);
-    } else {
-        canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, r, fill, border);
-    }
+        canvas.ring(rect.left, rect.top, rect.right, rect.bottom, r, std::max(1, canvas.s(2)), theme.accent, fill);
+    } else canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, r, fill, border);
 }
-
-void paint_action_button(Canvas& canvas, const Theme& theme, const UiFont& font,
-                         const RECT& rect, const std::wstring& label, bool destructive,
-                         bool enabled, bool focused, bool hot, bool down, int radius)
-{
-    COLORREF fill;
-    COLORREF border;
-    COLORREF text;
-    if (!enabled) {
-        fill = blend_color(theme.card, theme.text, theme.dark ? 0.14 : 0.08);
-        border = theme.border;
-        text = style_disabled(theme);
-    } else if (destructive) {
-        fill = down ? blend_color(theme.bad, RGB(0, 0, 0), 0.16)
-                    : hot ? blend_color(theme.bad, theme.text, 0.12) : theme.bad;
-        border = fill;
-        text = style_contrast_text(fill);
-    } else {
-        fill = down ? style_accent_pressed(theme)
-                    : hot ? style_accent_hover(theme) : theme.accent;
-        border = fill;
-        text = theme.on_accent;
-    }
+void paint_action_button(Canvas& canvas, const Theme& theme, const UiFont& font, const RECT& rect, const std::wstring& label,
+                         bool destructive, bool enabled, bool focused, bool hot, bool down, int radius) {
+    COLORREF fill, border, text;
+    if (!enabled) { fill = blend_color(theme.card, theme.text, theme.dark ? 0.14 : 0.08); border = theme.border; text = style_disabled(theme); }
+    else if (destructive) {
+        fill = down ? blend_color(theme.bad, RGB(0, 0, 0), 0.16) : hot ? blend_color(theme.bad, theme.text, 0.12) : theme.bad;
+        border = fill; text = style_contrast_text(fill);
+    } else { fill = down ? style_accent_pressed(theme) : hot ? style_accent_hover(theme) : theme.accent; border = fill; text = theme.on_accent; }
     paint_button_frame(canvas, theme, rect, fill, border, enabled && focused, radius);
     canvas.text(font, label, rect, DT_CENTER, text);
 }
-
-void paint_cancel_button(Canvas& canvas, const Theme& theme, const UiFont& font,
-                         const RECT& rect, bool focused, bool hot, bool down, int radius)
-{
-    const COLORREF fill = style_neutral_fill(theme, hot, down);
-    paint_button_frame(canvas, theme, rect, fill, theme.border, focused, radius);
+void paint_cancel_button(Canvas& canvas, const Theme& theme, const UiFont& font, const RECT& rect, bool focused, bool hot, bool down, int radius) {
+    paint_button_frame(canvas, theme, rect, style_neutral_fill(theme, hot, down), theme.border, focused, radius);
     canvas.text(font, L"Cancel", rect, DT_CENTER, theme.text);
 }
-
-void restore_owner_focus(HWND owner, HWND prev_focus)
-{
-    if (prev_focus && IsWindow(prev_focus) && IsWindowEnabled(prev_focus))
-        SetFocus(prev_focus);
-    else if (owner && IsWindow(owner))
-        SetFocus(owner);
+void restore_owner_focus(HWND owner, HWND prev_focus) {
+    if (prev_focus && IsWindow(prev_focus) && IsWindowEnabled(prev_focus)) SetFocus(prev_focus);
+    else if (owner && IsWindow(owner)) SetFocus(owner);
 }
-
 } // namespace dialogui
 
 namespace {
-
 constexpr wchar_t kModalClass[] = L"LightMusic.ModalDialog";
 constexpr int kEditId = 1001;
-
 enum class ModalKind { Prompt, Confirm, Alert };
 enum { FocusNone = 0, FocusAction = 1, FocusCancel = 2, FocusEdit = 3, FocusClose = 4 };
-
 struct ModalState {
-    HWND hwnd = nullptr;
-    HWND edit = nullptr;
-    HWND owner = nullptr;
-    HWND prev_focus = nullptr;
+    HWND hwnd = nullptr, edit = nullptr, owner = nullptr, prev_focus = nullptr;
     ThemedEdit edit_helper;
     Theme theme;
     UiFonts fonts;
     UiFont title_font;
     int dpi = 96;
     ModalKind kind = ModalKind::Prompt;
-    std::wstring title;
-    std::wstring label;
-    std::wstring placeholder;
-    std::wstring initial;
-    std::wstring action_label;
-    std::wstring error_text;
+    std::wstring title, label, placeholder, initial, action_label, error_text;
     std::wstring* out = nullptr;
     DialogPromptValidator validator;
-    bool destructive = false;
-    bool label_as_placeholder = false;
+    bool destructive = false, label_as_placeholder = false;
     std::vector<std::wstring> message_lines;
-    bool confirmed = false;
-    bool closing = false;
-    int width_px = 0;
-    int height_px = 0;
-    int hover_id = 0;
-    int pressed_id = 0;
-    int focus_id = FocusNone;
-    bool tracking = false;
-    RECT title_rect{};
-    RECT close_rect{};
-    RECT label_rect{};
-    RECT field_rect{};
-    RECT error_rect{};
-    RECT message_rect{};
-    RECT action_rect{};
-    RECT cancel_rect{};
-    bool has_cancel = false;
+    bool confirmed = false, closing = false, tracking = false, has_cancel = false;
+    int width_px = 0, height_px = 0, hover_id = 0, pressed_id = 0, focus_id = FocusNone;
+    RECT title_rect{}, close_rect{}, label_rect{}, field_rect{}, error_rect{}, message_rect{}, action_rect{}, cancel_rect{};
 };
-
-std::wstring edit_text(ModalState* s)
-{
-    if (!s->edit)
-        return std::wstring();
+std::wstring edit_text(ModalState* s) {
+    if (!s->edit) return std::wstring();
     const int len = GetWindowTextLengthW(s->edit);
-    if (len <= 0)
-        return std::wstring();
+    if (len <= 0) return std::wstring();
     std::wstring value(static_cast<size_t>(len) + 1, L'\0');
     const int got = GetWindowTextW(s->edit, &value[0], len + 1);
     value.resize(got > 0 ? static_cast<size_t>(got) : 0);
     return value;
 }
-
-bool action_enabled(ModalState* s)
-{
-    if (s->kind != ModalKind::Prompt)
-        return true;
-    return !trim_ws(s->edit ? edit_text(s) : s->initial).empty();
-}
-
-void modal_layout(ModalState* s, bool apply)
-{
-    const int w = s->width_px;
-    const int pad = dialogui::px(s->dpi, dialogui::kPaddingLogical);
-    const int content_left = pad;
-    const int content_right = w - pad;
-    const int cy = pad;
-    const int title_row = dialogui::px(s->dpi, dialogui::kTitleRowLogical);
-    const int close_sz = dialogui::px(s->dpi, dialogui::kCloseSizeLogical);
+bool action_enabled(ModalState* s) { return s->kind != ModalKind::Prompt || !trim_ws(s->edit ? edit_text(s) : s->initial).empty(); }
+void modal_layout(ModalState* s, bool apply) {
+    const int w = s->width_px, pad = dialogui::px(s->dpi, dialogui::kPaddingLogical), content_left = pad, content_right = w - pad, cy = pad;
+    const int title_row = dialogui::px(s->dpi, dialogui::kTitleRowLogical), close_sz = dialogui::px(s->dpi, dialogui::kCloseSizeLogical);
     s->close_rect = { content_right - close_sz, cy, content_right, cy + close_sz };
-    s->title_rect = { content_left, cy, s->close_rect.left - dialogui::px(s->dpi, 8),
-                      cy + title_row };
+    s->title_rect = { content_left, cy, s->close_rect.left - dialogui::px(s->dpi, 8), cy + title_row };
     int y = cy + title_row + dialogui::px(s->dpi, dialogui::kTitleContentGapLogical);
-
     if (s->kind == ModalKind::Prompt) {
         if (!s->label_as_placeholder && !s->label.empty()) {
             s->label_rect = { content_left, y, content_right, y + dialogui::px(s->dpi, 18) };
             y += dialogui::px(s->dpi, 18) + dialogui::px(s->dpi, 8);
-        } else {
-            s->label_rect = RECT{};
-        }
+        } else s->label_rect = RECT{};
         s->field_rect = { content_left, y, content_right, y + dialogui::px(s->dpi, 36) };
         y += dialogui::px(s->dpi, 36);
         if (!s->error_text.empty()) {
             const int eh = dialogui::px(s->dpi, 18);
-            s->error_rect = { content_left, y + dialogui::px(s->dpi, 6), content_right,
-                              y + dialogui::px(s->dpi, 6) + eh };
+            s->error_rect = { content_left, y + dialogui::px(s->dpi, 6), content_right, y + dialogui::px(s->dpi, 6) + eh };
             y += dialogui::px(s->dpi, 6) + eh;
-        } else {
-            s->error_rect = RECT{};
-        }
+        } else s->error_rect = RECT{};
     } else {
-        const int line_h = dialogui::px(s->dpi, 20);
-        const int lines = std::max(1, static_cast<int>(s->message_lines.size()));
+        const int line_h = dialogui::px(s->dpi, 20), lines = std::max(1, static_cast<int>(s->message_lines.size()));
         s->message_rect = { content_left, y, content_right, y + lines * line_h };
         y += lines * line_h;
     }
-
     y += dialogui::px(s->dpi, dialogui::kContentButtonsGapLogical);
-    const dialogui::ButtonLayout buttons = dialogui::layout_buttons(
-        content_left, content_right, y, s->dpi, s->action_label, s->has_cancel);
-    s->action_rect = buttons.action;
-    s->cancel_rect = buttons.cancel;
+    const dialogui::ButtonLayout buttons = dialogui::layout_buttons(content_left, content_right, y, s->dpi, s->action_label, s->has_cancel);
+    s->action_rect = buttons.action; s->cancel_rect = buttons.cancel;
     s->height_px = y + dialogui::px(s->dpi, dialogui::kButtonHLogical) + pad;
-
-    if (!apply)
-        return;
-    if (s->edit) {
-        const int inset_x = dialogui::px(s->dpi, 8);
-        const int frame_h = static_cast<int>(s->field_rect.bottom - s->field_rect.top);
-        const int eh = std::min(frame_h - dialogui::px(s->dpi, 4),
-                                s->edit_helper.line_height() + dialogui::px(s->dpi, 2));
-        const int ew = std::max(1, static_cast<int>(s->field_rect.right - s->field_rect.left) -
-                                       2 * inset_x);
-        const int ex = s->field_rect.left + inset_x;
-        const int ey = s->field_rect.top + (frame_h - eh) / 2;
-        MoveWindow(s->edit, ex, ey, ew, std::max(1, eh), TRUE);
-    }
+    if (!apply || !s->edit) return;
+    const int inset_x = dialogui::px(s->dpi, 8), frame_h = static_cast<int>(s->field_rect.bottom - s->field_rect.top);
+    const int eh = std::min(frame_h - dialogui::px(s->dpi, 4), s->edit_helper.line_height() + dialogui::px(s->dpi, 2));
+    const int ew = std::max(1, static_cast<int>(s->field_rect.right - s->field_rect.left) - 2 * inset_x);
+    MoveWindow(s->edit, s->field_rect.left + inset_x, s->field_rect.top + (frame_h - eh) / 2, ew, std::max(1, eh), TRUE);
 }
-
-void modal_prepare(ModalState& s)
-{
-    s.fonts = make_ui_fonts(s.dpi);
-    s.title_font = dialogui::title_font(s.dpi);
+void modal_prepare(ModalState& s) {
+    s.fonts = make_ui_fonts(s.dpi); s.title_font = dialogui::title_font(s.dpi);
     const int pad = dialogui::px(s.dpi, dialogui::kPaddingLogical);
-    if (s.kind == ModalKind::Prompt) {
-        s.width_px = dialogui::px(s.dpi, 400);
-        s.has_cancel = true;
-    } else {
-        s.action_label = s.action_label.empty() ? L"Close" : s.action_label;
-        s.has_cancel = s.kind == ModalKind::Confirm;
+    if (s.kind == ModalKind::Prompt) { s.width_px = dialogui::px(s.dpi, 400); s.has_cancel = true; }
+    else {
+        s.action_label = s.action_label.empty() ? L"Close" : s.action_label; s.has_cancel = s.kind == ModalKind::Confirm;
         s.width_px = dialogui::px(s.dpi, 400);
         s.message_lines = dialogui::wrap_lines(s.fonts.body, s.label, s.width_px - 2 * pad);
         if (s.kind == ModalKind::Confirm && s.message_lines.size() > 3) {
@@ -340,558 +186,282 @@ void modal_prepare(ModalState& s)
     }
     modal_layout(&s, false);
 }
-
-void modal_set_error(ModalState* s, const std::wstring& error)
-{
-    if (!s || s->error_text == error)
-        return;
+void modal_set_error(ModalState* s, const std::wstring& error) {
+    if (!s || s->error_text == error) return;
     RECT wr{};
-    if (s->hwnd && IsWindow(s->hwnd))
-        GetWindowRect(s->hwnd, &wr);
+    if (s->hwnd && IsWindow(s->hwnd)) GetWindowRect(s->hwnd, &wr);
     s->error_text = error;
     modal_layout(s, false);
     if (s->hwnd && IsWindow(s->hwnd)) {
-        const int cx = (wr.left + wr.right) / 2;
-        const int cy = (wr.top + wr.bottom) / 2;
-        SetWindowPos(s->hwnd, nullptr, cx - s->width_px / 2, cy - s->height_px / 2,
-                     s->width_px, s->height_px, SWP_NOZORDER | SWP_NOACTIVATE);
-        modal_layout(s, true);
-        InvalidateRect(s->hwnd, nullptr, FALSE);
+        const int cx = (wr.left + wr.right) / 2, cy = (wr.top + wr.bottom) / 2;
+        SetWindowPos(s->hwnd, nullptr, cx - s->width_px / 2, cy - s->height_px / 2, s->width_px, s->height_px, SWP_NOZORDER | SWP_NOACTIVATE);
+        modal_layout(s, true); InvalidateRect(s->hwnd, nullptr, FALSE);
     }
 }
-
-std::wstring required_error(const ModalState* s)
-{
+std::wstring required_error(const ModalState* s) {
     std::wstring label = s->label;
-    for (wchar_t& c : label) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    if (label.find(L"name") != std::wstring::npos)
-        return L"Enter a name.";
-    if (label.find(L"link") != std::wstring::npos || label.find(L"url") != std::wstring::npos)
-        return L"Enter a link.";
+    for (wchar_t& c : label) { if (c >= L'A' && c <= L'Z') c = static_cast<wchar_t>(c - L'A' + L'a'); }
+    if (label.find(L"name") != std::wstring::npos) return L"Enter a name.";
+    if (label.find(L"link") != std::wstring::npos || label.find(L"url") != std::wstring::npos) return L"Enter a link.";
     return L"Enter a value.";
 }
-
-int modal_button_at(ModalState* s, POINT pt)
-{
-    if (point_in(s->close_rect, pt))
-        return FocusClose;
-    if (point_in(s->action_rect, pt))
-        return FocusAction;
-    if (s->has_cancel && point_in(s->cancel_rect, pt))
-        return FocusCancel;
-    return FocusNone;
+int modal_button_at(ModalState* s, POINT pt) {
+    if (point_in(s->close_rect, pt)) return FocusClose;
+    if (point_in(s->action_rect, pt)) return FocusAction;
+    return s->has_cancel && point_in(s->cancel_rect, pt) ? FocusCancel : FocusNone;
 }
-
-void modal_close(ModalState* s, bool confirmed)
-{
-    s->confirmed = confirmed;
-    s->closing = true;
-    if (s->hwnd)
-        PostMessageW(s->hwnd, WM_CLOSE, 0, 0);
-}
-
-void modal_try_confirm(ModalState* s)
-{
-    if (!s)
-        return;
-    if (s->kind == ModalKind::Prompt) {
-        const std::wstring value = trim_ws(s->edit ? edit_text(s) : s->initial);
-        if (value.empty()) {
-            modal_set_error(s, required_error(s));
-            if (s->edit)
-                SetFocus(s->edit);
-            s->focus_id = FocusEdit;
-            InvalidateRect(s->hwnd, nullptr, FALSE);
-            return;
-        }
-        if (s->validator) {
-            const std::wstring error = s->validator(value);
-            if (!error.empty()) {
-                modal_set_error(s, error);
-                if (s->edit)
-                    SetFocus(s->edit);
-                s->focus_id = FocusEdit;
-                InvalidateRect(s->hwnd, nullptr, FALSE);
-                return;
-            }
-        }
-        if (s->out)
-            *s->out = value;
-        modal_close(s, true);
-        return;
-    }
+void modal_close(ModalState* s, bool confirmed) { s->confirmed = confirmed; s->closing = true; if (s->hwnd) PostMessageW(s->hwnd, WM_CLOSE, 0, 0); }
+void modal_try_confirm(ModalState* s) {
+    if (!s) return;
+    if (s->kind != ModalKind::Prompt) { modal_close(s, true); return; }
+    const std::wstring value = trim_ws(s->edit ? edit_text(s) : s->initial);
+    auto fail = [&](const std::wstring& error) {
+        modal_set_error(s, error); if (s->edit) SetFocus(s->edit); s->focus_id = FocusEdit; InvalidateRect(s->hwnd, nullptr, FALSE);
+    };
+    if (value.empty()) { fail(required_error(s)); return; }
+    if (s->validator) { const std::wstring error = s->validator(value); if (!error.empty()) { fail(error); return; } }
+    if (s->out) *s->out = value;
     modal_close(s, true);
 }
-
-void modal_cancel(ModalState* s)
-{
-    if (s)
-        modal_close(s, false);
-}
-
-std::vector<int> focus_cycle(ModalState* s)
-{
+void modal_cancel(ModalState* s) { if (s) modal_close(s, false); }
+std::vector<int> focus_cycle(ModalState* s) {
     std::vector<int> ids;
-    if (s->kind == ModalKind::Prompt)
-        ids.push_back(FocusEdit);
-    if (action_enabled(s))
-        ids.push_back(FocusAction);
-    if (s->has_cancel)
-        ids.push_back(FocusCancel);
+    if (s->kind == ModalKind::Prompt) ids.push_back(FocusEdit);
+    if (action_enabled(s)) ids.push_back(FocusAction);
+    if (s->has_cancel) ids.push_back(FocusCancel);
     return ids;
 }
-
-void modal_move_focus(ModalState* s, bool backward)
-{
+void modal_move_focus(ModalState* s, bool backward) {
     std::vector<int> ids = focus_cycle(s);
-    if (ids.empty())
-        return;
+    if (ids.empty()) return;
     int cur = s->focus_id;
-    if (s->edit && GetFocus() == s->edit)
-        cur = FocusEdit;
-    int idx = 0;
-    if (std::find(ids.begin(), ids.end(), cur) == ids.end()) {
-        const int next = backward ? ids.back() : ids.front();
-        s->focus_id = next;
-    } else {
-        idx = static_cast<int>(std::find(ids.begin(), ids.end(), cur) - ids.begin());
-        idx = backward ? (idx - 1 + static_cast<int>(ids.size())) %
-                             static_cast<int>(ids.size())
-                       : (idx + 1) % static_cast<int>(ids.size());
+    if (s->edit && GetFocus() == s->edit) cur = FocusEdit;
+    if (std::find(ids.begin(), ids.end(), cur) == ids.end()) s->focus_id = backward ? ids.back() : ids.front();
+    else {
+        int idx = static_cast<int>(std::find(ids.begin(), ids.end(), cur) - ids.begin());
+        idx = backward ? (idx - 1 + static_cast<int>(ids.size())) % static_cast<int>(ids.size()) : (idx + 1) % static_cast<int>(ids.size());
         s->focus_id = ids[static_cast<size_t>(idx)];
     }
-    if (s->focus_id == FocusEdit && s->edit)
-        SetFocus(s->edit);
-    else if (s->hwnd)
-        SetFocus(s->hwnd);
+    if (s->focus_id == FocusEdit && s->edit) SetFocus(s->edit); else if (s->hwnd) SetFocus(s->hwnd);
     InvalidateRect(s->hwnd, nullptr, FALSE);
 }
-
-void paint_modal(Canvas& canvas, ModalState* s)
-{
-    const int w = s->width_px;
-    const int h = s->height_px;
-    if (w <= 0 || h <= 0)
-        return;
+void paint_modal(Canvas& canvas, ModalState* s) {
+    const int w = s->width_px, h = s->height_px;
+    if (w <= 0 || h <= 0) return;
     const Theme& theme = s->theme;
     auto S = [&canvas](int v) { return canvas.s(v); };
     dialogui::paint_surface(canvas, theme, w, h, s->dpi);
-    const bool close_hot = s->hover_id == FocusClose;
-    const bool close_down = close_hot && s->pressed_id == FocusClose;
-    dialogui::paint_title_row(canvas, theme, s->fonts, s->title_font, s->dpi, s->title_rect,
-                              s->close_rect, s->title, close_hot, close_down);
-
+    const bool close_hot = s->hover_id == FocusClose, close_down = close_hot && s->pressed_id == FocusClose;
+    dialogui::paint_title_row(canvas, theme, s->fonts, s->title_font, s->dpi, s->title_rect, s->close_rect, s->title, close_hot, close_down);
     if (s->kind == ModalKind::Prompt) {
-        if (s->label_rect.bottom > s->label_rect.top)
-            canvas.text(s->fonts.body, s->label, s->label_rect,
-                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text2);
-        const bool edit_focus =
-            s->focus_id == FocusEdit &&
-            (!s->edit || GetFocus() == s->edit);
-        const bool focused = edit_focus || !s->edit;
-        const COLORREF edge = focused ? theme.accent : theme.border;
-        canvas.ring(s->field_rect.left, s->field_rect.top, s->field_rect.right,
-                    s->field_rect.bottom, S(ui_metrics::kRadiusControl),
-                    focused ? std::max(1, S(2)) : 1, edge, theme.control);
+        if (s->label_rect.bottom > s->label_rect.top) canvas.text(s->fonts.body, s->label, s->label_rect, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text2);
+        const bool focused = (s->focus_id == FocusEdit && (!s->edit || GetFocus() == s->edit)) || !s->edit;
+        canvas.ring(s->field_rect.left, s->field_rect.top, s->field_rect.right, s->field_rect.bottom, S(ui_metrics::kRadiusControl),
+                    focused ? std::max(1, S(2)) : 1, focused ? theme.accent : theme.border, theme.control);
         if (!s->edit) {
             RECT tr = s->field_rect;
-            tr.left += dialogui::px(s->dpi, 8);
-            tr.right -= dialogui::px(s->dpi, 8);
+            tr.left += dialogui::px(s->dpi, 8); tr.right -= dialogui::px(s->dpi, 8);
             const bool has_value = !s->initial.empty();
-            canvas.text(s->fonts.body, has_value ? s->initial : s->placeholder, tr,
-                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
-                        has_value ? theme.text : theme.text2);
+            canvas.text(s->fonts.body, has_value ? s->initial : s->placeholder, tr, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, has_value ? theme.text : theme.text2);
         }
         if (s->error_rect.bottom > s->error_rect.top)
-            canvas.text(s->fonts.small, s->error_text, s->error_rect,
-                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.bad);
+            canvas.text(s->fonts.small, s->error_text, s->error_rect, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.bad);
     } else {
         const int line_h = dialogui::px(s->dpi, 20);
         for (size_t i = 0; i < s->message_lines.size(); ++i) {
-            RECT lr{ s->message_rect.left,
-                     s->message_rect.top + static_cast<int>(i) * line_h,
-                     s->message_rect.right,
-                     s->message_rect.top + static_cast<int>(i + 1) * line_h };
-            canvas.text(s->fonts.body, s->message_lines[i], lr,
-                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
+            RECT lr{ s->message_rect.left, s->message_rect.top + static_cast<int>(i) * line_h, s->message_rect.right, s->message_rect.top + static_cast<int>(i + 1) * line_h };
+            canvas.text(s->fonts.body, s->message_lines[i], lr, DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
         }
     }
-
     const bool enabled = action_enabled(s);
     const int radius = S(ui_metrics::kRadiusControl);
-    dialogui::paint_action_button(canvas, theme, s->fonts.button, s->action_rect,
-                                  s->action_label, s->destructive, enabled,
-                                  s->focus_id == FocusAction, s->hover_id == FocusAction,
-                                  s->pressed_id == FocusAction && s->hover_id == FocusAction,
-                                  radius);
-    if (s->has_cancel) {
-        dialogui::paint_cancel_button(canvas, theme, s->fonts.button, s->cancel_rect,
-                                      s->focus_id == FocusCancel, s->hover_id == FocusCancel,
-                                      s->pressed_id == FocusCancel &&
-                                          s->hover_id == FocusCancel,
-                                      radius);
-    }
+    dialogui::paint_action_button(canvas, theme, s->fonts.button, s->action_rect, s->action_label, s->destructive, enabled,
+                                  s->focus_id == FocusAction, s->hover_id == FocusAction, s->pressed_id == FocusAction && s->hover_id == FocusAction, radius);
+    if (s->has_cancel)
+        dialogui::paint_cancel_button(canvas, theme, s->fonts.button, s->cancel_rect, s->focus_id == FocusCancel, s->hover_id == FocusCancel,
+                                      s->pressed_id == FocusCancel && s->hover_id == FocusCancel, radius);
 }
-
-LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
-{
+LRESULT CALLBACK modal_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam) {
     ModalState* s = reinterpret_cast<ModalState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (msg == WM_NCCREATE) {
         auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
         s = static_cast<ModalState*>(create->lpCreateParams);
-        if (s) {
-            s->hwnd = hwnd;
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
-        }
+        if (s) { s->hwnd = hwnd; SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s)); }
     }
-    if (!s)
-        return DefWindowProcW(hwnd, msg, wparam, lparam);
+    if (!s) return DefWindowProcW(hwnd, msg, wparam, lparam);
+    auto pt_of = [&]() { return POINT{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) }; };
     switch (msg) {
-    case WM_SIZE:
-        InvalidateRect(hwnd, nullptr, FALSE);
-        return 0;
-    case WM_ERASEBKGND:
-        return 1;
+    case WM_SIZE: InvalidateRect(hwnd, nullptr, FALSE); return 0;
+    case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
-        PAINTSTRUCT ps{};
-        HDC dc = BeginPaint(hwnd, &ps);
-        Canvas canvas;
-        if (canvas.begin(dc, s->width_px, s->height_px, s->theme.card, s->dpi)) {
-            paint_modal(canvas, s);
-            canvas.end(0, 0);
-        }
-        EndPaint(hwnd, &ps);
-        return 0;
+        PAINTSTRUCT ps{}; HDC dc = BeginPaint(hwnd, &ps); Canvas canvas;
+        if (canvas.begin(dc, s->width_px, s->height_px, s->theme.card, s->dpi)) { paint_modal(canvas, s); canvas.end(0, 0); }
+        EndPaint(hwnd, &ps); return 0;
     }
-    case WM_CTLCOLOREDIT:
-        return s->edit_helper.handle_ctlcolor(reinterpret_cast<HDC>(wparam), s->theme, true);
+    case WM_CTLCOLOREDIT: return s->edit_helper.handle_ctlcolor(reinterpret_cast<HDC>(wparam), s->theme, true);
     case WM_COMMAND:
         if (HIWORD(wparam) == EN_CHANGE) {
             s->edit_helper.handle_command(EN_CHANGE);
-            if (!s->error_text.empty() && !trim_ws(edit_text(s)).empty())
-                modal_set_error(s, L"");
+            if (!s->error_text.empty() && !trim_ws(edit_text(s)).empty()) modal_set_error(s, L"");
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     case WM_MOUSEMOVE: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        const POINT pt = pt_of();
         const int hot = s->pressed_id == 0 ? modal_button_at(s, pt) : s->hover_id;
-        if (hot != s->hover_id) {
-            s->hover_id = hot;
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
+        if (hot != s->hover_id) { s->hover_id = hot; InvalidateRect(hwnd, nullptr, FALSE); }
         if (!s->tracking) {
-            TRACKMOUSEEVENT track{};
-            track.cbSize = sizeof(track);
-            track.dwFlags = TME_LEAVE;
-            track.hwndTrack = hwnd;
-            if (TrackMouseEvent(&track))
-                s->tracking = true;
+            TRACKMOUSEEVENT track{}; track.cbSize = sizeof(track); track.dwFlags = TME_LEAVE; track.hwndTrack = hwnd;
+            if (TrackMouseEvent(&track)) s->tracking = true;
         }
         return 0;
     }
     case WM_MOUSELEAVE:
         s->tracking = false;
-        if (s->hover_id != 0) {
-            s->hover_id = 0;
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
+        if (s->hover_id != 0) { s->hover_id = 0; InvalidateRect(hwnd, nullptr, FALSE); }
         return 0;
     case WM_LBUTTONDOWN: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        const int id = modal_button_at(s, pt);
-        if (id != FocusNone) {
-            s->pressed_id = id;
-            s->hover_id = id;
-            SetCapture(hwnd);
-            InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (s->edit && point_in(s->field_rect, pt)) {
-            s->focus_id = FocusEdit;
-            SetFocus(s->edit);
-        }
+        const int id = modal_button_at(s, pt_of());
+        if (id != FocusNone) { s->pressed_id = id; s->hover_id = id; SetCapture(hwnd); InvalidateRect(hwnd, nullptr, FALSE); }
+        else if (s->edit && point_in(s->field_rect, pt_of())) { s->focus_id = FocusEdit; SetFocus(s->edit); }
         return 0;
     }
     case WM_LBUTTONUP: {
-        POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        const int pressed = s->pressed_id;
-        s->pressed_id = 0;
-        if (GetCapture() == hwnd)
-            ReleaseCapture();
-        if (pressed != 0 && modal_button_at(s, pt) == pressed) {
-            if (pressed == FocusAction)
-                modal_try_confirm(s);
-            else
-                modal_cancel(s);
-        }
-        s->hover_id = modal_button_at(s, pt);
-        InvalidateRect(hwnd, nullptr, FALSE);
+        const POINT pt = pt_of(); const int pressed = s->pressed_id; s->pressed_id = 0;
+        if (GetCapture() == hwnd) ReleaseCapture();
+        if (pressed != 0 && modal_button_at(s, pt) == pressed) { if (pressed == FocusAction) modal_try_confirm(s); else modal_cancel(s); }
+        s->hover_id = modal_button_at(s, pt); InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
     case WM_CAPTURECHANGED:
-        if (s->pressed_id != 0) {
-            s->pressed_id = 0;
-            InvalidateRect(hwnd, nullptr, FALSE);
-        }
+        if (s->pressed_id != 0) { s->pressed_id = 0; InvalidateRect(hwnd, nullptr, FALSE); }
         return 0;
     case WM_KEYDOWN:
-        if (wparam == VK_ESCAPE)
-            modal_cancel(s);
-        else if (wparam == VK_RETURN)
-            modal_try_confirm(s);
-        else if (wparam == VK_TAB)
-            modal_move_focus(s, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        if (wparam == VK_ESCAPE) modal_cancel(s);
+        else if (wparam == VK_RETURN) modal_try_confirm(s);
+        else if (wparam == VK_TAB) modal_move_focus(s, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
         return 0;
-    case WM_CLOSE:
-        s->closing = true;
-        return 0;
+    case WM_CLOSE: s->closing = true; return 0;
     case WM_NCDESTROY:
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
-        s->hwnd = nullptr;
-        s->edit = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0); s->hwnd = nullptr; s->edit = nullptr;
         return DefWindowProcW(hwnd, msg, wparam, lparam);
-    default:
-        break;
+    default: break;
     }
     return DefWindowProcW(hwnd, msg, wparam, lparam);
 }
-
-void register_modal_class()
-{
+void register_modal_class() {
     static bool registered = false;
-    if (registered)
-        return;
+    if (registered) return;
     WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.style = CS_DBLCLKS;
-    wc.lpfnWndProc = modal_proc;
-    wc.hInstance = GetModuleHandleW(nullptr);
-    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.lpszClassName = kModalClass;
-    RegisterClassExW(&wc);
-    registered = true;
+    wc.cbSize = sizeof(wc); wc.style = CS_DBLCLKS; wc.lpfnWndProc = modal_proc;
+    wc.hInstance = GetModuleHandleW(nullptr); wc.hCursor = LoadCursorW(nullptr, IDC_ARROW); wc.lpszClassName = kModalClass;
+    RegisterClassExW(&wc); registered = true;
 }
-
-void center_window(HWND owner, int w, int h, int& x, int& y)
-{
+void center_window(HWND owner, int w, int h, int& x, int& y) {
     const bool has_owner = owner && IsWindow(owner);
     if (has_owner) {
-        RECT orc{};
-        GetWindowRect(owner, &orc);
-        x = orc.left + ((orc.right - orc.left) - w) / 2;
-        y = orc.top + ((orc.bottom - orc.top) - h) / 2;
+        RECT orc{}; GetWindowRect(owner, &orc);
+        x = orc.left + ((orc.right - orc.left) - w) / 2; y = orc.top + ((orc.bottom - orc.top) - h) / 2;
     } else {
-        RECT work{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        x = work.left + ((work.right - work.left) - w) / 2;
-        y = work.top + ((work.bottom - work.top) - h) / 2;
+        RECT work{}; SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+        x = work.left + ((work.right - work.left) - w) / 2; y = work.top + ((work.bottom - work.top) - h) / 2;
     }
-    HMONITOR mon = MonitorFromWindow(has_owner ? owner : GetDesktopWindow(),
-                                     MONITOR_DEFAULTTONEAREST);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    if (GetMonitorInfoW(mon, &mi)) {
-        const int wl = static_cast<int>(mi.rcWork.left);
-        const int wt = static_cast<int>(mi.rcWork.top);
-        const int wr = static_cast<int>(mi.rcWork.right);
-        const int wb = static_cast<int>(mi.rcWork.bottom);
-        x = std::clamp(x, wl, std::max(wl, wr - w));
-        y = std::clamp(y, wt, std::max(wt, wb - h));
+    MONITORINFO mi{}; mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromWindow(has_owner ? owner : GetDesktopWindow(), MONITOR_DEFAULTTONEAREST), &mi)) {
+        const int wl = static_cast<int>(mi.rcWork.left), wt = static_cast<int>(mi.rcWork.top), wr = static_cast<int>(mi.rcWork.right), wb = static_cast<int>(mi.rcWork.bottom);
+        x = std::clamp(x, wl, std::max(wl, wr - w)); y = std::clamp(y, wt, std::max(wt, wb - h));
     }
 }
-
-bool run_modal(ModalState& state)
-{
+bool run_modal(ModalState& state) {
     register_modal_class();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     const bool has_owner = state.owner && IsWindow(state.owner);
     state.prev_focus = GetFocus();
     modal_prepare(state);
-
     int x = 0, y = 0;
     center_window(has_owner ? state.owner : nullptr, state.width_px, state.height_px, x, y);
-    HWND hwnd = CreateWindowExW(0, kModalClass, state.title.c_str(), WS_POPUP | WS_CLIPCHILDREN,
-                                x, y, state.width_px, state.height_px,
+    HWND hwnd = CreateWindowExW(0, kModalClass, state.title.c_str(), WS_POPUP | WS_CLIPCHILDREN, x, y, state.width_px, state.height_px,
                                 has_owner ? state.owner : nullptr, nullptr, instance, &state);
-    if (!hwnd)
-        return false;
+    if (!hwnd) return false;
     state.hwnd = hwnd;
     dialogui::apply_frame(hwnd, state.width_px, state.height_px, state.dpi, state.theme);
-
     if (state.kind == ModalKind::Prompt) {
         ThemedEditCallbacks callbacks;
         callbacks.on_enter = [&state]() { modal_try_confirm(&state); };
         callbacks.on_escape = [&state]() { modal_cancel(&state); };
-        callbacks.on_change = [&state]() {
-            if (!state.error_text.empty() && !trim_ws(edit_text(&state)).empty())
-                modal_set_error(&state, L"");
-        };
-        state.edit_helper.set_callbacks(std::move(callbacks));
-        state.edit_helper.set_theme(state.theme);
-        state.edit_helper.set_font(state.fonts.body);
+        callbacks.on_change = [&state]() { if (!state.error_text.empty() && !trim_ws(edit_text(&state)).empty()) modal_set_error(&state, L""); };
+        state.edit_helper.set_callbacks(std::move(callbacks)); state.edit_helper.set_theme(state.theme); state.edit_helper.set_font(state.fonts.body);
         state.edit = state.edit_helper.create(hwnd, kEditId, state.initial, 200);
-        if (state.edit && !state.placeholder.empty())
-            SendMessageW(state.edit, EM_SETCUEBANNER, TRUE,
-                         reinterpret_cast<LPARAM>(state.placeholder.c_str()));
+        if (state.edit && !state.placeholder.empty()) SendMessageW(state.edit, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(state.placeholder.c_str()));
         modal_layout(&state, true);
     }
-
-    // Paint the card once before showing so the first visible frame is
-    // already drawn (no blank flash).
+    // Paint the card once before showing so the first visible frame is already drawn.
     if (HDC dc = GetDC(hwnd)) {
         Canvas canvas;
-        if (canvas.begin(dc, state.width_px, state.height_px, state.theme.card, state.dpi)) {
-            paint_modal(canvas, &state);
-            canvas.end(0, 0);
-        }
+        if (canvas.begin(dc, state.width_px, state.height_px, state.theme.card, state.dpi)) { paint_modal(canvas, &state); canvas.end(0, 0); }
         ReleaseDC(hwnd, dc);
     }
-
-    if (has_owner)
-        EnableWindow(state.owner, FALSE);
-    ShowWindow(hwnd, SW_SHOWNORMAL);
-    UpdateWindow(hwnd);
-    SetForegroundWindow(hwnd);
-    if (state.kind == ModalKind::Prompt && state.edit) {
-        state.focus_id = FocusEdit;
-        SendMessageW(state.edit, EM_SETSEL, 0, -1);
-        SetFocus(state.edit);
-    } else {
-        state.focus_id = state.destructive && state.has_cancel ? FocusCancel : FocusAction;
-        SetFocus(hwnd);
-    }
-
+    if (has_owner) EnableWindow(state.owner, FALSE);
+    ShowWindow(hwnd, SW_SHOWNORMAL); UpdateWindow(hwnd); SetForegroundWindow(hwnd);
+    if (state.kind == ModalKind::Prompt && state.edit) { state.focus_id = FocusEdit; SendMessageW(state.edit, EM_SETSEL, 0, -1); SetFocus(state.edit); }
+    else { state.focus_id = state.destructive && state.has_cancel ? FocusCancel : FocusAction; SetFocus(hwnd); }
     bool quit_requested = false;
     while (IsWindow(hwnd) && !quit_requested && !state.closing) {
-        MSG msg{};
-        const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
-        if (got <= 0) {
-            if (got == 0)
-                PostQuitMessage(static_cast<int>(msg.wParam));
-            quit_requested = true;
-            break;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) {
-            modal_move_focus(&state, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
-            continue;
-        }
-        TranslateMessage(&msg);
-        DispatchMessageW(&msg);
+        MSG msg{}; const BOOL got = GetMessageW(&msg, nullptr, 0, 0);
+        if (got <= 0) { if (got == 0) PostQuitMessage(static_cast<int>(msg.wParam)); quit_requested = true; break; }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_TAB) { modal_move_focus(&state, (GetKeyState(VK_SHIFT) & 0x8000) != 0); continue; }
+        TranslateMessage(&msg); DispatchMessageW(&msg);
     }
-
-    if (has_owner && IsWindow(state.owner)) {
-        EnableWindow(state.owner, TRUE);
-        SetForegroundWindow(state.owner);
-    }
-    if (IsWindow(hwnd))
-        DestroyWindow(hwnd);
+    if (has_owner && IsWindow(state.owner)) { EnableWindow(state.owner, TRUE); SetForegroundWindow(state.owner); }
+    if (IsWindow(hwnd)) DestroyWindow(hwnd);
     dialogui::restore_owner_focus(has_owner ? state.owner : nullptr, state.prev_focus);
     return state.confirmed;
 }
-
-int dpi_for_owner(HWND owner)
-{
-    int dpi = owner && IsWindow(owner) ? static_cast<int>(GetDpiForWindow(owner)) : 0;
-    return dpi > 0 ? dpi : 96;
+int dpi_for_owner(HWND owner) { const int dpi = owner && IsWindow(owner) ? static_cast<int>(GetDpiForWindow(owner)) : 0; return dpi > 0 ? dpi : 96; }
+void init_modal(ModalState& state, HWND owner, const Theme& theme, ModalKind kind, const std::wstring& title, const std::wstring& label) {
+    state.owner = owner && IsWindow(owner) ? owner : nullptr; state.theme = theme; state.dpi = dpi_for_owner(owner); state.kind = kind; state.title = title; state.label = label;
 }
-
 } // namespace
 
-bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
-                   const std::wstring& label, const std::wstring& placeholder,
-                   const std::wstring& initial, const std::wstring& action_label,
-                   bool destructive, bool label_as_placeholder, std::wstring& out_text,
-                   size_t max_chars, const DialogPromptValidator& validate)
-{
+bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title, const std::wstring& label, const std::wstring& placeholder,
+                   const std::wstring& initial, const std::wstring& action_label, bool destructive, bool label_as_placeholder, std::wstring& out_text,
+                   size_t max_chars, const DialogPromptValidator& validate) {
     (void)max_chars;
     ModalState state;
-    state.owner = owner && IsWindow(owner) ? owner : nullptr;
-    state.theme = theme;
-    state.dpi = dpi_for_owner(owner);
-    state.kind = ModalKind::Prompt;
-    state.title = title;
-    state.label = label;
+    init_modal(state, owner, theme, ModalKind::Prompt, title, label);
     state.placeholder = !placeholder.empty() ? placeholder : (label_as_placeholder ? label : L"");
-    state.label_as_placeholder = label_as_placeholder;
-    state.initial = initial;
-    state.action_label = action_label.empty() ? L"Save" : action_label;
-    state.destructive = destructive;
-    state.validator = validate;
-    std::wstring value;
-    state.out = &value;
-    if (!run_modal(state))
-        return false;
+    state.label_as_placeholder = label_as_placeholder; state.initial = initial;
+    state.action_label = action_label.empty() ? L"Save" : action_label; state.destructive = destructive; state.validator = validate;
+    std::wstring value; state.out = &value;
+    if (!run_modal(state)) return false;
     out_text = value;
     return true;
 }
-
-bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title,
-                    const std::wstring& message, const std::wstring& action_label,
-                    bool destructive)
-{
+bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title, const std::wstring& message, const std::wstring& action_label, bool destructive) {
     ModalState state;
-    state.owner = owner && IsWindow(owner) ? owner : nullptr;
-    state.theme = theme;
-    state.dpi = dpi_for_owner(owner);
-    state.kind = ModalKind::Confirm;
-    state.title = title;
-    state.label = message;
-    state.action_label = action_label.empty() ? L"Delete" : action_label;
-    state.destructive = destructive;
+    init_modal(state, owner, theme, ModalKind::Confirm, title, message);
+    state.action_label = action_label.empty() ? L"Delete" : action_label; state.destructive = destructive;
     return run_modal(state);
 }
-
-void dialog_alert(HWND owner, const Theme& theme, const std::wstring& title,
-                  const std::wstring& message)
-{
+void dialog_alert(HWND owner, const Theme& theme, const std::wstring& title, const std::wstring& message) {
     ModalState state;
-    state.owner = owner && IsWindow(owner) ? owner : nullptr;
-    state.theme = theme;
-    state.dpi = dpi_for_owner(owner);
-    state.kind = ModalKind::Alert;
-    state.title = title;
-    state.label = message;
-    state.action_label = L"Close";
-    state.destructive = false;
+    init_modal(state, owner, theme, ModalKind::Alert, title, message);
+    state.action_label = L"Close"; state.destructive = false;
     run_modal(state);
 }
-
-void dialog_render_preview(HDC dc, int w, int h, const Theme& theme, int dpi,
-                           const DialogPreviewSpec& spec)
-{
+void dialog_render_preview(HDC dc, int w, int h, const Theme& theme, int dpi, const DialogPreviewSpec& spec) {
     ModalState state;
-    state.theme = theme;
-    state.dpi = dpi;
-    state.title = spec.title;
-    state.label = spec.body;
-    state.action_label = spec.action_label;
-    state.destructive = spec.destructive;
-    state.label_as_placeholder = spec.label_as_placeholder;
-    state.initial = spec.initial;
+    state.theme = theme; state.dpi = dpi; state.title = spec.title; state.label = spec.body; state.action_label = spec.action_label;
+    state.destructive = spec.destructive; state.label_as_placeholder = spec.label_as_placeholder; state.initial = spec.initial;
     state.error_text = spec.has_error ? spec.error_text : L"";
-    if (spec.kind == 0) {
-        state.kind = ModalKind::Prompt;
-        state.placeholder = spec.label_as_placeholder ? spec.label : L"";
-    } else if (spec.kind == 1) {
-        state.kind = ModalKind::Confirm;
-    } else {
-        state.kind = ModalKind::Alert;
-    }
+    if (spec.kind == 0) { state.kind = ModalKind::Prompt; state.placeholder = spec.label_as_placeholder ? spec.label : L""; }
+    else if (spec.kind == 1) state.kind = ModalKind::Confirm; else state.kind = ModalKind::Alert;
     modal_prepare(state);
-    state.focus_id = state.kind == ModalKind::Prompt
-                         ? FocusEdit
-                         : (state.destructive && state.has_cancel ? FocusCancel : FocusAction);
+    state.focus_id = state.kind == ModalKind::Prompt ? FocusEdit : (state.destructive && state.has_cancel ? FocusCancel : FocusAction);
     const COLORREF veil = style_modal_veil(theme);
     Canvas bg;
-    if (bg.begin(dc, w, h, veil, dpi))
-        bg.end(0, 0);
-    const int cx = std::max(0, (w - state.width_px) / 2);
-    const int cy = std::max(0, (h - state.height_px) / 2);
+    if (bg.begin(dc, w, h, veil, dpi)) bg.end(0, 0);
+    const int cx = std::max(0, (w - state.width_px) / 2), cy = std::max(0, (h - state.height_px) / 2);
     Canvas card;
-    if (card.begin(dc, state.width_px, state.height_px, veil, dpi)) {
-        paint_modal(card, &state);
-        card.end(cx, cy);
-    }
+    if (card.begin(dc, state.width_px, state.height_px, veil, dpi)) { paint_modal(card, &state); card.end(cx, cy); }
 }

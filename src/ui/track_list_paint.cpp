@@ -1,440 +1,247 @@
 #include "track_list.h"
 #include "track_list_internal.h"
-
 #include <algorithm>
 #include <cstdio>
 #include <cwchar>
-
 #include "format.h"
 #include "row_paint.h"
 #include "scrollbar.h"
 
 namespace {
-
-const bool kColumnRight[COL_COUNT] = {
-    true, false, false, false, true, false, true, true, false
-};
-
+const bool kColumnRight[COL_COUNT] = { true, false, false, false, true, false, true, true, false };
 } // namespace
 
-void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
-                      const TrackRowModel& model, int sort_column, bool sort_desc,
-                      int hover_column, bool /*playing*/, const TrackListEmptyState& empty,
-                      const ExplorerRowModel* explorer,
-                      const CollectionListRowModel* collection_list) const
-{
-    if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
-        return;
-
-    const int pad = canvas.s(6);
-    const RECT header = header_rect();
-    const RECT rows = rows_rect();
-    const bool exp = explorer_mode_;
-    const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
+void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts, const TrackRowModel& model,
+                      int sort_column, bool sort_desc, int hover_column, bool /*playing*/,
+                      const TrackListEmptyState& empty, const ExplorerRowModel* explorer,
+                      const CollectionListRowModel* collection_list) const {
+    if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top) { return; } const int pad = canvas.s(6);
+    const RECT header = header_rect(), rows = rows_rect(); const bool exp = explorer_mode_; const int ncols = exp ? kExplorerColumnCount : COL_COUNT;
 
     // Column header.
     canvas.fill_rect(header.left, header.top, header.right, header.bottom, style_header_bg(theme));
     canvas.fill_rect(header.left, header.bottom - 1, header.right, header.bottom, theme.border);
-    const RECT content_clip{ bounds_.left, bounds_.top,
-                             std::max<int>(bounds_.left, static_cast<int>(bounds_.right) - gutter_),
-                             bounds_.bottom };
-    canvas.set_clip_rect(content_clip);
-
-    const int sorted_ui =
-        exp ? ((sort_column >= 0 && sort_column < COL_COUNT) ? sort_column : -1)
-            : track_ui_column_for_sort(sort_column);
-    for (int c = 0; c < ncols; ++c) {
-        if (!column_visible(c))
-            continue;
-        const RECT col = columns_[c];
-        if (col.right <= col.left)
-            continue;
-        canvas.set_clip_rect(content_clip);
-        const bool sortable =
-            list_mode_ ? false : (exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0);
-        if (hover_column == c && sortable) {
-            canvas.round_fill(col.left + canvas.s(2), header.top + canvas.s(3),
-                              col.right - canvas.s(2), header.bottom - canvas.s(3), canvas.s(5),
-                              style_header_hover(theme));
-        }
-        RECT tr{ col.left + pad, header.top, col.right - pad, header.bottom };
-        if (tr.right - tr.left < canvas.s(8))
-            continue;
-        const bool sorted = (c == sorted_ui);
+    const RECT content_clip{ bounds_.left, bounds_.top, std::max<int>(bounds_.left, static_cast<int>(bounds_.right) - gutter_), bounds_.bottom };
+    canvas.set_clip_rect(content_clip); const int sorted_ui = exp ? ((sort_column >= 0 && sort_column < COL_COUNT) ? sort_column : -1) : track_ui_column_for_sort(sort_column);
+    for (int c = 0; c < ncols; ++c) { if (!column_visible(c)) continue; const RECT col = columns_[c];
+        if (col.right <= col.left) { continue; } canvas.set_clip_rect(content_clip);
+        const bool sortable = list_mode_ ? false : (exp ? (c != COL_NUMBER) : track_sort_column_for_ui(c) >= 0);
+        if (hover_column == c && sortable)
+            canvas.round_fill(col.left + canvas.s(2), header.top + canvas.s(3), col.right - canvas.s(2), header.bottom - canvas.s(3),
+                              canvas.s(5), style_header_hover(theme));
+        RECT tr{ col.left + pad, header.top, col.right - pad, header.bottom }; if (tr.right - tr.left < canvas.s(8)) continue; const bool sorted = c == sorted_ui;
         const COLORREF color = sorted ? theme.text : theme.text2;
-        const std::wstring list_title =
-            list_mode_ && collection_list && c == COL_TITLE
-                ? collection_list->list_header()
-                : std::wstring();
-        const std::wstring& label =
-            !list_title.empty()
-                ? list_title
-                : track_list_internal_column_label(c, exp, radio_mode_, youtube_mode_);
-        const bool right_aligned = kColumnRight[c];
-        const SIZE label_size = canvas.text_size(fonts.column, label);
-        const int chev_w = canvas.s(12);
-        const int chev_gap = canvas.s(2);
-        const wchar_t* chevron = sort_desc ? glyph::kChevronDown : glyph::kChevronUp;
-        const bool fits = (tr.right - tr.left) > label_size.cx + chev_w + chev_gap;
-        canvas.text(fonts.column, label, tr,
-                    (right_aligned ? DT_RIGHT : DT_LEFT) | DT_END_ELLIPSIS, color);
-        if (sorted && fits) {
-            RECT gr;
-            if (right_aligned) {
-                const int label_left = tr.right - label_size.cx;
-                gr = RECT{ label_left - chev_gap - chev_w, header.top, label_left - chev_gap,
-                           header.bottom };
+        const std::wstring list_title = list_mode_ && collection_list && c == COL_TITLE ? collection_list->list_header() : std::wstring();
+        const std::wstring& label = !list_title.empty() ? list_title : track_list_internal_column_label(c, exp, radio_mode_, youtube_mode_);
+        const bool right_aligned = kColumnRight[c]; const SIZE label_size = canvas.text_size(fonts.column, label);
+        const int chev_w = canvas.s(12), chev_gap = canvas.s(2); const bool fits = (tr.right - tr.left) > label_size.cx + chev_w + chev_gap;
+        canvas.text(fonts.column, label, tr, (right_aligned ? DT_RIGHT : DT_LEFT) | DT_END_ELLIPSIS, color); if (sorted && fits) {
+            RECT gr; if (right_aligned) {
+                const int label_left = tr.right - label_size.cx; gr = RECT{ label_left - chev_gap - chev_w, header.top, label_left - chev_gap, header.bottom };
             } else {
-                const int label_right = tr.left + label_size.cx;
-                gr = RECT{ label_right + chev_gap, header.top, label_right + chev_gap + chev_w,
-                           header.bottom };
+                const int label_right = tr.left + label_size.cx; gr = RECT{ label_right + chev_gap, header.top, label_right + chev_gap + chev_w, header.bottom };
             }
-            canvas.text(fonts.icons_small, chevron, gr, DT_CENTER, theme.accent);
+            canvas.text(fonts.icons_small, sort_desc ? glyph::kChevronDown : glyph::kChevronUp, gr, DT_CENTER, theme.accent);
         }
     }
 
     // Rows background.
-    canvas.clear_clip_rect();
-    canvas.fill_rect(rows.left, rows.top, rows.right, rows.bottom, theme.card);
-    canvas.set_clip_rect(content_clip);
+    canvas.clear_clip_rect(); canvas.fill_rect(rows.left, rows.top, rows.right, rows.bottom, theme.card); canvas.set_clip_rect(content_clip);
 
-    const int count = empty.hide_rows ? 0 : static_cast<int>(model.row_count());
-    if (count == 0) {
-        canvas.clear_clip_rect();
-        const int cy = (rows.top + rows.bottom) / 2;
-        const int cx = (rows.left + rows.right - gutter_) / 2;
+    const int count = empty.hide_rows ? 0 : static_cast<int>(model.row_count()); if (count == 0) {
+        canvas.clear_clip_rect(); const int cy = (rows.top + rows.bottom) / 2, cx = (rows.left + rows.right - gutter_) / 2;
         const int half = (rows.right - gutter_ - rows.left) / 2 - canvas.s(16);
-        if (!empty.title.empty()) {
-            RECT tr{ cx - half, cy - canvas.s(46), cx + half, cy - canvas.s(20) };
-            canvas.text(fonts.title, empty.title, tr, DT_CENTER | DT_END_ELLIPSIS, theme.text);
-        }
-        if (!empty.hint.empty()) {
-            RECT hr{ cx - half, cy - canvas.s(16), cx + half, cy + canvas.s(10) };
-            canvas.text(fonts.subtitle, empty.hint, hr, DT_CENTER | DT_END_ELLIPSIS, theme.text2);
-        }
+        if (!empty.title.empty())
+            canvas.text(fonts.title, empty.title, RECT{ cx - half, cy - canvas.s(46), cx + half, cy - canvas.s(20) },
+                        DT_CENTER | DT_END_ELLIPSIS, theme.text);
+        if (!empty.hint.empty())
+            canvas.text(fonts.subtitle, empty.hint, RECT{ cx - half, cy - canvas.s(16), cx + half, cy + canvas.s(10) },
+                        DT_CENTER | DT_END_ELLIPSIS, theme.text2);
         return;
     }
 
-    const int vis = visible_rows();
-    const int total = total_rows(static_cast<size_t>(count));
-    const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
-
-    // Drop pending artwork requests from previous scroll positions: only the
-    // rows visible in this paint pass are queued (visible-first loading).
-    // Purge only when the scroll position changed: purging on every paint
-    // (e.g. each splitter-drag step) discards queued requests before the
-    // decode workers can take them, starving visible thumbnails.
-    if (first != artwork_first_row_) {
-        artwork_first_row_ = first;
-        artwork_.begin_paint();
-    }
+    const int vis = visible_rows(), total = total_rows(static_cast<size_t>(count)); const int first = std::clamp(first_row_, 0, std::max(0, total - vis));
+    // Drop pending artwork requests from previous scroll positions: only rows visible
+    // in this paint pass are queued. Purge only when the scroll position changed so
+    // splitter-drag paints do not starve visible thumbnails.
+    if (first != artwork_first_row_) { artwork_first_row_ = first; artwork_.begin_paint(); }
     artwork_.drain_results(); // once per paint, not per row (mutex)
-    const int content_left = rows.left + canvas.s(4);
-    const int content_right = rows.right - gutter_ - canvas.s(4);
+    const int content_left = rows.left + canvas.s(4), content_right = rows.right - gutter_ - canvas.s(4);
 
     auto row_art_rect = [&](int left, int y0, int y1, int max_logical) {
-        const int art_sz =
-            std::min(canvas.s(max_logical), std::max(canvas.s(16), (y1 - y0) - canvas.s(8)));
-        const int art_top = y0 + ((y1 - y0) - art_sz) / 2;
+        const int art_sz = std::min(canvas.s(max_logical), std::max(canvas.s(16), (y1 - y0) - canvas.s(8))); const int art_top = y0 + ((y1 - y0) - art_sz) / 2;
         return RECT{ left, art_top, left + art_sz, art_top + art_sz };
     };
     auto paint_tile = [&](const RECT& art_rect, const wchar_t* glyph_text) {
         const COLORREF tile_fill = blend_color(theme.card, theme.accent, theme.dark ? 0.22 : 0.14);
         const COLORREF tile_edge = blend_color(theme.card, theme.accent, theme.dark ? 0.40 : 0.30);
-        canvas.round_fill(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom,
-                          canvas.s(4), tile_fill);
-        canvas.ring(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom, canvas.s(4),
-                    std::max(1, canvas.s(1)), tile_edge, tile_fill);
+        canvas.round_fill(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom, canvas.s(4), tile_fill);
+        canvas.ring(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom, canvas.s(4), std::max(1, canvas.s(1)), tile_edge, tile_fill);
         canvas.text(fonts.icons, glyph_text, art_rect, DT_CENTER, theme.accent);
     };
-    auto paint_two_line = [&](int text_left, int right, int y0, int y1, const std::wstring& title,
-                              COLORREF title_color, const std::wstring& sub) {
+    auto paint_two_line = [&](int text_left, int right, int y0, int y1, const std::wstring& title, COLORREF title_color, const std::wstring& sub) {
         const int mid = y0 + (y1 - y0) / 2;
-        RECT title_rect{ text_left, y0 + canvas.s(5), right, mid + canvas.s(2) };
-        canvas.text(fonts.body_strong, title, title_rect, DT_LEFT | DT_END_ELLIPSIS, title_color);
-        if (!sub.empty()) {
-            RECT sub_rect{ text_left, mid - canvas.s(1), right, y1 - canvas.s(5) };
-            canvas.text(fonts.small, sub, sub_rect, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-        }
+        canvas.text(fonts.body_strong, title, RECT{ text_left, y0 + canvas.s(5), right, mid + canvas.s(2) },
+                    DT_LEFT | DT_END_ELLIPSIS, title_color);
+        if (!sub.empty())
+            canvas.text(fonts.small, sub, RECT{ text_left, mid - canvas.s(1), right, y1 - canvas.s(5) },
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     };
-    auto paint_bars = [&](int x0, int cy, COLORREF color) {
-        static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
-        const int bar = canvas.s(2);
-        const int gap = canvas.s(2);
-        const int bottom = cy + canvas.s(6);
-        for (int i = 0; i < 3; ++i) {
+    auto paint_bars = [&](int x0, int cy, COLORREF color) { static const int kBarHeights[8] = { 5, 9, 6, 11, 4, 8, 10, 5 };
+        const int bar = canvas.s(2), gap = canvas.s(2), bottom = cy + canvas.s(6); for (int i = 0; i < 3; ++i) {
             const int h = canvas.s(kBarHeights[(playing_phase_ + i * 3) % 8]);
-            canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom,
-                              canvas.s(1), color);
+            canvas.round_fill(x0 + i * (bar + gap), bottom - h, x0 + i * (bar + gap) + bar, bottom, canvas.s(1), color);
         }
     };
-
-    auto paint_row_bg = [&](int r, int y0, int y1, bool is_sel, bool is_focused,
-                            bool is_current, bool is_hover) {
+    auto paint_row_bg = [&](int r, int y0, int y1, bool is_sel, bool is_focused, bool is_current, bool is_hover) {
         paint_row_background(canvas, theme, content_left, y0, content_right, y1,
-                             RowPaintState{ is_sel, is_focused, is_current, is_hover,
-                                            (r & 1) != 0 });
+                             RowPaintState{ is_sel, is_focused, is_current, is_hover, (r & 1) != 0 });
     };
-
-    auto paint_like_button = [&](int r, bool row_hover) {
-        const RECT b = like_button_rect(r);
-        if (b.right <= b.left || b.bottom <= b.top)
-            return;
-        const bool liked = model.row_is_liked(static_cast<size_t>(r));
-        if (!liked && !row_hover)
-            return;
-        const int radius = (b.bottom - b.top) / 2;
-        RECT ir = b;
-        ir.top += canvas.s(1);
-        if (liked) {
-            const COLORREF fill = row_hover ? style_accent_hover(theme) : theme.accent;
-            canvas.round_fill(b.left, b.top, b.right, b.bottom, radius, fill);
-            canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER, theme.on_accent);
-            return;
+    auto paint_like_button = [&](int r, bool row_hover) { const RECT b = like_button_rect(r); if (b.right <= b.left || b.bottom <= b.top) return;
+        const bool liked = model.row_is_liked(static_cast<size_t>(r)); if (!liked && !row_hover) return; const int radius = (b.bottom - b.top) / 2; RECT ir = b;
+        ir.top += canvas.s(1); if (liked) {
+            canvas.round_fill(b.left, b.top, b.right, b.bottom, radius, row_hover ? style_accent_hover(theme) : theme.accent);
+            canvas.text(fonts.icons_small, glyph::kCheck, ir, DT_CENTER, theme.on_accent); return;
         }
         const COLORREF edge = blend_color(theme.card, theme.text, theme.dark ? 0.38 : 0.30);
         const COLORREF fill = blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
-        canvas.ring(b.left, b.top, b.right, b.bottom, radius, std::max(1, canvas.s(1)), edge, fill);
-        canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
+        canvas.ring(b.left, b.top, b.right, b.bottom, radius, std::max(1, canvas.s(1)), edge, fill); canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
     };
 
     // Scratch buffers reused across rows: no per-row heap churn.
-    std::wstring scratch_title;
-    wchar_t buf_duration[32];
-    wchar_t buf_bitrate[32];
-    wchar_t buf_size[32];
-    wchar_t buf_ext[16];
-    wchar_t buf_number[24];
-
-    for (int d = first; d < total && d - first < vis; ++d) {
-        const int y0 = rows.top + (d - first) * row_h_;
-        const int y1 = y0 + row_h_;
-        // Partial repaints (e.g. the 100 ms playing-row timer) only dirty one
-        // row; skip rows outside the canvas clip entirely instead of paying
-        // per-row model/artwork/text work that ends up clipped away.
-        if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
-            continue;
-        int r = d;
-        if (!display_rows_.empty()) {
-            const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
-            if (dr.header) {
-                paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
-                                     dr.label);
-                continue;
+    std::wstring scratch_title; wchar_t buf_duration[32], buf_bitrate[32], buf_size[32], buf_ext[16], buf_number[24];
+    for (int d = first; d < total && d - first < vis; ++d) { const int y0 = rows.top + (d - first) * row_h_, y1 = y0 + row_h_;
+        // Partial repaints (e.g. the 100 ms playing-row timer) only dirty one row;
+        // skip rows outside the canvas clip entirely.
+        if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height()) { continue; } int r = d; if (!display_rows_.empty()) {
+            const DisplayRow& dr = display_rows_[static_cast<size_t>(d)]; if (dr.header) {
+                paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1, dr.label); continue;
             }
             r = dr.row;
         }
-        const bool is_sel = is_selected(r);
-        const bool is_focused = is_sel && r == focus_;
-        const bool is_current = model.row_is_current(static_cast<size_t>(r));
-        const bool is_hover = (r == hover_) && !marquee_active_;
-        const bool dimmed = model.row_is_dimmed(static_cast<size_t>(r));
-        canvas.set_clip_rect(content_clip);
-        paint_row_bg(r, y0, y1, is_sel, is_focused, is_current, is_hover);
+        const bool is_sel = is_selected(r), is_focused = is_sel && r == focus_; const bool is_current = model.row_is_current(static_cast<size_t>(r));
+        const bool is_hover = (r == hover_) && !marquee_active_, dimmed = model.row_is_dimmed(static_cast<size_t>(r));
+        canvas.set_clip_rect(content_clip); paint_row_bg(r, y0, y1, is_sel, is_focused, is_current, is_hover);
 
-        // Explorer folders share the Library row layout: the same rounded tile
-        // sits in the Title column with the folder name and a small subtitle,
-        // keeping folder rows visually part of the Spotify-style list.
-        if (exp && explorer) {
-            const ExplorerEntry& entry = explorer->explorer_entry(static_cast<size_t>(r));
+        // Explorer folders share the Library row layout: rounded tile in the Title
+        // column with folder name and a small subtitle.
+        if (exp && explorer) { const ExplorerEntry& entry = explorer->explorer_entry(static_cast<size_t>(r));
             if (entry.is_folder) {
-                if (column_visible(COL_TITLE)) {
-                    canvas.set_clip_rect(content_clip);
-                    const RECT col = columns_[COL_TITLE];
-                    const RECT tr{ col.left + pad, y0, col.right - pad, y1 };
-                    const RECT art_rect = row_art_rect(tr.left, y0, y1, 34);
-                    if (tr.right - tr.left >= art_rect.right - art_rect.left + canvas.s(16)) {
-                        paint_tile(art_rect, glyph::kFolder);
+                if (column_visible(COL_TITLE)) { canvas.set_clip_rect(content_clip);
+                    const RECT col = columns_[COL_TITLE], tr{ col.left + pad, y0, col.right - pad, y1 }; const RECT art_rect = row_art_rect(tr.left, y0, y1, 34);
+                    if (tr.right - tr.left >= art_rect.right - art_rect.left + canvas.s(16)) { paint_tile(art_rect, glyph::kFolder);
                         paint_two_line(art_rect.right + canvas.s(8), tr.right, y0, y1, entry.name,
                                        is_current ? theme.accent : theme.text,
-                                       explorer->explorer_top_level() ? entry.full_path
-                                                                      : std::wstring(L"Folder"));
+                                       explorer->explorer_top_level() ? entry.full_path : std::wstring(L"Folder"));
                     }
                 }
-                const RECT chev = like_button_rect(r);
-                if (chev.right > chev.left) {
-                    RECT cr = chev;
-                    cr.top += canvas.s(1);
-                    canvas.set_clip_rect(content_clip);
-                    canvas.text(fonts.icons_small, glyph::kChevronRight, cr, DT_CENTER,
-                                is_hover ? theme.accent : theme.text2);
+                const RECT chev = like_button_rect(r); if (chev.right > chev.left) {
+                    RECT cr = chev; cr.top += canvas.s(1); canvas.set_clip_rect(content_clip);
+                    canvas.text(fonts.icons_small, glyph::kChevronRight, cr, DT_CENTER, is_hover ? theme.accent : theme.text2);
                 }
                 continue;
             }
         }
 
-        // Collection-list rows share the folder-row layout: 32px tile
-        // (cover art or glyph), bold title, optional subtitle, and an
-        // optional count at the right edge.
-        if (list_mode_ && collection_list) {
-            const CollectionEntry& entry = collection_list->list_entry(static_cast<size_t>(r));
-            if (column_visible(COL_TITLE)) {
-                canvas.set_clip_rect(content_clip);
-                const RECT col = columns_[COL_TITLE];
-                const RECT tr{ col.left + pad, y0, col.right - pad, y1 };
-                const RECT art_rect = row_art_rect(tr.left, y0, y1, 32);
+        // Collection-list rows share the folder-row layout: 32px tile (cover art or
+        // glyph), bold title, optional subtitle, optional count at the right edge.
+        if (list_mode_ && collection_list) { const CollectionEntry& entry = collection_list->list_entry(static_cast<size_t>(r));
+            if (column_visible(COL_TITLE)) { canvas.set_clip_rect(content_clip);
+                const RECT col = columns_[COL_TITLE], tr{ col.left + pad, y0, col.right - pad, y1 }; const RECT art_rect = row_art_rect(tr.left, y0, y1, 32);
                 if (tr.right - tr.left >= art_rect.right - art_rect.left + canvas.s(16)) {
-                    if (entry.art_path.empty() ||
-                        !artwork_.paint(canvas, theme, entry.art_path, art_rect, 4))
+                    if (entry.art_path.empty() || !artwork_.paint(canvas, theme, entry.art_path, art_rect, 4))
                         paint_tile(art_rect, entry.glyph ? entry.glyph : glyph::kMusicNote);
-                    const int text_left = art_rect.right + canvas.s(8);
-                    const int count_w = entry.show_count ? canvas.s(64) : 0;
-                    paint_two_line(text_left, tr.right - count_w, y0, y1, entry.title, theme.text,
-                                   entry.subtitle);
-                    if (entry.show_count) {
-                        RECT count_rect{ tr.right - count_w, y0, tr.right, y1 };
-                        canvas.text(fonts.small, std::to_wstring(entry.count), count_rect, DT_RIGHT,
-                                    theme.text2);
-                    }
+                    const int text_left = art_rect.right + canvas.s(8), count_w = entry.show_count ? canvas.s(64) : 0;
+                    paint_two_line(text_left, tr.right - count_w, y0, y1, entry.title, theme.text, entry.subtitle);
+                    if (entry.show_count)
+                        canvas.text(fonts.small, std::to_wstring(entry.count), RECT{ tr.right - count_w, y0, tr.right, y1 }, DT_RIGHT, theme.text2);
                 }
             }
             continue;
         }
 
-        const Track& track = model.row_track(static_cast<size_t>(r));
-        auto row_color = [&](COLORREF color) { return dimmed ? style_disabled(theme) : color; };
-
-        for (int c = 0; c < COL_COUNT; ++c) {
-            if (!column_visible(c))
-                continue;
-            const RECT col = columns_[c];
-            if (col.right - col.left < canvas.s(10))
-                continue;
-            RECT tr{ col.left + pad, y0, col.right - pad, y1 };
-            canvas.set_clip_rect(content_clip);
-
-            switch (c) {
+        const Track& track = model.row_track(static_cast<size_t>(r)); auto row_color = [&](COLORREF color) { return dimmed ? style_disabled(theme) : color; };
+        for (int c = 0; c < COL_COUNT; ++c) { if (!column_visible(c)) continue; const RECT col = columns_[c];
+            if (col.right - col.left < canvas.s(10)) { continue; } RECT tr{ col.left + pad, y0, col.right - pad, y1 };
+            canvas.set_clip_rect(content_clip); switch (c) {
             case COL_NUMBER:
                 swprintf(buf_number, 24, L"%d", model.row_number(static_cast<size_t>(r)));
                 if (is_current) { // bars also in pause (phase frozen: static)
-                    const int bar = canvas.s(2);
-                    const int bars_w = bar * 3 + canvas.s(2) * 2;
-                    const int x0 = col.left + pad;
-                    paint_bars(x0, (y0 + y1) / 2, row_color(theme.accent));
-                    // Number starts after a fixed gap past the bars, clamped
-                    // so right-alignment can never push it back into the
-                    // bars when the column is squeezed; left alignment then
-                    // overflows right (into the title pad) instead of left.
-                    const int num_w = text_measure(fonts.small, buf_number).cx;
-                    RECT nr = tr;
-                    nr.left = std::max<LONG>(x0 + bars_w + canvas.s(6),
-                                             std::min<LONG>(tr.right, tr.right - num_w));
+                    const int bar = canvas.s(2), bars_w = bar * 3 + canvas.s(2) * 2, x0 = col.left + pad; paint_bars(x0, (y0 + y1) / 2, row_color(theme.accent));
+                    // Number starts after a fixed gap past the bars, clamped so
+                    // right-alignment can never push it back into the bars; left
+                    // alignment then overflows right (into the title pad).
+                    const int num_w = text_measure(fonts.small, buf_number).cx; RECT nr = tr;
+                    nr.left = std::max<LONG>(x0 + bars_w + canvas.s(6), std::min<LONG>(tr.right, tr.right - num_w));
                     canvas.text(fonts.small, buf_number, nr, DT_LEFT, row_color(theme.text2));
                 } else {
                     canvas.text(fonts.small, buf_number, tr, DT_RIGHT, row_color(theme.text2));
                 }
                 break;
-            case COL_TITLE: {
-                scratch_title = track_display_title(track);
-                const RECT art_rect = row_art_rect(col.left + pad, y0, y1, 34);
+            case COL_TITLE: { scratch_title = track_display_title(track); const RECT art_rect = row_art_rect(col.left + pad, y0, y1, 34);
                 const std::wstring art_path = model.row_artwork_path(static_cast<size_t>(r));
-                if (art_path.empty() ||
-                    !artwork_.paint(canvas, theme, art_path, art_rect, 4)) {
-                    const COLORREF placeholder = blend_color(theme.card, theme.bg, 0.6);
-                    canvas.round_fill(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom,
-                                      canvas.s(4), placeholder);
-                    canvas.ring(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom,
-                                canvas.s(4), 1, theme.border, placeholder);
-                    canvas.text(fonts.icons, glyph::kMusicNote, art_rect, DT_CENTER,
-                                row_color(theme.text2));
+                if (art_path.empty() || !artwork_.paint(canvas, theme, art_path, art_rect, 4)) { const COLORREF placeholder = blend_color(theme.card, theme.bg, 0.6);
+                    canvas.round_fill(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom, canvas.s(4), placeholder);
+                    canvas.ring(art_rect.left, art_rect.top, art_rect.right, art_rect.bottom, canvas.s(4), 1, theme.border, placeholder);
+                    canvas.text(fonts.icons, glyph::kMusicNote, art_rect, DT_CENTER, row_color(theme.text2));
                 }
-                const int text_left = art_rect.right + canvas.s(8);
-                if (text_left < col.right - pad) {
+                const int text_left = art_rect.right + canvas.s(8); if (text_left < col.right - pad) {
                     if (radio_mode_) {
-                        // Radio rows show the format only in its column:
-                        // no subtitle under the station name.
-                        RECT title_rect{ text_left, y0, col.right - pad, y1 };
-                        canvas.text(fonts.body_strong, scratch_title, title_rect,
-                                    DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER,
-                                    row_color(is_current ? theme.accent : theme.text));
+                        // Radio rows show the format only in its column: no subtitle.
+                        canvas.text(fonts.body_strong, scratch_title, RECT{ text_left, y0, col.right - pad, y1 },
+                                    DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, row_color(is_current ? theme.accent : theme.text));
                     } else {
                         paint_two_line(text_left, col.right - pad, y0, y1, scratch_title,
-                                       row_color(is_current ? theme.accent : theme.text),
-                                       track_display_artist(track));
+                                       row_color(is_current ? theme.accent : theme.text), track_display_artist(track));
                     }
                 }
                 break;
             }
             case COL_ARTIST:
-                canvas.text(fonts.body,
-                            track.artist.empty() ? track_display_artist(track) : track.artist, tr,
+                canvas.text(fonts.body, track.artist.empty() ? track_display_artist(track) : track.artist, tr,
                             DT_LEFT | DT_END_ELLIPSIS,
-                            row_color(!track.artist.empty() && is_current
-                                          ? theme.text
-                                          : track.artist.empty()
-                                                ? theme.text2
-                                                : style_secondary_text(theme)));
+                            row_color(!track.artist.empty() && is_current ? theme.text
+                                      : track.artist.empty() ? theme.text2 : style_secondary_text(theme)));
                 break;
             case COL_ALBUM:
-                canvas.text(fonts.time, track_display_album(track), tr,
-                            DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text2));
-                break;
+                canvas.text(fonts.time, track_display_album(track), tr, DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text2)); break;
             case COL_DURATION:
-                format_duration_buf(track.duration_sec, buf_duration, 32);
-                canvas.text(fonts.time, buf_duration, tr, DT_RIGHT, row_color(theme.text2));
-                break;
+                format_duration_buf(track.duration_sec, buf_duration, 32); canvas.text(fonts.time, buf_duration, tr, DT_RIGHT, row_color(theme.text2)); break;
             case COL_FORMAT:
-                format_extension_upper_buf(track.format_ext, track.path, buf_ext, 16);
-                canvas.text(fonts.small_strong, buf_ext, tr, DT_LEFT, row_color(theme.text2));
-                break;
+                format_extension_upper_buf(track.format_ext, track.path, buf_ext, 16); canvas.text(fonts.small_strong, buf_ext, tr, DT_LEFT, row_color(theme.text2)); break;
             case COL_BITRATE:
-                format_bitrate_buf(track.bitrate_kbps, buf_bitrate, 32);
-                canvas.text(fonts.small, buf_bitrate, tr, DT_RIGHT, row_color(theme.text2));
-                break;
+                format_bitrate_buf(track.bitrate_kbps, buf_bitrate, 32); canvas.text(fonts.small, buf_bitrate, tr, DT_RIGHT, row_color(theme.text2)); break;
             case COL_SIZE:
-                format_file_size_buf(track.file_size, buf_size, 32);
-                canvas.text(fonts.small, buf_size, tr, DT_RIGHT, row_color(theme.text2));
-                break;
+                format_file_size_buf(track.file_size, buf_size, 32); canvas.text(fonts.small, buf_size, tr, DT_RIGHT, row_color(theme.text2)); break;
             case COL_PATH:
-                canvas.text(fonts.small, track.path, tr, DT_LEFT | DT_END_ELLIPSIS,
-                            row_color(theme.text2));
-                break;
-            default:
-                break;
+                canvas.text(fonts.small, track.path, tr, DT_LEFT | DT_END_ELLIPSIS, row_color(theme.text2)); break;
+            default: break;
             }
         }
-        canvas.set_clip_rect(content_clip);
-        paint_like_button(r, is_hover);
-        canvas.set_clip_rect(content_clip);
+        canvas.set_clip_rect(content_clip); paint_like_button(r, is_hover); canvas.set_clip_rect(content_clip);
     }
 
     canvas.clear_clip_rect();
-
     // Scrollbar thumb.
     const scrollbar::Layout sb_layout = scrollbar::make_layout(dpi_, rows, kGutterLogical);
-    const scrollbar::Metrics sb_metrics =
-        scrollbar::row_metrics(total_rows(model.row_count()), visible_rows(), first_row_);
+    const scrollbar::Metrics sb_metrics = scrollbar::row_metrics(total_rows(model.row_count()), visible_rows(), first_row_);
     scrollbar::paint(canvas, theme, sb_layout, sb_metrics, scrollbar_hot_, scrollbar_drag_);
 
     // Horizontal scrollbar: subtle track + thumb, only when columns overflow.
-    if (need_hscroll()) {
-        const RECT th = hscroll_thumb_rect();
-        if (th.right > th.left && th.bottom > th.top) {
-            const int track_right = std::max<int>(th.left, static_cast<int>(rows.right) - gutter_);
-            canvas.round_fill(rows.left, th.top, track_right, th.bottom, canvas.s(2),
-                              blend_color(theme.card, theme.track, 0.55));
-            const COLORREF color = hscroll_drag_ ? theme.accent
-                                                 : (hscroll_hot_ ? style_thumb_drag(theme)
-                                                                 : theme.track);
+    if (need_hscroll()) { const RECT th = hscroll_thumb_rect();
+        if (th.right > th.left && th.bottom > th.top) { const int track_right = std::max<int>(th.left, static_cast<int>(rows.right) - gutter_);
+            canvas.round_fill(rows.left, th.top, track_right, th.bottom, canvas.s(2), blend_color(theme.card, theme.track, 0.55));
+            const COLORREF color = hscroll_drag_ ? theme.accent : (hscroll_hot_ ? style_thumb_drag(theme) : theme.track);
             canvas.round_fill(th.left, th.top, th.right, th.bottom, canvas.s(2), color);
         }
     }
 
-    // Rubber-band selection marquee, clipped to the rows area. Border only:
-    // rows inside the marquee already draw their single selection tint, so a
-    // translucent fill here would double-colour the intersection.
-    if (marquee_active_) {
-        const RECT clip = rows_content_rect();
-        const int l = std::max(marquee_rect_.left, clip.left);
-        const int t = std::max(marquee_rect_.top, clip.top);
-        const int r = std::min(marquee_rect_.right, clip.right);
-        const int b = std::min(marquee_rect_.bottom, clip.bottom);
-        if (r > l && b > t) {
-            const int bw = std::max(1, canvas.s(1));
-            canvas.fill_rect(l, t, r, t + bw, theme.accent);
-            canvas.fill_rect(l, b - bw, r, b, theme.accent);
-            canvas.fill_rect(l, t, l + bw, b, theme.accent);
-            canvas.fill_rect(r - bw, t, r, b, theme.accent);
+    // Rubber-band selection marquee, clipped to the rows area. Border only: rows
+    // inside the marquee already draw their single selection tint.
+    if (marquee_active_) { const RECT clip = rows_content_rect(); const int l = std::max(marquee_rect_.left, clip.left), t = std::max(marquee_rect_.top, clip.top);
+        const int r = std::min(marquee_rect_.right, clip.right), b = std::min(marquee_rect_.bottom, clip.bottom); if (r > l && b > t) {
+            const int bw = std::max(1, canvas.s(1)); canvas.fill_rect(l, t, r, t + bw, theme.accent);
+            canvas.fill_rect(l, b - bw, r, b, theme.accent); canvas.fill_rect(l, t, l + bw, b, theme.accent); canvas.fill_rect(r - bw, t, r, b, theme.accent);
         }
     }
 }

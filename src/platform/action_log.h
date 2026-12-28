@@ -1,7 +1,5 @@
 #pragma once
-
 #include <string>
-
 // Append-only, thread-safe action log for field diagnosis:
 // %LOCALAPPDATA%\LightMusic\logs\lightmusic.log (rotates to
 // lightmusic.1.log past ~1 MB). One timestamped line per action:

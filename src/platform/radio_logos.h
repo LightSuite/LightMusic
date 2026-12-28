@@ -1,9 +1,6 @@
 #pragma once
-
 #include <string>
-
 #include "core/radio_search.h"
-
 // Blocking station logo resolver + disk cache. Call only from background
 // artwork workers. Resolution order: source favicon, TuneIn station image
 // (name lookup), station homepage icon/favicon. Successful images are cached

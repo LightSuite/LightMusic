@@ -1,26 +1,20 @@
 #pragma once
-
 #include <string>
 #include <vector>
-
 #include "core/youtube.h"
-
 // yt-dlp integration: locating/auto-downloading the tool, fetching flat
 // playlist metadata and downloading audio into the local cache.
-
 std::wstring youtube_cache_dir();
 std::wstring youtube_tools_dir();
 std::wstring find_ytdlp_path();
 // Existing cached audio file for a video id, or empty when not downloaded.
 std::wstring find_cached_youtube_file(const std::wstring& video_id);
-
 // Stops any running yt-dlp processes (kills the whole child tree) on quit and
 // removes leftover temp capture files from previous runs.
 void youtube_cancel_active_processes();
 void youtube_cancel_download();
 void youtube_cancel_resolve();
 void youtube_cleanup_temp();
-
 // All blocking; call from background workers. playlist_limit > 0 enumerates
 // only the first N playlist entries (--playlist-items 1:N); 0 = whole list.
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
@@ -31,20 +25,16 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
 // given, an empty *continuation_io requests the first direct (Innertube)
 // page and stores its continuation token; a non-empty one pages with it.
 // Direct failures fall back to the yt-dlp path inside.
-bool search_youtube_songs(const std::wstring& query,
-                          std::vector<YouTubeEntry>& results_out,
+bool search_youtube_songs(const std::wstring& query, std::vector<YouTubeEntry>& results_out,
                           std::wstring& error_out, int end_index = 25,
                           std::wstring* continuation_io = nullptr);
-bool search_youtube_playlists(const std::wstring& query,
-                              std::vector<YouTubeSearchResult>& results_out,
+bool search_youtube_playlists(const std::wstring& query, std::vector<YouTubeSearchResult>& results_out,
                               std::wstring& error_out, int end_index = 25,
                               std::wstring* continuation_io = nullptr);
-bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out,
-                            std::wstring& error_out);
+bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out, std::wstring& error_out);
 // Everything one progressive-playback open needs, resolved together so the
 // URL, its User-Agent and its duration travel as one unit to the decoder.
-struct YoutubeStreamInfo {
-    std::wstring url;
+struct YoutubeStreamInfo { std::wstring url;
     std::wstring user_agent;   // may be empty
     double duration_sec = 0.0; // <= 0 when yt-dlp did not report one
     // Egress this URL was resolved for (googlevideo binds URLs to the
@@ -52,7 +42,6 @@ struct YoutubeStreamInfo {
     std::wstring source_address; // local IP literal, empty = default route
     std::wstring proxy_url;      // explicit proxy URL, empty = none
 };
-
 // Resolves the direct media stream URL for progressive playback while the
 // full file still downloads to the cache in the background. The URL is
 // short-lived (minutes to hours); callers must not persist it. Blocking.

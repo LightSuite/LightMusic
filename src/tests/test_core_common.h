@@ -1,10 +1,7 @@
 #pragma once
-
 // Common includes for the split core test translation units.
-
 #include "test_util.h"
 #include "media_fixture.h"
-
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -18,7 +15,6 @@
 #include <string>
 #include <system_error>
 #include <vector>
-
 #include "core/cache.h"
 #include "core/explorer.h"
 #include "core/format.h"
@@ -34,5 +30,4 @@
 #include "core/track.h"
 #include "core/utf8.h"
 #include "platform/util.h"
-
 namespace fs = std::filesystem;
