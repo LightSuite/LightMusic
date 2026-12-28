@@ -38,11 +38,11 @@ inline constexpr uint32_t kYouTubeSongSearchColumnsAllowed = 0x17u;
 inline constexpr uint32_t kYouTubeSongSearchColumnsDefault = 0x13u; // # Title Duration
 inline constexpr uint32_t kRadioColumnsDefault = 0x23u;          // # Station Format
 inline constexpr uint32_t kRadioColumnsAllowed = 0x2Fu;          // # Station Tags Country Format
-inline constexpr int kSidebarWidthDefault = 230;
-inline constexpr int kSidebarWidthMin = 160;
-inline constexpr int kSidebarWidthMax = 520;
-inline constexpr int kPlaylistWidthDefault = 280;
-inline constexpr int kPlaylistWidthMin = 280;
+inline constexpr int kSidebarWidthDefault = 300;
+inline constexpr int kSidebarWidthMin = 300;
+inline constexpr int kSidebarWidthMax = 440;
+inline constexpr int kPlaylistWidthDefault = 300;
+inline constexpr int kPlaylistWidthMin = 300;
 inline constexpr int kPlaylistWidthMax = 520;
 
 struct UserRadio {

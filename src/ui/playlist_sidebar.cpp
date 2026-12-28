@@ -613,7 +613,7 @@ RECT PlaylistSidebar::display_action_column_rect(int display_row,
         return RECT{};
     auto A = [this](int logical) { return MulDiv(logical, dpi_, 96); };
     auto S = [this](int v) { return MulDiv(v, dpi_, 96); };
-    const bool narrow = !full_mode_ && (bounds_.right - bounds_.left) < S(250);
+    const bool narrow = false;
     int right = 0;
     if (full_mode_) {
         const int anchor = (columns_mask_ & (1u << FCOL_DURATION)) != 0 ? FCOL_DURATION
@@ -1280,7 +1280,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     autoplay_switch_rect_ = RECT{};
     autoplay_header_rect_ = RECT{};
     auto S = [&canvas](int v) { return canvas.s(v); };
-    const bool narrow = !full_mode_ && (bounds_.right - bounds_.left) < S(250);
+    const bool narrow = false;
     const RECT header = header_rect();
     const RECT rows = rows_rect();
 

@@ -941,7 +941,7 @@ void SourceSidebar::rebuild()
     auto H = [this](int v) {
         return MulDiv(static_cast<int>(std::lround(v * font_scale_)), dpi_, 96);
     };
-    const bool narrow = (bounds_.right - bounds_.left) < S(200);
+    const bool narrow = false;
     const int row_left = bounds_.left + S(6);
     const int row_right = bounds_.right - S(6);
     const int tabs_h = tabs_total_height();
@@ -1791,7 +1791,7 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     artwork_.drain_results();
     auto S = [&canvas](int v) { return canvas.s(v); };
     // Narrow rail mode: large cover tiles only, no section labels/labels.
-    const bool narrow = (bounds_.right - bounds_.left) < S(200);
+    const bool narrow = false;
     canvas.fill_rect(bounds_.left, bounds_.top, bounds_.right - 1, bounds_.bottom, theme.bg);
     canvas.fill_rect(bounds_.right - 1, bounds_.top, bounds_.right, bounds_.bottom, theme.border);
 
