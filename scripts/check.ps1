@@ -2,7 +2,9 @@
 # translation unit with g++ -fsyntax-only. Writes no objects, deps or binaries.
 # Flags/source sets must stay in sync with scripts\build-incremental.ps1.
 param(
-    [switch]$Fast
+    [switch]$Fast,
+    [switch]$Werror,
+    [switch]$ShowWarnings
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,9 +41,12 @@ if ($sources.Count -eq 0) {
 
 $jobCount = [Math]::Min(8, [Math]::Max(1, [Environment]::ProcessorCount))
 $failures = New-Object System.Collections.Generic.List[string]
+$warnings = New-Object System.Collections.Generic.List[string]
+$flags = @($cxxflags)
+if ($Werror) { $flags += '-Werror' }
 
 function Start-CheckJob([string]$src) {
-    $argList = @($cxxflags) + @('-fsyntax-only', $src)
+    $argList = @($flags) + @('-fsyntax-only', $src)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $cxxParts[0]
     $psi.Arguments = ((@($cxxPrefix) + $argList | ForEach-Object { Quote-Arg $_ }) -join ' ')
@@ -58,11 +63,18 @@ function Start-CheckJob([string]$src) {
 
 function Complete-CheckJob($job) {
     $job.Process.WaitForExit()
-    if ($job.Process.ExitCode -eq 0) { return }
     $text = $job.Err.Result + "`n" + $job.Out.Result
-    $lines = @($text -split '\r?\n' | Where-Object { $_ -match 'error:|fatal error:' } | Select-Object -First 2)
+    $all = @($text -split '\r?\n' | Where-Object { $_.Trim() })
+    foreach ($line in $all) {
+        if ($line -match 'warning:') {
+            $warnings.Add($line.Trim()) | Out-Null
+            if ($ShowWarnings) { Write-Host "WARN $($job.Source): $($line.Trim())" }
+        }
+    }
+    if ($job.Process.ExitCode -eq 0) { return }
+    $lines = @($all | Where-Object { $_ -match 'error:|fatal error:' } | Select-Object -First 2)
     if ($lines.Count -eq 0) {
-        $lines = @($text -split '\r?\n' | Where-Object { $_.Trim() } | Select-Object -First 2)
+        $lines = @($all | Select-Object -First 2)
     }
     foreach ($line in $lines) {
         Write-Host "$($job.Source): $($line.Trim())"
@@ -90,8 +102,8 @@ try {
 
 $elapsed = ((Get-Date) - $started).TotalSeconds
 if ($failures.Count -gt 0) {
-    Write-Host ("CHECK_FAIL {0}/{1} files failed {2:N1}s" -f $failures.Count, $sources.Count, $elapsed)
+    Write-Host ("CHECK_FAIL {0}/{1} files failed {2:N1}s warnings={3}" -f $failures.Count, $sources.Count, $elapsed, $warnings.Count)
     exit 1
 }
-Write-Host ("CHECK_OK {0} files {1:N1}s" -f $sources.Count, $elapsed)
+Write-Host ("CHECK_OK {0} files {1:N1}s warnings={2}" -f $sources.Count, $elapsed, $warnings.Count)
 exit 0
