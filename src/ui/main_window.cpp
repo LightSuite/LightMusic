@@ -8550,7 +8550,7 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         return IDC_IBEAM;
     if (point_in(rc_sidebar_, pt)) {
         if (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt))
-            return IDC_HAND;
+            return IDC_ARROW;
         return sidebar_.hit_test(pt).kind != SidebarHit::None ? IDC_HAND : IDC_ARROW;
     }
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
@@ -8568,7 +8568,7 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
             hit.kind == PlaylistHit::AutoplayHeader)
             return IDC_HAND;
         if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack)
-            return IDC_HAND;
+            return IDC_ARROW;
         return IDC_ARROW;
     }
     if (point_in(rc_transport_, pt)) {
@@ -8584,9 +8584,11 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
             return IDC_HAND;
         }
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
-        if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar ||
-            hit.kind == TrackListHit::ScrollTrack)
+        if (hit.kind == TrackListHit::Header)
             return IDC_HAND;
+        if (hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack ||
+            hit.kind == TrackListHit::HScrollbar || hit.kind == TrackListHit::HScrollTrack)
+            return IDC_ARROW;
         return IDC_ARROW;
     }
     return IDC_ARROW;
