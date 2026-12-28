@@ -42,10 +42,14 @@ public:
     }
     virtual std::wstring autoplay_seed_title() const { return std::wstring(); }
     virtual bool autoplay_enabled() const { return false; }
+    virtual bool autoplay_collapsed() const { return false; }
 };
 
 struct PlaylistHit {
-    enum Kind { None, Clear, Row, Header, Scrollbar, ScrollTrack, AutoplayRow, AutoplaySwitch };
+    enum Kind {
+        None, Clear, Row, Header, Scrollbar, ScrollTrack, AutoplayRow, AutoplaySwitch,
+        AutoplayHeader
+    };
     Kind kind = None;
     int row = -1;
     int column = -1;
@@ -194,6 +198,7 @@ private:
     size_t synced_pending_count_ = 0;
     size_t synced_autoplay_count_ = 0;
     std::wstring synced_autoplay_seed_;
+    bool synced_autoplay_collapsed_ = false;
     bool synced_ = false;
     int selected_autoplay_ = -1;
     int hover_autoplay_ = -1;

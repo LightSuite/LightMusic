@@ -192,6 +192,7 @@ std::wstring settings_to_ini(const AppSettings& settings)
              static_cast<long long>(settings.radio_visible_columns & kRadioColumnsAllowed));
     int_line(L"theme_mode", settings.theme_mode);
     int_line(L"autoplay_youtube", settings.autoplay_youtube ? 1 : 0);
+    int_line(L"autoplay_collapsed", settings.autoplay_collapsed ? 1 : 0);
     int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
     int_line(L"tray_quick_panel", settings.tray_quick_panel ? 1 : 0);
     int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
@@ -366,6 +367,8 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_int_clamped(value, 0, 2, 0, settings.theme_mode);
         } else if (key == L"autoplay_youtube") {
             apply_bool(value, false, settings.autoplay_youtube);
+        } else if (key == L"autoplay_collapsed") {
+            apply_bool(value, false, settings.autoplay_collapsed);
         } else if (key == L"tray_enabled") {
             apply_bool(value, true, settings.tray_enabled);
         } else if (key == L"tray_quick_panel") {

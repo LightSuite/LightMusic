@@ -64,6 +64,7 @@ struct AppSettings {
     uint32_t radio_visible_columns = kRadioColumnsDefault;
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool autoplay_youtube = false; // continue with the YouTube RD mix at queue end
+    bool autoplay_collapsed = false; // "Recommended for you" queue section collapsed
     bool tray_enabled = true; // systray icon shown
     bool tray_quick_panel = true; // single tray click opens the quick panel
     bool shortcut_start_menu = true; // Start Menu shortcut created

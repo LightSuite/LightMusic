@@ -4978,6 +4978,98 @@ void test_area_e()
            "headers=" + std::to_string(auto_headers) + " rows=" +
                std::to_string(auto_rows));
         f.paint("E.autoplay_section_png", L"e_autoplay_section.png");
+        // Header click collapses to header-only; persisted, switch still works,
+        // and clicking again expands the recommendation rows back.
+        const POINT hdr_pt = find_playlist_point(app, mw, PlaylistHit::AutoplayHeader, -1);
+        qc("E.autoplay_header_hit", hdr_pt.x >= 0, "hdr_pt=" + std::to_string(hdr_pt.x));
+        if (hdr_pt.x >= 0) {
+            qa_click(mw, hdr_pt, false, false);
+            mw.layout();
+            const AppSettings restored = settings_from_ini(settings_to_ini(app.settings_));
+            int collapsed_rows = 0;
+            int collapsed_headers = 0;
+            for (const auto& dr : mw.playlist_.display_rows_) {
+                if (dr.autoplay_header)
+                    ++collapsed_headers;
+                if (!dr.header && dr.autoplay_index >= 0)
+                    ++collapsed_rows;
+            }
+            qc("E.autoplay_collapse_header_only_persisted",
+               app.autoplay_collapsed() && app.settings_.autoplay_collapsed &&
+                   restored.autoplay_collapsed && collapsed_headers == 1 &&
+                   collapsed_rows == 0 && app.autoplay_size() == 2 &&
+                   mw.playlist_.selected_autoplay() == -1,
+               "collapsed=" + std::to_string(app.autoplay_collapsed()) + " headers=" +
+                   std::to_string(collapsed_headers) + " rows=" +
+                   std::to_string(collapsed_rows));
+            f.paint("E.autoplay_collapsed_png", L"e_autoplay_collapsed.png");
+            // Switch in the collapsed header still toggles autoplay off (and
+            // does not expand the section).
+            const POINT sw_pt = rect_center(mw.playlist_.autoplay_switch_rect());
+            const bool sw_hit = mw.playlist_.hit_test(sw_pt, app.queue_count()).kind ==
+                                PlaylistHit::AutoplaySwitch;
+            qa_click(mw, sw_pt, false, false);
+            qc("E.autoplay_collapsed_switch_toggles",
+               sw_hit && !app.settings_.autoplay_youtube && app.autoplay_size() == 0 &&
+                   app.autoplay_collapsed(),
+               "hit=" + std::to_string(sw_hit) + " on=" +
+                   std::to_string(app.settings_.autoplay_youtube) + " auto=" +
+                   std::to_string(app.autoplay_size()));
+            // Restore enabled + recommendations, then click header to expand.
+            app.set_autoplay_enabled(true);
+            app.recommended_ = { r1, r2 };
+            app.autoplay_seed_title_ = L"Neon Synth One";
+            ++app.recommended_revision_;
+            mw.on_queue_changed();
+            f.paint("E.autoplay_collapsed_restored_png", L"e_autoplay_collapsed_restored.png");
+            const POINT hdr_pt2 =
+                find_playlist_point(app, mw, PlaylistHit::AutoplayHeader, -1);
+            if (hdr_pt2.x >= 0)
+                qa_click(mw, hdr_pt2, false, false);
+            mw.layout();
+            int expanded_rows = 0;
+            for (const auto& dr : mw.playlist_.display_rows_)
+                if (!dr.header && dr.autoplay_index >= 0)
+                    ++expanded_rows;
+            // Transport single click while collapsed expands + reveals/flashes;
+            // transport double click plays the first recommendation directly.
+            app.set_autoplay_collapsed(true);
+            mw.layout();
+            const POINT up_pt = rect_center(mw.transport_.rc_info_);
+            mw.on_mouse_down(up_pt);
+            mw.mouse_button_state_ = MK_LBUTTON;
+            mw.on_mouse_up(up_pt);
+            mw.mouse_button_state_ = 0;
+            const ULONGLONG deadline = mw.upnext_click_deadline_ms_;
+            const bool single_ok = deadline != 0 &&
+                                   mw.consume_upnext_pending_click(deadline + 1) &&
+                                   mw.autoplay_flash_index_ == 0 &&
+                                   !app.autoplay_collapsed() && app.queue_.current() &&
+                                   app.queue_.current()->path == y2.path &&
+                                   app.autoplay_size() == 2;
+            app.set_autoplay_collapsed(true);
+            mw.layout();
+            qa_dblclick(mw, up_pt);
+            qc("E.autoplay_collapsed_transport_controls",
+               hdr_pt2.x >= 0 && expanded_rows == 2 && single_ok &&
+                   app.queue_.current() && app.queue_.current()->path == r1.path &&
+                   app.queue_.size() == 3 && app.autoplay_size() == 1 &&
+                   mw.upnext_click_deadline_ms_ == 0,
+               "hdr2=" + std::to_string(hdr_pt2.x) + " rows=" +
+                   std::to_string(expanded_rows) + " single=" +
+                   std::to_string(single_ok) + " cur=" +
+                   to_utf8(app.queue_.current() ? app.queue_.current()->path : L""));
+            // Restore the shared fixture for the checks that follow.
+            app.set_autoplay_collapsed(false);
+            app.queue_.set_items({ y1, y2 }, 1);
+            app.update_current_row();
+            app.recommended_ = { r1, r2 };
+            app.autoplay_seed_title_ = L"Neon Synth One";
+            ++app.recommended_revision_;
+            mw.on_queue_changed();
+            mw.on_playback_changed();
+            mw.layout();
+        }
         {
             const RECT hdr = mw.playlist_.header_rect();
             const RECT title = mw.playlist_.title_rect();

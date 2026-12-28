@@ -3894,6 +3894,8 @@ void MainWindow::perform_upnext_reveal()
     if (!app_)
         return;
     app_->show_queue_sidebar();
+    if (app_->autoplay_size() > 0 && app_->autoplay_collapsed())
+        app_->set_autoplay_collapsed(false);
     playlist_.reveal_autoplay(app_->queue_count(), app_->queue_current_index());
     autoplay_flash_index_ = 0;
     autoplay_flash_until_ms_ = GetTickCount64() + 1000;
@@ -5002,6 +5004,9 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         case PlaylistHit::AutoplaySwitch:
             app_->set_autoplay_enabled(!app_->autoplay_enabled());
+            return;
+        case PlaylistHit::AutoplayHeader:
+            app_->set_autoplay_collapsed(!app_->autoplay_collapsed());
             return;
         case PlaylistHit::Scrollbar:
             drag_ = DRAG_PLAYLIST_THUMB;
@@ -8177,7 +8182,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
             playlist_.autoplay_add_button_at(pt, *app_) >= 0)
             return IDC_HAND;
         const PlaylistHit hit = playlist_.hit_test(pt, qcount);
-        if (hit.kind == PlaylistHit::AutoplaySwitch)
+        if (hit.kind == PlaylistHit::AutoplaySwitch ||
+            hit.kind == PlaylistHit::AutoplayHeader)
             return IDC_HAND;
         if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack)
             return IDC_HAND;

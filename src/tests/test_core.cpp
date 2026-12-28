@@ -1126,6 +1126,9 @@ void test_settings()
     CHECK(settings_from_ini(L"autoplay_youtube=1\n").autoplay_youtube);
     CHECK(!settings_from_ini(L"autoplay_youtube=0\n").autoplay_youtube);
     CHECK(!settings_from_ini(L"autoplay_youtube=junk\n").autoplay_youtube);
+    CHECK(!AppSettings{}.autoplay_collapsed);
+    CHECK(settings_from_ini(L"autoplay_collapsed=1\n").autoplay_collapsed);
+    CHECK(!settings_from_ini(L"autoplay_collapsed=0\n").autoplay_collapsed);
 
     // Search history: push order, dedupe, cap and INI round-trip.
     {

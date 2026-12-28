@@ -162,6 +162,7 @@ public:
     bool autoplay_row_is_liked(size_t index) const override;
     std::wstring autoplay_seed_title() const override { return autoplay_seed_title_; }
     bool autoplay_enabled() const override { return settings_.autoplay_youtube; }
+    bool autoplay_collapsed() const override { return settings_.autoplay_collapsed; }
 
     // ExplorerRowModel: rows of the optional Explorer (folder) view.
     const ExplorerEntry& explorer_entry(size_t row) const override;
@@ -474,6 +475,7 @@ public:
     void play_autoplay_row(int index);
     void discard_autoplay_row(int index);
     void set_autoplay_enabled(bool on);
+    void set_autoplay_collapsed(bool collapsed);
     void show_queue_sidebar();
     void toggle_play_pause();
     void next_track();

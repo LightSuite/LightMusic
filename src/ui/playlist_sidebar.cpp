@@ -719,9 +719,11 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     const size_t pending_n = model.pending_queue_size();
     const size_t autoplay_n = model.autoplay_size();
     const std::wstring autoplay_seed = model.autoplay_seed_title();
+    const bool autoplay_collapsed = model.autoplay_collapsed();
     if (synced_ && revision == synced_revision_ && n == synced_count_ &&
         pending_n == synced_pending_count_ && autoplay_n == synced_autoplay_count_ &&
-        autoplay_seed == synced_autoplay_seed_)
+        autoplay_seed == synced_autoplay_seed_ &&
+        autoplay_collapsed == synced_autoplay_collapsed_)
         return;
     synced_ = true;
     synced_revision_ = revision;
@@ -729,11 +731,12 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     synced_pending_count_ = pending_n;
     synced_autoplay_count_ = autoplay_n;
     synced_autoplay_seed_ = autoplay_seed;
+    synced_autoplay_collapsed_ = autoplay_collapsed;
     display_rows_.clear();
     queue_to_display_.assign(n, -1);
-    if (selected_autoplay_ >= static_cast<int>(autoplay_n))
+    if (autoplay_collapsed || selected_autoplay_ >= static_cast<int>(autoplay_n))
         selected_autoplay_ = -1;
-    if (hover_autoplay_ >= static_cast<int>(autoplay_n))
+    if (autoplay_collapsed || hover_autoplay_ >= static_cast<int>(autoplay_n))
         hover_autoplay_ = -1;
     if (n == 0 && pending_n == 0 && autoplay_n == 0) {
         first_row_ = 0;
@@ -817,11 +820,12 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
         autoplay_header.autoplay_header = true;
         autoplay_header.label = autoplay_seed;
         display_rows_.push_back(std::move(autoplay_header));
-        for (size_t i = 0; i < autoplay_n; ++i) {
-            DisplayRow row;
-            row.autoplay_index = static_cast<int>(i);
-            display_rows_.push_back(std::move(row));
-        }
+        if (!autoplay_collapsed)
+            for (size_t i = 0; i < autoplay_n; ++i) {
+                DisplayRow row;
+                row.autoplay_index = static_cast<int>(i);
+                display_rows_.push_back(std::move(row));
+            }
     }
     first_row_ = std::clamp(first_row_, 0, max_first_row(n));
 }
@@ -1134,7 +1138,9 @@ PlaylistHit PlaylistSidebar::hit_test(POINT pt, size_t count) const
     if (display_row >= 0 && display_row < total) {
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(display_row)];
-            if (!dr.header && dr.autoplay_index >= 0) {
+            if (dr.autoplay_header) {
+                hit.kind = PlaylistHit::AutoplayHeader;
+            } else if (!dr.header && dr.autoplay_index >= 0) {
                 hit.kind = PlaylistHit::AutoplayRow;
                 hit.row = dr.autoplay_index;
             } else if (!dr.header && dr.queue_index >= 0) {
@@ -1188,6 +1194,8 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     if (bounds_.right <= bounds_.left || bounds_.bottom <= bounds_.top)
         return;
 
+    autoplay_switch_rect_ = RECT{};
+    autoplay_header_rect_ = RECT{};
     auto S = [&canvas](int v) { return canvas.s(v); };
     const RECT header = header_rect();
     const RECT rows = rows_rect();
@@ -1361,7 +1369,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                                  y1 - canvas.s(1), style_header_bg(theme));
                 canvas.fill_rect(content_left, y0 + canvas.s(1), content_right,
                                  y0 + canvas.s(2), theme.border);
-                const int sw_w = S(40);
+                const int sw_w = S(38);
                 const int sw_h = S(20);
                 const int sw_right = content_right - S(8);
                 const int sw_cy = (y0 + y1) / 2;
@@ -1371,16 +1379,22 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 // 32x32 accent-soft tile with a large accent infinity; gray
                 // when autoplay is off.
                 const int box_sz = S(32);
-                const int box_left = content_left + S(8);
+                const int box_left = content_left + S(6);
                 const int box_top = y0 + (static_cast<int>(y1 - y0) - box_sz) / 2;
                 const RECT box{ box_left, box_top, box_left + box_sz, box_top + box_sz };
                 canvas.round_fill(box.left, box.top, box.right, box.bottom, S(8),
                                   on ? style_chip_bg(theme) : style_selected_card(theme));
                 canvas.text(fonts.hero, L"\u221E", box, DT_CENTER,
                             on ? theme.accent : theme.text2);
-                const int text_left = box.right + S(8);
-                const int text_right = autoplay_switch_rect_.left - S(4);
+                const bool collapsed = model.autoplay_collapsed();
                 const int mid = (y0 + y1) / 2;
+                const RECT chev{ autoplay_switch_rect_.left - S(17), mid - S(9),
+                                 autoplay_switch_rect_.left - S(5), mid + S(9) };
+                canvas.text(fonts.icons_small,
+                            collapsed ? glyph::kChevronRight : glyph::kChevronDown,
+                            chev, DT_CENTER, theme.text2);
+                const int text_left = box.right + S(6);
+                const int text_right = chev.left - S(2);
                 RECT tr{ text_left, y0 + S(8), text_right, mid + S(3) };
                 RECT sr{ text_left, mid - S(1), text_right, y1 - S(7) };
                 if (tr.right > tr.left) {

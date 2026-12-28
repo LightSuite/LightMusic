@@ -7441,6 +7441,15 @@ void App::set_autoplay_enabled(bool on)
     refresh_recommended_view();
 }
 
+void App::set_autoplay_collapsed(bool collapsed)
+{
+    if (settings_.autoplay_collapsed == collapsed)
+        return;
+    settings_.autoplay_collapsed = collapsed;
+    save_settings_now();
+    main_window_.on_queue_changed();
+}
+
 void App::show_queue_sidebar()
 {
     if (!settings_.playlist_sidebar && !settings_.player_mode) {
