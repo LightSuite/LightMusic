@@ -7,40 +7,23 @@
 #include <unordered_set>
 #include <vector>
 
-#include "utf8.h"
 #include "json.h"
+#include "text_util.h"
+#include "utf8.h"
+
+using text_util::ascii_lower;
+using text_util::percent_decode_component;
+using text_util::percent_encode_component;
+using text_util::starts_with_http;
+using text_util::trim_ws;
 
 namespace {
 
 using jsonmini::JsonParser;
 
-std::wstring trim_ws(const std::wstring& value)
-{
-    const size_t first = value.find_first_not_of(L" \t\r\n");
-    if (first == std::wstring::npos)
-        return std::wstring();
-    const size_t last = value.find_last_not_of(L" \t\r\n");
-    return value.substr(first, last - first + 1);
-}
-
-std::wstring lower_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    return value;
-}
-
-bool starts_with_http(const std::wstring& url)
-{
-    const std::wstring lower = lower_ascii(url.substr(0, std::min<size_t>(8, url.size())));
-    return lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0;
-}
-
 std::wstring normalise_codec(const std::wstring& raw, bool& supported)
 {
-    const std::wstring codec = lower_ascii(trim_ws(raw));
+    const std::wstring codec = ascii_lower(trim_ws(raw));
     supported = true;
     if (codec.empty())
         return L"mp3";
@@ -58,63 +41,6 @@ std::wstring normalise_codec(const std::wstring& raw, bool& supported)
 } // namespace
 
 namespace {
-
-std::wstring percent_encode_component(const std::wstring& value)
-{
-    const std::string utf8 = wide_to_utf8(value);
-    static const char* kHex = "0123456789ABCDEF";
-    std::wstring out;
-    out.reserve(utf8.size() * 3);
-    for (unsigned char byte : utf8) {
-        const bool unreserved = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
-                                (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' ||
-                                byte == '.' || byte == '~';
-        if (unreserved) {
-            out.push_back(static_cast<wchar_t>(byte));
-            continue;
-        }
-        out.push_back(L'%');
-        out.push_back(static_cast<wchar_t>(kHex[(byte >> 4) & 0x0F]));
-        out.push_back(static_cast<wchar_t>(kHex[byte & 0x0F]));
-    }
-    return out;
-}
-
-int hex_value(wchar_t c)
-{
-    if (c >= L'0' && c <= L'9')
-        return c - L'0';
-    if (c >= L'a' && c <= L'f')
-        return c - L'a' + 10;
-    if (c >= L'A' && c <= L'F')
-        return c - L'A' + 10;
-    return -1;
-}
-
-bool percent_decode_component(const std::wstring& value, std::wstring& out)
-{
-    std::string bytes;
-    bytes.reserve(value.size());
-    for (size_t i = 0; i < value.size(); ++i) {
-        if (value[i] == L'%') {
-            if (i + 2 >= value.size())
-                return false;
-            const int hi = hex_value(value[i + 1]);
-            const int lo = hex_value(value[i + 2]);
-            if (hi < 0 || lo < 0)
-                return false;
-            bytes.push_back(static_cast<char>((hi << 4) | lo));
-            i += 2;
-        } else if (value[i] <= 0x7F) {
-            bytes.push_back(static_cast<char>(value[i]));
-        } else {
-            const std::string extra = wide_to_utf8(std::wstring(1, value[i]));
-            bytes.append(extra);
-        }
-    }
-    out = utf8_to_wide(bytes);
-    return true;
-}
 
 std::wstring fold_tunein_name(const std::wstring& raw)
 {
@@ -465,7 +391,7 @@ bool parse_radio_search_json(const std::string& utf8, std::vector<RadioStationRe
         if (!supported || station.name.empty() || !starts_with_http(station.url) || hls ||
             lastcheckok == 0)
             continue;
-        if (!seen_urls.insert(lower_ascii(station.url)).second)
+        if (!seen_urls.insert(ascii_lower(station.url)).second)
             continue;
         out.push_back(std::move(station));
         if (out.size() >= 100)

@@ -14,14 +14,6 @@ namespace {
 constexpr const char* kSessionMagicPaths = "LMSESSION 2";
 constexpr const char* kSessionMagicLegacy = "LMSESSION 1";
 
-std::wstring session_path()
-{
-    const std::wstring dir = app_data_dir();
-    if (dir.empty())
-        return std::wstring();
-    return join_path(dir, L"session.dat");
-}
-
 bool parse_int_line(const std::string& value, int& out)
 {
     if (value.empty())
@@ -53,7 +45,7 @@ bool parse_double_line(const std::string& value, double& out)
 bool load_queue_session(QueueSession& out)
 {
     out = QueueSession{};
-    const std::wstring path = session_path();
+    const std::wstring path = platform_data_file(L"session.dat");
     if (path.empty())
         return false;
     std::string data;
@@ -169,7 +161,7 @@ bool load_queue_session(QueueSession& out)
 bool save_queue_session(const std::vector<std::wstring>& paths, int current_index,
                         double position_sec, const QueueSessionOrigin* origin)
 {
-    const std::wstring path = session_path();
+    const std::wstring path = platform_data_file(L"session.dat");
     if (path.empty())
         return false;
     if (current_index < 0 || current_index >= static_cast<int>(paths.size()))

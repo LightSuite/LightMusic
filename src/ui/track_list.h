@@ -88,7 +88,6 @@ int track_sort_column_for_ui(int ui_column);
 int track_ui_column_for_sort(int sort_column);
 // Header label and visibility bit for a column (0..COL_COUNT-1).
 const wchar_t* track_list_column_label(int column);
-const wchar_t* explorer_column_label(int column);
 uint32_t track_list_column_bit(int column);
 
 struct TrackListHit {
@@ -141,13 +140,10 @@ public:
     bool explorer_mode() const { return explorer_mode_; }
     // Explorer listing with folder rows only: media columns hide.
     void set_explorer_folders_only(bool on);
-    bool explorer_folders_only() const { return explorer_folders_only_; }
     void set_radio_mode(bool on);
-    bool radio_mode() const { return radio_mode_; }
     // 0 = standard columns, 1 = YouTube playlist (Title/Channel/Playlist/
     // Duration), 2 = YouTube playlist search results (Playlist/Channel/Link).
     void set_youtube_mode(int mode);
-    int youtube_mode() const { return youtube_mode_; }
     // Hides the Playlist (Album) column in YouTube song/playlist views
     // where every row shares one playlist; mixed lists keep it.
     void set_hide_playlist_column(bool hide);
@@ -160,7 +156,6 @@ public:
     RECT header_rect() const;
     RECT rows_rect() const;
     RECT rows_content_rect() const; // rows area without the scrollbar gutter
-    int row_height() const { return row_h_; }
     int visible_rows() const;
 
     // View state.
@@ -177,7 +172,6 @@ public:
     bool is_selected(int row) const;
     int focus_row() const { return focus_; }
     int anchor_row() const { return anchor_; }
-    int selected_count() const;
     int first_selected_row() const;
     std::vector<int> selected_rows() const; // ascending order
     void select_single(int row, size_t row_count, bool ensure_visible);
@@ -197,7 +191,6 @@ public:
     int row_at_y(int y) const;
     int column_at_x(int x) const;
     RECT row_rect(int row) const;          // client rect of a visible row
-    RECT column_text_rect(int column) const;
     RECT empty_action_rect() const;        // centered action button in empty state
 
     bool need_scrollbar(size_t row_count) const;
@@ -212,7 +205,6 @@ public:
     void set_scroll_x(int x);
     void scroll_x_by(int delta);
     RECT hscroll_thumb_rect() const;
-    int hscroll_from_thumb_left(int thumb_left) const;
     // Scroll offset for a relative drag from start_scroll by delta_px.
     int scroll_x_from_drag(int start_scroll, int delta_px) const;
     void set_hscroll_active(bool hot, bool dragging);

@@ -4,27 +4,7 @@
 #include <cmath>
 #include <utility>
 
-#include <objbase.h>
-
-namespace {
-
-using AlphaBlendFn = BOOL(WINAPI*)(HDC, int, int, int, int, HDC, int, int, int, int, BLENDFUNCTION);
-
-AlphaBlendFn alpha_blend_fn()
-{
-    static AlphaBlendFn fn = []() -> AlphaBlendFn {
-        HMODULE module = GetModuleHandleW(L"msimg32.dll");
-        if (module == nullptr)
-            module = LoadLibraryW(L"msimg32.dll");
-        if (module == nullptr)
-            return nullptr;
-        return reinterpret_cast<AlphaBlendFn>(
-            reinterpret_cast<void*>(GetProcAddress(module, "AlphaBlend")));
-    }();
-    return fn;
-}
-
-} // namespace
+#include "artwork_blit.h"
 
 RowArtwork::RowArtwork()
 {
@@ -51,10 +31,7 @@ RowArtwork::~RowArtwork()
         std::lock_guard<std::mutex> lock(result_mutex_);
         leftovers.swap(results_);
     }
-    for (Result& result : leftovers) {
-        if (result.bitmap)
-            DeleteObject(result.bitmap);
-    }
+    artwork_blit::delete_leftover_bitmaps(leftovers);
 }
 
 void RowArtwork::set_on_ready(std::function<void()> callback)
@@ -65,7 +42,7 @@ void RowArtwork::set_on_ready(std::function<void()> callback)
 
 void RowArtwork::worker_main()
 {
-    const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    artwork_blit::ComInitGuard com;
     ArtworkCache worker_cache;
     for (;;) {
         Request request;
@@ -77,23 +54,11 @@ void RowArtwork::worker_main()
             request = std::move(pending_.front());
             pending_.pop_front();
         }
-        HBITMAP preview = worker_cache.get_thumbnail_for_path(request.path, request.edge);
         HBITMAP transferred =
-            preview ? worker_cache.take_thumbnail_for_path(request.path, request.edge) : nullptr;
-        {
-            std::lock_guard<std::mutex> lock(result_mutex_);
-            results_.push_back(Result{ request.path, request.edge, transferred });
-        }
-        std::function<void()> callback;
-        {
-            std::lock_guard<std::mutex> lock(callback_mutex_);
-            callback = on_ready_;
-        }
-        if (callback)
-            callback();
+            artwork_blit::take_worker_thumbnail(worker_cache, request.path, request.edge).bitmap;
+        artwork_blit::push_result(result_mutex_, results_, request.path, request.edge, transferred);
+        artwork_blit::notify_ready(callback_mutex_, on_ready_);
     }
-    if (SUCCEEDED(co_hr))
-        CoUninitialize();
 }
 
 void RowArtwork::drain_results()
@@ -209,36 +174,6 @@ bool RowArtwork::paint(Canvas& canvas, const Theme& theme, const std::wstring& p
         }
     }
 
-    HRGN rgn = CreateRoundRectRgn(rect.left - ox, rect.top - oy, rect.right - ox,
-                                  rect.bottom - oy, radius * 2, radius * 2);
-    HDC target = canvas.dc();
-    HDC mem = CreateCompatibleDC(target);
-    if (mem != nullptr) {
-        HGDIOBJ old_bitmap = SelectObject(mem, bitmap);
-        canvas.sync_gdi();
-        int saved_dc = 0;
-        if (rgn != nullptr) {
-            saved_dc = SaveDC(target);
-            SelectClipRgn(target, rgn);
-        }
-        IntersectClipRect(target, 0, 0, canvas.width(), canvas.height());
-        const AlphaBlendFn blend = alpha_blend_fn();
-        if (blend != nullptr) {
-            BLENDFUNCTION bf{};
-            bf.BlendOp = AC_SRC_OVER;
-            bf.SourceConstantAlpha = 255;
-            bf.AlphaFormat = AC_SRC_ALPHA;
-            blend(target, dx, dy, dw, dh, mem, 0, 0, bw, bh, bf);
-        } else {
-            StretchBlt(target, dx, dy, dw, dh, mem, 0, 0, bw, bh, SRCCOPY);
-        }
-        if (saved_dc != 0)
-            RestoreDC(target, saved_dc);
-        canvas.sync_gdi();
-        SelectObject(mem, old_bitmap);
-        DeleteDC(mem);
-    }
-    if (rgn != nullptr)
-        DeleteObject(rgn);
+    artwork_blit::blit_rounded_gdi(canvas, bitmap, rect, radius, dx, dy, dw, dh, 0, 0, bw, bh);
     return true;
 }

@@ -7,33 +7,15 @@
 #include <objidl.h>
 #include <gdiplus.h>
 
+#include "../ui/app_icon.h"
+
 namespace {
-
-struct GdiplusScope {
-    ULONG_PTR token = 0;
-    GdiplusScope()
-    {
-        Gdiplus::GdiplusStartupInput input;
-        Gdiplus::GdiplusStartup(&token, &input, nullptr);
-    }
-    ~GdiplusScope()
-    {
-        if (token)
-            Gdiplus::GdiplusShutdown(token);
-    }
-};
-
-void ensure_gdiplus()
-{
-    static GdiplusScope scope;
-    (void)scope;
-}
 
 enum class Glyph { Previous, Play, Pause, Next };
 
 HICON create_glyph_icon(Glyph glyph, COLORREF color, int size_px)
 {
-    ensure_gdiplus();
+    app_icon::ensure_gdiplus();
     using namespace Gdiplus;
     const int size = std::clamp(size_px, 12, 64);
     Bitmap bitmap(size, size, PixelFormat32bppARGB);
@@ -60,10 +42,8 @@ HICON create_glyph_icon(Glyph glyph, COLORREF color, int size_px)
         const float w = s * 0.16f;
         const float y0 = s * 0.21f;
         const float y1 = s * 0.79f;
-        const float r = s * 0.04f;
         g.FillRectangle(&brush, s * 0.27f, y0, w, y1 - y0);
         g.FillRectangle(&brush, s * 0.57f, y0, w, y1 - y0);
-        (void)r;
         break;
     }
     case Glyph::Previous: {

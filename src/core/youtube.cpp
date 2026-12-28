@@ -6,38 +6,32 @@
 #include <string>
 #include <unordered_set>
 
+#include "text_util.h"
 #include "utf8.h"
+
+using text_util::ascii_lower;
+using text_util::ends_with;
+using text_util::hex_digit_value;
+using text_util::next_line_view;
+using text_util::percent_encode_component;
+using text_util::starts_with;
+using text_util::trim_ws;
 
 namespace {
 
-std::wstring trim_ws(const std::wstring& value)
+template <size_t N>
+bool id_in_list(const std::wstring& id, const wchar_t* const (&list)[N])
 {
-    const size_t first = value.find_first_not_of(L" \t\r\n");
-    if (first == std::wstring::npos)
-        return std::wstring();
-    const size_t last = value.find_last_not_of(L" \t\r\n");
-    return value.substr(first, last - first + 1);
-}
-
-std::wstring lower_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
+    for (const wchar_t* known : list) {
+        if (id == known)
+            return true;
     }
-    return value;
+    return false;
 }
 
-bool starts_with(const std::wstring& text, const wchar_t* prefix)
+std::wstring local_playlist_marker(const wchar_t* suffix)
 {
-    const size_t n = wcslen(prefix);
-    return text.size() >= n && text.compare(0, n, prefix) == 0;
-}
-
-bool ends_with(const std::wstring& text, const wchar_t* suffix)
-{
-    const size_t n = wcslen(suffix);
-    return text.size() >= n && text.compare(text.size() - n, n, suffix) == 0;
+    return std::wstring(kYouTubeLocalPlaylistPrefix) + suffix;
 }
 
 bool valid_video_id(const std::wstring& id)
@@ -74,7 +68,7 @@ bool is_youtube_host(const std::wstring& host)
 
 std::wstring query_param(const std::wstring& query, const wchar_t* key)
 {
-    const std::wstring want = lower_ascii(key);
+    const std::wstring want = ascii_lower(key);
     size_t pos = 0;
     while (pos <= query.size()) {
         size_t amp = query.find(L'&', pos);
@@ -82,7 +76,7 @@ std::wstring query_param(const std::wstring& query, const wchar_t* key)
             query.substr(pos, amp == std::wstring::npos ? std::wstring::npos : amp - pos);
         const size_t eq = pair.find(L'=');
         if (eq != std::wstring::npos) {
-            const std::wstring name = lower_ascii(pair.substr(0, eq));
+            const std::wstring name = ascii_lower(pair.substr(0, eq));
             if (name == want)
                 return pair.substr(eq + 1);
         }
@@ -118,17 +112,6 @@ std::wstring format_duration(double seconds)
     return buf;
 }
 
-int hex_digit(wchar_t c)
-{
-    if (c >= L'0' && c <= L'9')
-        return c - L'0';
-    if (c >= L'a' && c <= L'f')
-        return c - L'a' + 10;
-    if (c >= L'A' && c <= L'F')
-        return c - L'A' + 10;
-    return -1;
-}
-
 // yt-dlp fields printed with %()j are JSON strings with ASCII-only escapes
 // (works around Python's locale stdout encoding on Windows).
 std::wstring decode_json_field(const std::wstring& raw)
@@ -144,7 +127,7 @@ std::wstring decode_json_field(const std::wstring& raw)
             return false;
         uint32_t result = 0;
         for (size_t k = 0; k < 4; ++k) {
-            const int digit = hex_digit(value[at + k]);
+            const int digit = hex_digit_value(value[at + k]);
             if (digit < 0)
                 return false;
             result = (result << 4) | static_cast<uint32_t>(digit);
@@ -205,7 +188,7 @@ YouTubeUrlInfo parse_youtube_url(const std::wstring& input)
     if (text.empty())
         return info;
 
-    const std::wstring lower = lower_ascii(text);
+    const std::wstring lower = ascii_lower(text);
     size_t scheme_len = 0;
     if (starts_with(lower, L"https://"))
         scheme_len = 8;
@@ -219,7 +202,7 @@ YouTubeUrlInfo parse_youtube_url(const std::wstring& input)
         return info;
 
     if (scheme_len == 0) {
-        scheme_len = text.size() >= 8 && lower_ascii(text.substr(0, 8)) == L"https://" ? 8 : 7;
+        scheme_len = text.size() >= 8 && ascii_lower(text.substr(0, 8)) == L"https://" ? 8 : 7;
     }
 
     std::wstring rest = text.substr(scheme_len);
@@ -232,7 +215,7 @@ YouTubeUrlInfo parse_youtube_url(const std::wstring& input)
     const size_t colon = host.find(L':');
     if (colon != std::wstring::npos)
         host.resize(colon);
-    host = lower_ascii(host);
+    host = ascii_lower(host);
     if (!is_youtube_host(host))
         return info;
     if (rest.size() <= host.size() && auth_end == std::wstring::npos) {
@@ -247,7 +230,7 @@ YouTubeUrlInfo parse_youtube_url(const std::wstring& input)
         path = tail.substr(0, qmark);
         query = tail.substr(qmark + 1);
     }
-    const std::wstring path_lower = lower_ascii(path);
+    const std::wstring path_lower = ascii_lower(path);
 
     std::wstring video_id;
     std::wstring list_id = query_param(query, L"list");
@@ -480,8 +463,8 @@ bool is_youtube_local_playlist_id(const std::wstring& id)
 
 bool is_default_youtube_playlist_id(const std::wstring& id)
 {
-    const std::wstring prefix = std::wstring(kYouTubeLocalPlaylistPrefix) + L"mtv";
-    if (!starts_with(id, prefix.c_str()) || id.size() != prefix.size() + 4)
+    const std::wstring prefix = local_playlist_marker(L"mtv");
+    if (!starts_with(id, prefix) || id.size() != prefix.size() + 4)
         return false;
     const std::wstring year = id.substr(prefix.size());
     if (year.find_first_not_of(L"0123456789") != std::wstring::npos)
@@ -492,7 +475,7 @@ bool is_default_youtube_playlist_id(const std::wstring& id)
 
 bool is_tatw_playlist_id(const std::wstring& id)
 {
-    return starts_with(id, (std::wstring(kYouTubeLocalPlaylistPrefix) + L"tatw").c_str());
+    return starts_with(id, local_playlist_marker(L"tatw"));
 }
 
 bool is_numetal_playlist_id(const std::wstring& id)
@@ -510,25 +493,8 @@ bool is_numetal_playlist_id(const std::wstring& id)
         L"PLZZCp_OgVD60",
         L"PLWZ1UDW1ir0k",
     };
-    for (const wchar_t* known : kNumetalPlaylists) {
-        if (id == known)
-            return true;
-    }
-    return false;
+    return id_in_list(id, kNumetalPlaylists);
 }
-
-namespace {
-
-bool id_in_list(const std::wstring& id, const wchar_t* const* list, size_t count)
-{
-    for (size_t i = 0; i < count; ++i) {
-        if (id == list[i])
-            return true;
-    }
-    return false;
-}
-
-} // namespace
 
 bool is_pop_playlist_id(const std::wstring& id)
 {
@@ -544,8 +510,7 @@ bool is_pop_playlist_id(const std::wstring& id)
         L"PLGBuKfnErZlBPtE7z4T4n32gd04BGEh2x",
         L"PLGBuKfnErZlB3AThAEKz8_3kbYTocgfbB",
     };
-    return id_in_list(id, kPopPlaylists,
-                      sizeof(kPopPlaylists) / sizeof(kPopPlaylists[0]));
+    return id_in_list(id, kPopPlaylists);
 }
 
 bool is_dnb_playlist_id(const std::wstring& id)
@@ -572,8 +537,7 @@ bool is_dnb_playlist_id(const std::wstring& id)
         L"PLjxjZwOpvhKJQy0JeYLO52eHpgScprpnL",
         L"PLeO2B1Tsa95khmlEkzhWVojL4O7a5X0HN",
     };
-    return id_in_list(id, kDnbPlaylists,
-                      sizeof(kDnbPlaylists) / sizeof(kDnbPlaylists[0]));
+    return id_in_list(id, kDnbPlaylists);
 }
 
 bool is_liquid_playlist_id(const std::wstring& id)
@@ -600,8 +564,7 @@ bool is_liquid_playlist_id(const std::wstring& id)
         L"PLATwrXLxUrPFqxR2jvyd_x1vsnBwRp2WV",
         L"PLiRVPTuEEcvEq3Krc2cY4XdlpdXq_vkK7",
     };
-    return id_in_list(id, kLiquidPlaylists,
-                      sizeof(kLiquidPlaylists) / sizeof(kLiquidPlaylists[0]));
+    return id_in_list(id, kLiquidPlaylists);
 }
 
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists)
@@ -658,13 +621,9 @@ bool parse_youtube_listing(const std::wstring& output, std::wstring& title_out,
     entries_out.clear();
     std::unordered_set<std::wstring> seen;
     size_t pos = 0;
-    while (pos < output.size()) {
-        size_t eol = output.find(L'\n', pos);
-        std::wstring line =
-            output.substr(pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos);
-        pos = eol == std::wstring::npos ? output.size() : eol + 1;
-        if (!line.empty() && line.back() == L'\r')
-            line.pop_back();
+    std::wstring_view line_view;
+    while (next_line_view(output, pos, line_view)) {
+        const std::wstring line(line_view);
         if (line.empty())
             continue;
         if (starts_with(line, L"P\t")) {
@@ -760,40 +719,16 @@ std::string serialize_youtube_playlists(const std::vector<YouTubePlaylist>& play
     return out;
 }
 
-namespace {
-
-std::wstring encode_url_component(const std::wstring& query)
-{
-    const std::string utf8 = wide_to_utf8(trim_ws(query));
-    std::string encoded;
-    encoded.reserve(utf8.size() * 3);
-    for (unsigned char byte : utf8) {
-        const bool unreserved = (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z') ||
-                                (byte >= '0' && byte <= '9') || byte == '-' || byte == '_' ||
-                                byte == '.' || byte == '~';
-        if (unreserved) {
-            encoded.push_back(static_cast<char>(byte));
-            continue;
-        }
-        static const char* kHex = "0123456789ABCDEF";
-        encoded.push_back('%');
-        encoded.push_back(kHex[(byte >> 4) & 0x0F]);
-        encoded.push_back(kHex[byte & 0x0F]);
-    }
-    return utf8_to_wide(encoded);
-}
-
-} // namespace
-
 std::wstring youtube_song_search_url(const std::wstring& query)
 {
-    return L"https://www.youtube.com/results?search_query=" + encode_url_component(query);
+    return L"https://www.youtube.com/results?search_query=" +
+           percent_encode_component(trim_ws(query));
 }
 
 std::wstring youtube_playlist_search_url(const std::wstring& query)
 {
-    return L"https://www.youtube.com/results?search_query=" + encode_url_component(query) +
-           L"&sp=EgIQAw%3D%3D";
+    return L"https://www.youtube.com/results?search_query=" +
+           percent_encode_component(trim_ws(query)) + L"&sp=EgIQAw%3D%3D";
 }
 
 bool parse_youtube_search_results(const std::wstring& output,
@@ -802,13 +737,9 @@ bool parse_youtube_search_results(const std::wstring& output,
     out.clear();
     std::unordered_set<std::wstring> seen;
     size_t pos = 0;
-    while (pos < output.size()) {
-        size_t eol = output.find(L'\n', pos);
-        std::wstring line =
-            output.substr(pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos);
-        pos = eol == std::wstring::npos ? output.size() : eol + 1;
-        if (!line.empty() && line.back() == L'\r')
-            line.pop_back();
+    std::wstring_view line_view;
+    while (next_line_view(output, pos, line_view)) {
+        const std::wstring line(line_view);
         if (!starts_with(line, L"S\t"))
             continue;
         const std::wstring rest = line.substr(2);
@@ -862,13 +793,9 @@ bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylis
         current = YouTubePlaylist{};
         has_current = false;
     };
-    while (pos < text.size()) {
-        size_t eol = text.find(L'\n', pos);
-        std::wstring line =
-            text.substr(pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos);
-        pos = eol == std::wstring::npos ? text.size() : eol + 1;
-        if (!line.empty() && line.back() == L'\r')
-            line.pop_back();
+    std::wstring_view line_view;
+    while (next_line_view(text, pos, line_view)) {
+        const std::wstring line(line_view);
         if (first_line) {
             first_line = false;
             if (line != L"LMYOUTUBE 1")
@@ -953,14 +880,12 @@ bool parse_youtube_stream_url(const std::wstring& output, std::wstring& url_out)
 {
     url_out.clear();
     size_t pos = 0;
-    while (pos < output.size()) {
-        size_t eol = output.find(L'\n', pos);
-        std::wstring line = trim_ws(output.substr(
-            pos, eol == std::wstring::npos ? std::wstring::npos : eol - pos));
-        pos = eol == std::wstring::npos ? output.size() : eol + 1;
+    std::wstring_view line_view;
+    while (next_line_view(output, pos, line_view)) {
+        const std::wstring line = trim_ws(std::wstring(line_view));
         if (line.empty())
             continue;
-        const std::wstring lower = lower_ascii(line.substr(0, 8));
+        const std::wstring lower = ascii_lower(line.substr(0, 8));
         if (lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0) {
             url_out = line;
             return true;

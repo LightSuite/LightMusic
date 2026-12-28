@@ -1,93 +1,23 @@
 #include "m3u.h"
 
 #include <cmath>
-#include <cstdint>
 #include <string_view>
 
 #include "format.h"
 #include "scan.h"
+#include "text_util.h"
 #include "utf8.h"
+
+using text_util::is_ascii_alpha;
+using text_util::is_ascii_digit;
+using text_util::percent_decode_utf8;
+using text_util::starts_with_ci;
 
 namespace {
 
 constexpr size_t kMaxM3uBytes = 16u * 1024u * 1024u;
 constexpr size_t kMaxM3uEntries = 100000u;
 constexpr size_t kMaxPathChars = 4096u;
-
-bool starts_with_ci(const std::wstring& text, const wchar_t* prefix)
-{
-    size_t i = 0;
-    for (; prefix[i] != L'\0'; ++i) {
-        if (i >= text.size())
-            return false;
-        wchar_t a = text[i];
-        wchar_t b = prefix[i];
-        if (a >= L'A' && a <= L'Z')
-            a = static_cast<wchar_t>(a - L'A' + L'a');
-        if (b >= L'A' && b <= L'Z')
-            b = static_cast<wchar_t>(b - L'A' + L'a');
-        if (a != b)
-            return false;
-    }
-    return true;
-}
-
-bool is_ascii_digit(wchar_t c)
-{
-    return c >= L'0' && c <= L'9';
-}
-
-bool is_ascii_alpha(wchar_t c)
-{
-    return (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z');
-}
-
-int hex_value(wchar_t c)
-{
-    if (c >= L'0' && c <= L'9')
-        return static_cast<int>(c - L'0');
-    if (c >= L'a' && c <= L'f')
-        return 10 + static_cast<int>(c - L'a');
-    if (c >= L'A' && c <= L'F')
-        return 10 + static_cast<int>(c - L'A');
-    return -1;
-}
-
-std::wstring percent_decode_utf8(const std::wstring& text)
-{
-    std::string bytes;
-    bytes.reserve(text.size());
-    for (size_t i = 0; i < text.size(); ++i) {
-        const wchar_t c = text[i];
-        if (c == L'%' && i + 2 < text.size()) {
-            const int hi = hex_value(text[i + 1]);
-            const int lo = hex_value(text[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                bytes.push_back(static_cast<char>((hi << 4) | lo));
-                i += 2;
-                continue;
-            }
-        }
-        if (c < 0x80) {
-            bytes.push_back(static_cast<char>(c));
-            continue;
-        }
-        uint32_t cp = static_cast<uint32_t>(static_cast<uint16_t>(c));
-        if (cp >= 0xD800u && cp <= 0xDBFFu && i + 1 < text.size()) {
-            const uint32_t lo = static_cast<uint32_t>(static_cast<uint16_t>(text[i + 1]));
-            if (lo >= 0xDC00u && lo <= 0xDFFFu) {
-                cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
-                ++i;
-            } else {
-                cp = 0xFFFDu;
-            }
-        } else if (cp >= 0xD800u && cp <= 0xDFFFu) {
-            cp = 0xFFFDu;
-        }
-        append_codepoint_utf8(bytes, cp);
-    }
-    return utf8_to_wide(std::string_view(bytes), false, Utf8InvalidPolicy::ConsumeSequence);
-}
 
 // Decodes file:///C:/..., file://localhost/C:/... and file://server/share/...
 // into a Windows path (slashes still forward at this point).
@@ -351,12 +281,7 @@ bool parse_m3u8_impl(const std::string& text, const std::wstring& base_dir,
     out_entries.clear();
     if (text.size() > kMaxM3uBytes)
         return false;
-    size_t start = 0;
-    if (text.size() >= 3 && static_cast<unsigned char>(text[0]) == 0xEF &&
-        static_cast<unsigned char>(text[1]) == 0xBB &&
-        static_cast<unsigned char>(text[2]) == 0xBF) {
-        start = 3;
-    }
+    const size_t start = text_util::utf8_bom_prefix_len(std::string_view(text));
     const std::string_view body(text.data() + start, text.size() - start);
     const std::wstring wide =
         utf8_to_wide(body, false, Utf8InvalidPolicy::ConsumeSequence);

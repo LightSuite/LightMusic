@@ -1,5 +1,6 @@
 // Windowless UX flow QA (tests executable only): shared fixtures/helpers.
 #include "qa_ux_common.h"
+#include "test_png.h"
 
 namespace qaux {
 
@@ -36,81 +37,8 @@ void qc(const std::string& step, bool cond, const std::string& detail)
 }
 
 // ---------------------------------------------------------------------------
-// PNG writer + paint assertion (same shape as render_main_window.cpp)
+// Paint assertion (PNG writer + ink stats are shared in test_png.h / render_guard.h)
 // ---------------------------------------------------------------------------
-
-// Lossless PNG writer (GDI+ PNG encoder): real DEFLATE compression in a valid
-// PNG, same RGB pixels as the old stored-block writer. Input BGRA, top-down.
-bool write_png_bgra(const std::wstring& path, int w, int h, const uint8_t* bgra, int stride)
-{
-    if (w <= 0 || h <= 0 || !bgra || stride < w * 4)
-        return false;
-    static const bool gdi_ok = [] {
-        Gdiplus::GdiplusStartupInput input;
-        ULONG_PTR token = 0;
-        return Gdiplus::GdiplusStartup(&token, &input, nullptr) == Gdiplus::Ok;
-    }();
-    if (!gdi_ok)
-        return false;
-    std::vector<uint8_t> argb(static_cast<size_t>(w) * static_cast<size_t>(h) * 4);
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* src = bgra + static_cast<size_t>(y) * stride;
-        uint8_t* dst = argb.data() + static_cast<size_t>(y) * w * 4;
-        for (int x = 0; x < w; ++x) {
-            dst[x * 4 + 0] = src[x * 4 + 0];
-            dst[x * 4 + 1] = src[x * 4 + 1];
-            dst[x * 4 + 2] = src[x * 4 + 2];
-            dst[x * 4 + 3] = 255; // opaque: the old PNG was 24-bit RGB
-        }
-    }
-    Gdiplus::Bitmap bmp(w, h, w * 4, PixelFormat32bppARGB, argb.data());
-    if (bmp.GetLastStatus() != Gdiplus::Ok)
-        return false;
-    static const CLSID png_clsid = { 0x557cf406, 0x1a04, 0x11d3,
-                                     { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
-    return bmp.Save(path.c_str(), &png_clsid, nullptr) == Gdiplus::Ok;
-}
-
-
-InkStats measure_ink(const uint8_t* bgra, int w, int h, int stride)
-{
-    InkStats s;
-    const uint8_t* bg = bgra;
-    const int bg_r = bg[2], bg_g = bg[1], bg_b = bg[0];
-    const int bg_lum = (bg_r * 299 + bg_g * 587 + bg_b * 114) / 1000;
-    long long nonbg = 0;
-    std::vector<uint32_t> seen;
-    seen.reserve(4096);
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* row = bgra + static_cast<size_t>(y) * stride;
-        for (int x = 0; x < w; ++x) {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4;
-            const int diff = std::abs(px[2] - bg_r) + std::abs(px[1] - bg_g) +
-                             std::abs(px[0] - bg_b);
-            if (diff > 24)
-                ++nonbg;
-            const int lum = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
-            if (std::abs(lum - bg_lum) > 80)
-                ++s.text_pixels;
-            if (((x + y) & 3) == 0) {
-                const uint32_t key = (static_cast<uint32_t>(px[2]) << 16) |
-                                     (static_cast<uint32_t>(px[1]) << 8) | px[0];
-                bool found = false;
-                for (uint32_t v : seen) {
-                    if (v == key) {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found && seen.size() < 200000)
-                    seen.push_back(key);
-            }
-        }
-    }
-    s.distinct = static_cast<long long>(seen.size());
-    s.nonbg_ratio = static_cast<double>(nonbg) / (static_cast<double>(w) * h);
-    return s;
-}
 
 bool qa_paint_current(MainWindow& mw, const std::wstring& path)
 {
@@ -141,10 +69,10 @@ bool qa_paint_current(MainWindow& mw, const std::wstring& path)
     text_stats_reset();
     mw.paint(mem, w, h, full);
     const RenderTextGuard text_guard = render_text_guard_end();
-    const InkStats ink = measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
+    const RenderInkStats ink = render_measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
     bool ok = false;
     if (!ink.empty() && text_guard.ok()) {
-        ok = write_png_bgra(path, w, h, reinterpret_cast<const uint8_t*>(bits), w * 4);
+        ok = write_png_bgra_gdiplus(path, w, h, reinterpret_cast<const uint8_t*>(bits), w * 4);
     } else if (!text_guard.ok()) {
         std::printf("QA_FAIL paint_text_guard %ls draws=%llu glyph_pixels=%llu zero_ink=%llu "
                     "missing_glyphs=%llu rejected=%llu\n",
@@ -1016,6 +944,246 @@ std::string queue_radio_expected(bool liked)
 {
     return std::string("Play / ") + (liked ? "Remove from Liked Radios" : "Add to Liked Radios") +
            " / Go to song / Share > (Copy Stream URL) / Remove from Queue";
+}
+
+// ---------------------------------------------------------------------------
+// Fixture with fake App state
+// ---------------------------------------------------------------------------
+
+Fixture::Fixture(bool use_long)
+    : mw(app.main_window_), long_texts(use_long)
+{
+    // Neutralize the player worker before anything can request a decode
+    // or a network stream open.
+    if (app.player_.impl_) {
+        std::lock_guard<std::mutex> lk(app.player_.impl_->m_);
+        app.player_.impl_->quit_ = true;
+        app.player_.impl_->cv_.notify_all();
+    }
+    ensure_all_fake_youtube_cached();
+    app.theme_ = load_theme(1);
+    app.settings_ = AppSettings{};
+    app.settings_.volume = 55;
+    app.settings_.playlist_sidebar = true;
+    app.settings_.library_roots = { L"C:\\__lm_render__\\music" };
+    lib = long_texts ? long_library() : populated_library();
+    app.library_.set_tracks(std::vector<Track>(lib));
+
+    SavedPlaylist liked;
+    liked.name = kLikedSongsName;
+    liked.tracks = long_texts ? std::vector<Track>{ lib[0] }
+                              : std::vector<Track>{ lib[0], lib[2] };
+    SavedPlaylist road;
+    road.name = long_texts ? kLongPlaylistName : L"Road Trip 2025";
+    road.tracks = long_texts ? std::vector<Track>{ lib[1], lib[2], lib[3] }
+                             : std::vector<Track>{ lib[1], lib[3], lib[5] };
+    SavedPlaylist empty;
+    empty.name = L"Empty List";
+    SavedPlaylist temp;
+    temp.name = L"Temp Mix";
+    temp.tracks = long_texts ? std::vector<Track>{ lib[2] }
+                             : std::vector<Track>{ lib[6], lib[7] };
+    app.saved_playlists_ = { liked, road, empty, temp };
+
+    YouTubePlaylist yliked;
+    yliked.id = kYouTubeLikedPlaylistId;
+    yliked.url = kYouTubeLocalPlaylistUrl;
+    yliked.title = kLikedSongsName;
+    yliked.entries = { yt_entry(kYtA1, L"Liked Clip One", L"Chan L", 120.0),
+                       yt_entry(kYtA2, L"Liked Clip Two", L"Chan L", 130.0) };
+    YouTubePlaylist synth;
+    synth.id = L"PLsaved0001";
+    synth.url = L"https://www.youtube.com/playlist?list=PLsaved0001";
+    synth.title = long_texts
+                      ? L"This Is An Extremely Long YouTube Playlist Title That Goes On And On Forever"
+                      : L"Synth Mix 2025";
+    synth.entries = { yt_entry(kYtB1, L"Neon Synth One", L"Synth Wave", 180.0),
+                      yt_entry(kYtB2, L"Neon Synth Two", L"Synth Wave", 200.0),
+                      yt_entry(kYtB3, L"Neon Synth Three", L"Synth Wave", 220.0) };
+    YouTubePlaylist local_list;
+    local_list.id = L"local_qa1";
+    local_list.url = kYouTubeLocalPlaylistUrl;
+    local_list.title = L"My Local List";
+    local_list.entries = { yt_entry(kYtC1, L"Local Clip One", L"Me", 100.0),
+                           yt_entry(kYtC2, L"Local Clip Two", L"Me", 120.0) };
+    YouTubePlaylist fav;
+    fav.id = L"local_mtv2000";
+    fav.url = kYouTubeLocalPlaylistUrl;
+    fav.title = L"MTV 2000 Hits";
+    fav.entries = { yt_entry(kYtD1, L"MTV Hit One", L"MTV", 190.0),
+                    yt_entry(kYtD2, L"MTV Hit Two", L"MTV", 210.0) };
+    app.youtube_playlists_ = { yliked, synth, local_list, fav };
+
+    app.settings_.user_radios = {
+        UserRadio{ long_texts
+                       ? L"A Very Long Radio Station Name That Keeps Going Without Any Break At All"
+                       : L"QA Radio One",
+                   L"https://fake.invalid/one.mp3", L"mp3" },
+        UserRadio{ L"QA Radio Two", L"https://fake.invalid/two.mp3", L"mp3" },
+    };
+    app.build_radio_catalog_tracks();
+    app.settings_.youtube_last_song_searches = { L"synthwave" };
+    app.settings_.youtube_last_playlist_searches = { L"mixes" };
+    app.settings_.radio_last_searches = { L"jazz fm" };
+
+    app.recompute_view();
+    app.update_current_row();
+
+    mw.app_ = &app;
+    mw.dpi_ = 96;
+    mw.client_w_ = 1120;
+    mw.client_h_ = 720;
+    mw.recreate_fonts();
+    mw.track_list_.set_dpi(96);
+    mw.sidebar_.set_dpi(96);
+    mw.playlist_.set_dpi(96);
+    mw.transport_.set_dpi(96);
+    mw.on_view_changed(false, true);
+}
+
+void Fixture::paint(const char* step, const wchar_t* suffix)
+{
+    mw.layout();
+    const std::wstring path = g_out_dir + L"\\" + suffix;
+    const bool ok = qa_paint_current(mw, path);
+    qc(step, ok, "png=" + to_utf8(path));
+}
+
+void Fixture::setup_youtube_song_search()
+{
+    const std::wstring q = L"synthwave";
+    std::vector<Track> results = {
+        yt_track(kYtS1, L"Search Song One", L"Search Chan", 150.0),
+        yt_track(kYtS2, L"Search Song Two", L"Search Chan", 160.0),
+        yt_track(kYtS3, L"Search Song Three", L"Other Chan", 170.0),
+    };
+    app.youtube_search_kind_ = YouTubeSearchKind::Songs;
+    app.youtube_query_ = q;
+    app.youtube_search_title_ = q;
+    app.youtube_search_tracks_ = results;
+    app.youtube_search_shown_ = 25;
+    app.youtube_has_more_[0] = false;
+    app.youtube_song_result_cache_.clear();
+    app.youtube_song_result_cache_.push_back({ q, results });
+    app.youtube_song_search_cache_ = results;
+    app.youtube_song_search_cache_query_ = q;
+    app.restore_youtube_search();
+}
+
+void Fixture::setup_youtube_playlist_search()
+{
+    const std::wstring q = L"mixes";
+    std::vector<Track> results;
+    Track saved;
+    saved.path = L"https://www.youtube.com/playlist?list=PLsaved0001";
+    saved.title = L"Synth Mix 2025";
+    saved.artist = L"Channel Saved";
+    results.push_back(saved);
+    Track unsaved;
+    unsaved.path = L"https://www.youtube.com/playlist?list=PLunsaved999";
+    unsaved.title = L"Unsaveable Mix";
+    unsaved.artist = L"Channel Other";
+    results.push_back(unsaved);
+    app.youtube_search_kind_ = YouTubeSearchKind::Playlists;
+    app.youtube_query_ = q;
+    app.youtube_search_title_ = q;
+    app.youtube_search_tracks_ = results;
+    app.youtube_search_shown_ = 25;
+    app.youtube_has_more_[1] = false;
+    app.youtube_playlist_result_cache_.clear();
+    app.youtube_playlist_result_cache_.push_back({ q, results });
+    app.youtube_playlist_search_cache_ = results;
+    app.youtube_playlist_search_cache_query_ = q;
+    app.restore_youtube_search();
+}
+
+std::vector<Track> Fixture::fake_radio_search_tracks()
+{
+    std::vector<Track> out;
+    Track a;
+    a.path = L"https://fake.invalid/radio/jazz-one";
+    a.title = L"Jazz One FM";
+    a.artist = L"jazz,smooth";
+    a.album = L"US";
+    a.format_ext = L"mp3";
+    out.push_back(a);
+    Track b;
+    b.path = L"https://fake.invalid/radio/jazz-two";
+    b.title = L"Jazz Two Radio";
+    b.artist = L"jazz";
+    b.album = L"UK";
+    b.format_ext = L"aac";
+    out.push_back(b);
+    return out;
+}
+
+void Fixture::setup_radio_search()
+{
+    const std::wstring q = L"jazz fm";
+    std::vector<Track> results = fake_radio_search_tracks();
+    app.radio_query_ = q;
+    app.radio_search_title_ = q;
+    app.radio_search_tracks_ = results;
+    app.radio_search_shown_ = 25;
+    app.radio_has_more_ = false;
+    app.radio_result_cache_.clear();
+    app.radio_result_cache_.push_back({ q, results });
+    app.restore_radio_search();
+}
+
+void Fixture::simulate_unsaved_playlist_preview()
+{
+    auto state = std::make_shared<App::YouTubePendingImport>();
+    state->id = L"PLunsaved999";
+    state->save = false;
+    state->open_after = true;
+    state->playlist.id = L"PLunsaved999";
+    state->playlist.url = L"https://www.youtube.com/playlist?list=PLunsaved999";
+    state->playlist.title = L"Unsaveable Mix";
+    state->playlist.entries = { yt_entry(kYtS1, L"Search Song One", L"Search Chan", 150.0),
+                                yt_entry(kYtS2, L"Search Song Two", L"Search Chan", 160.0) };
+    state->ok = true;
+    state->done = true;
+    app.youtube_imports_.push_back(state);
+    app.drain_youtube_imports();
+}
+
+void Fixture::set_player_state(PlayerState state, double position, double duration)
+{
+    if (!app.player_.impl_)
+        return;
+    std::lock_guard<std::mutex> lk(app.player_.impl_->m_);
+    app.player_.impl_->state_ = state;
+    app.player_.impl_->position_ = position;
+    app.player_.impl_->duration_ = duration;
+}
+
+std::vector<std::wstring> Fixture::queue_paths() const
+{
+    std::vector<std::wstring> paths;
+    for (size_t i = 0; i < app.queue_.size(); ++i) {
+        const Track* t = app.queue_.track_at(i);
+        paths.push_back(t ? t->path : std::wstring());
+    }
+    return paths;
+}
+
+int Fixture::playlist_index(const wchar_t* name) const
+{
+    for (size_t i = 0; i < app.saved_playlists().size(); ++i) {
+        if (app.saved_playlists()[i].name == name)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int Fixture::yt_index(const wchar_t* id) const
+{
+    for (size_t i = 0; i < app.youtube_playlists().size(); ++i) {
+        if (app.youtube_playlists()[i].id == id)
+            return static_cast<int>(i);
+    }
+    return -1;
 }
 
 } // namespace qaux

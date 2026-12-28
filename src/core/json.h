@@ -9,20 +9,10 @@
 #include <cwchar>
 #include <string>
 
+#include "text_util.h"
 #include "utf8.h"
 
 namespace jsonmini {
-
-inline int hex_digit(wchar_t c)
-{
-    if (c >= L'0' && c <= L'9')
-        return c - L'0';
-    if (c >= L'a' && c <= L'f')
-        return c - L'a' + 10;
-    if (c >= L'A' && c <= L'F')
-        return c - L'A' + 10;
-    return -1;
-}
 
 class JsonParser {
 public:
@@ -87,7 +77,7 @@ public:
                         return false;
                     uint32_t result = 0;
                     for (int k = 0; k < 4; ++k) {
-                        const int digit = hex_digit(text_[pos_ + static_cast<size_t>(k)]);
+                        const int digit = text_util::hex_digit_value(text_[pos_ + static_cast<size_t>(k)]);
                         if (digit < 0)
                             return false;
                         result = (result << 4) | static_cast<uint32_t>(digit);

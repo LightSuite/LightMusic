@@ -122,7 +122,6 @@ public:
     RECT header_rect() const;
     RECT columns_rect() const { return columns_rect_; }
     RECT rows_rect() const;
-    RECT full_column_rect(int column) const;
     RECT queue_row_rect(int queue_row) const;
     // Fixed 88px action column before Duration (else Format): save button is
     // the rightmost 32x32 slot (same position for queue and recommended rows),

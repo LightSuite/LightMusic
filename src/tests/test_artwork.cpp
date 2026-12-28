@@ -1,4 +1,5 @@
 #include "test_util.h"
+#include "media_fixture.h"
 
 #include <algorithm>
 #include <cmath>
@@ -44,51 +45,6 @@ const char* const kJpgBase64 =
     "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAAEAAYDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCpRRRX85H8Tn//2Q==";
 
 using Frame = std::pair<std::string, std::vector<uint8_t>>;
-
-void put_str(std::vector<uint8_t>& v, const char* s)
-{
-    while (*s != '\0') {
-        v.push_back(static_cast<uint8_t>(*s++));
-    }
-}
-
-void append(std::vector<uint8_t>& dst, const std::vector<uint8_t>& src)
-{
-    dst.insert(dst.end(), src.begin(), src.end());
-}
-
-void put_le16(std::vector<uint8_t>& v, uint16_t x)
-{
-    v.push_back(static_cast<uint8_t>(x & 0xFF));
-    v.push_back(static_cast<uint8_t>((x >> 8) & 0xFF));
-}
-
-void put_le32(std::vector<uint8_t>& v, uint32_t x)
-{
-    for (int i = 0; i < 4; ++i) {
-        v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
-    }
-}
-
-void put_be32(std::vector<uint8_t>& v, uint32_t x)
-{
-    for (int i = 3; i >= 0; --i) {
-        v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
-    }
-}
-
-void put_be64(std::vector<uint8_t>& v, uint64_t x)
-{
-    for (int i = 7; i >= 0; --i) {
-        v.push_back(static_cast<uint8_t>((x >> (8 * i)) & 0xFF));
-    }
-}
-
-std::vector<uint8_t> syncsafe_bytes(uint32_t v)
-{
-    return { static_cast<uint8_t>((v >> 21) & 0x7F), static_cast<uint8_t>((v >> 14) & 0x7F),
-             static_cast<uint8_t>((v >> 7) & 0x7F), static_cast<uint8_t>(v & 0x7F) };
-}
 
 std::vector<uint8_t> b64_decode(const std::string& s)
 {
@@ -280,26 +236,6 @@ std::vector<uint8_t> flac_meta_block(uint8_t type, bool last, const std::vector<
     return v;
 }
 
-std::vector<uint8_t> ogg_page(const std::vector<uint8_t>& packet, uint8_t header_type)
-{
-    std::vector<uint8_t> lacing;
-    size_t rem = packet.size();
-    while (rem >= 255) {
-        lacing.push_back(255);
-        rem -= 255;
-    }
-    lacing.push_back(static_cast<uint8_t>(rem)); // also the terminating 0 for exact multiples
-    std::vector<uint8_t> page;
-    put_str(page, "OggS");
-    page.push_back(0); // version
-    page.push_back(header_type);
-    for (int i = 0; i < 20; ++i) page.push_back(0); // granule, serial, seq, crc
-    page.push_back(static_cast<uint8_t>(lacing.size()));
-    append(page, lacing);
-    append(page, packet);
-    return page;
-}
-
 std::vector<uint8_t> vorbis_comment(const std::vector<std::string>& entries)
 {
     std::vector<uint8_t> v;
@@ -311,34 +247,6 @@ std::vector<uint8_t> vorbis_comment(const std::vector<std::string>& entries)
         append(v, std::vector<uint8_t>(e.begin(), e.end()));
     }
     return v;
-}
-
-std::vector<uint8_t> mp4_atom(const char* type, const std::vector<uint8_t>& payload)
-{
-    std::vector<uint8_t> v;
-    put_be32(v, static_cast<uint32_t>(8 + payload.size()));
-    v.insert(v.end(), type, type + 4);
-    append(v, payload);
-    return v;
-}
-
-std::vector<uint8_t> mp4_atom64(const char* type, const std::vector<uint8_t>& payload)
-{
-    std::vector<uint8_t> v;
-    put_be32(v, 1);
-    v.insert(v.end(), type, type + 4);
-    put_be64(v, 16 + payload.size());
-    append(v, payload);
-    return v;
-}
-
-std::vector<uint8_t> mp4_data_atom(uint32_t type_indicator, const std::vector<uint8_t>& image)
-{
-    std::vector<uint8_t> p;
-    put_be32(p, type_indicator);
-    put_be32(p, 0); // locale
-    append(p, image);
-    return mp4_atom("data", p);
 }
 
 std::vector<uint8_t> make_m4a(const std::vector<uint8_t>& covr_children, bool direct_meta,
@@ -375,19 +283,6 @@ fs::path make_test_dir()
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
     return dir;
-}
-
-bool write_bytes(const fs::path& path, const std::vector<uint8_t>& data)
-{
-    std::ofstream out(path, std::ios::binary | std::ios::trunc);
-    if (!out) {
-        return false;
-    }
-    if (!data.empty()) {
-        out.write(reinterpret_cast<const char*>(data.data()),
-                  static_cast<std::streamsize>(data.size()));
-    }
-    return out.good();
 }
 
 // ---------------------------------------------------------------------------
@@ -492,8 +387,8 @@ void test_core_extraction(const fs::path& dir)
         std::vector<uint8_t> id_packet(30, 0);
         id_packet[0] = 1;
         std::memcpy(&id_packet[1], "vorbis", 6);
-        std::vector<uint8_t> file = ogg_page(id_packet, 0x02);
-        append(file, ogg_page(comment_header, 0x00));
+        std::vector<uint8_t> file = ogg_page(0x02, 0, 0, 0, id_packet);
+        append(file, ogg_page(0x00, 0, 0, 0, comment_header));
         const fs::path path = dir / L"cover.ogg";
         CHECK(write_bytes(path, file));
         ArtworkBlob blob;
@@ -511,8 +406,8 @@ void test_core_extraction(const fs::path& dir)
         std::memcpy(&head[0], "OpusHead", 8);
         head[8] = 1;
         head[9] = 2;
-        std::vector<uint8_t> file = ogg_page(head, 0x02);
-        append(file, ogg_page(tags, 0x00));
+        std::vector<uint8_t> file = ogg_page(0x02, 0, 0, 0, head);
+        append(file, ogg_page(0x00, 0, 0, 0, tags));
         const fs::path path = dir / L"cover.opus";
         CHECK(write_bytes(path, file));
         ArtworkBlob blob;

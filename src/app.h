@@ -179,7 +179,6 @@ public:
     bool explorer_mode() const { return settings_.explorer_view; }
     const std::wstring& explorer_root() const { return explorer_root_; }
     const std::wstring& explorer_folder() const { return explorer_folder_; }
-    const std::wstring& explorer_root_name() const { return explorer_root_name_; }
     int explorer_sort_column() const { return explorer_sort_column_; }
     bool explorer_sort_desc() const { return explorer_sort_desc_; }
     int radio_sort_column() const { return radio_sort_column_; }
@@ -206,7 +205,6 @@ public:
         return restore_view_memory(memory);
     }
     void open_breadcrumb_segment(size_t index);
-    std::wstring explorer_root_display_name(size_t root_index) const;
 
     // Read-only state read by the UI.
     const AppSettings& settings() const { return settings_; }
@@ -242,7 +240,6 @@ public:
     bool lightapo_chip_active() const { return lightapo_.installed && lightapo_.eq_enabled; }
     int64_t folder_root_id() const { return source_root_id_; }
     const std::wstring& folder_prefix() const { return source_folder_prefix_; }
-    PlayerInfo player_info() const { return player_.info(); }
     PlayerState player_state() const { return player_.info_fast().state; }
     const TransportState& transport_state() const;
 
@@ -261,7 +258,6 @@ public:
     void open_user_radios();
     void open_radio_group(const std::wstring& category_id);
     void open_radio_group_by_index(int group_index);
-    void open_radio_group_for_station(int flat_index);
     void play_radio_station_group(int flat_index);
     void play_radio_station_from_sidebar(int flat_index);
     void play_radio_group_by_index(int group_index);
@@ -309,7 +305,6 @@ public:
     const std::wstring& radio_query() const { return radio_query_; }
     void set_radio_query(std::wstring text) { radio_query_ = std::move(text); }
     bool start_radio_search(const std::wstring& query);
-    void open_radio_search();
     // Back from another source tab: re-show the preserved radio search
     // (query/results) instead of a fresh empty one.
     void restore_radio_search();
@@ -328,7 +323,6 @@ public:
     const std::vector<Track>& radio_default_tracks() const { return radio_default_tracks_; }
     int radio_default_index_for_url(const std::wstring& url) const;
     void report_status_error(const std::wstring& message);
-    bool radio_failed(const std::wstring& url) const;
     bool radio_user_view() const { return radio_view_user_; }
     size_t radio_default_count() const { return radio_default_tracks_.size(); }
     size_t radio_user_count() const { return radio_user_tracks_.size(); }
@@ -348,7 +342,6 @@ public:
     void refresh_youtube_playlist(int index);
     void open_youtube_playlist(int index);
     void open_youtube_preview_view();
-    void remove_youtube_playlist(int index);
     int remove_youtube_playlists(const std::vector<int>& indices);
     bool youtube_preview_active() const { return youtube_preview_; }
     const YouTubePlaylist& youtube_preview_playlist() const { return youtube_preview_playlist_; }
@@ -376,7 +369,6 @@ public:
     }
     const std::wstring& youtube_query() const { return youtube_query_; }
     void set_youtube_query(std::wstring text) { youtube_query_ = std::move(text); }
-    YouTubeSearchKind youtube_search_kind() const { return youtube_search_kind_; }
     bool youtube_search_songs() const { return youtube_search_kind_ == YouTubeSearchKind::Songs; }
     void set_youtube_search_kind(YouTubeSearchKind kind);
     bool start_youtube_search(const std::wstring& query);
@@ -397,7 +389,6 @@ public:
     void restore_youtube_search();
     // Playlist-search result: open the playlist and play it from the top.
     void play_youtube_search_playlist(int row);
-    bool youtube_search_has_query() const { return !youtube_search_title_.empty(); }
     // Endless-scroll paging: reveal the next fetched batch (25) when the
     // last visible row nears the shown bottom, and prefetch one more
     // batch in the background. Called from the UI timer.
@@ -452,7 +443,6 @@ public:
                             const std::wstring& queue_title = std::wstring(),
                             const TabViewMemory* origin_override = nullptr);
     void play_liked_radios();
-    const std::wstring& queue_title() const { return queue_title_; }
     void play_radio_queue_current();
     // Starts the pending theme queue (enqueued during radio) as the
     // active queue, clearing radio state. Returns false when empty.
@@ -471,9 +461,7 @@ public:
                               const std::vector<uint32_t>& indices, int current,
                               const TabViewMemory* origin_override = nullptr);
     void play_queue_row(int row);
-    void play_next_track(const Track& track);
     void play_next_tracks(const std::vector<Track>& tracks);
-    void add_to_queue(const Track& track);
     void add_to_queue_tracks(const std::vector<Track>& tracks);
     // Library tracks under a folder path (case-insensitive prefix), by path.
     std::vector<Track> tracks_under_folder(const std::wstring& folder) const;
@@ -488,7 +476,6 @@ public:
     void reset_view_sort_default();
     void clear_queue();
     // Autoplay recommendations (separate from the user's queue).
-    size_t autoplay_count() const { return recommended_.size(); }
     const Track* autoplay_track_at(size_t index) const
     {
         return index < recommended_.size() ? &recommended_[index] : nullptr;
@@ -530,7 +517,6 @@ public:
     void move_youtube_playlist(int from, int to);
     void import_saved_playlist_dialog();
     void export_saved_playlist_dialog(int index);
-    void export_current_playlist_dialog();
     // Empty when new_name is a valid rename (non-empty, not a duplicate of
     // another saved playlist); otherwise the user-facing error message.
     std::wstring saved_playlist_rename_error(int index, const std::wstring& new_name) const;
@@ -610,7 +596,6 @@ public:
 
     // Library management.
     void add_folder_dialog();
-    void add_root(const std::wstring& path);
     void remove_root(size_t index);
     void rescan();
     void on_scan_done();
@@ -712,7 +697,6 @@ private:
     void scan_worker(uint64_t generation, std::vector<std::wstring> roots,
                      std::vector<std::wstring> imported,
                      std::shared_ptr<const std::vector<Track>> snapshot, int cue_mode);
-    void stop_scan_thread();
     void abandon_session_restore();
     void refresh_lightapo(bool force);
     void poll_lightlink_commands(uint64_t now_ms);

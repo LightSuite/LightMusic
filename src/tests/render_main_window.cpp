@@ -42,6 +42,8 @@
 #undef private
 
 #include "platform/util.h"
+#include "render_guard.h"
+#include "test_png.h"
 
 #include <filesystem>
 
@@ -253,158 +255,7 @@ std::vector<FakeCase> fake_cases()
     return cases;
 }
 
-// Minimal PNG writer (stored DEFLATE blocks), same as the tray pilot.
-// Input pixels are BGRA, top-down.
-uint32_t png_crc32(const uint8_t* data, size_t len)
-{
-    static uint32_t table[256];
-    static bool ready = false;
-    if (!ready) {
-        for (uint32_t n = 0; n < 256; ++n) {
-            uint32_t c = n;
-            for (int k = 0; k < 8; ++k)
-                c = (c & 1) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
-            table[n] = c;
-        }
-        ready = true;
-    }
-    uint32_t crc = 0xFFFFFFFFu;
-    for (size_t i = 0; i < len; ++i)
-        crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
-    return crc ^ 0xFFFFFFFFu;
-}
-
-void png_put_u32(std::vector<uint8_t>& out, uint32_t v)
-{
-    out.push_back(static_cast<uint8_t>(v >> 24));
-    out.push_back(static_cast<uint8_t>(v >> 16));
-    out.push_back(static_cast<uint8_t>(v >> 8));
-    out.push_back(static_cast<uint8_t>(v));
-}
-
-void png_chunk(std::vector<uint8_t>& out, const char type[4],
-               const std::vector<uint8_t>& data)
-{
-    png_put_u32(out, static_cast<uint32_t>(data.size()));
-    const size_t crc_start = out.size();
-    out.insert(out.end(), type, type + 4);
-    out.insert(out.end(), data.begin(), data.end());
-    png_put_u32(out, png_crc32(out.data() + crc_start, 4 + data.size()));
-}
-
-bool write_png_bgra(const std::wstring& path, int w, int h, const uint8_t* bgra, int stride)
-{
-    std::vector<uint8_t> raw;
-    raw.reserve(static_cast<size_t>(h) * (1 + static_cast<size_t>(w) * 3));
-    uint32_t adler_a = 1;
-    uint32_t adler_b = 0;
-    auto adler_add = [&adler_a, &adler_b](const uint8_t* p, size_t n) {
-        for (size_t i = 0; i < n; ++i) {
-            adler_a = (adler_a + p[i]) % 65521u;
-            adler_b = (adler_b + adler_a) % 65521u;
-        }
-    };
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* row = bgra + static_cast<size_t>(y) * stride;
-        const size_t row_begin = raw.size();
-        raw.push_back(0);
-        for (int x = 0; x < w; ++x) {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4;
-            raw.push_back(px[2]);
-            raw.push_back(px[1]);
-            raw.push_back(px[0]);
-        }
-        adler_add(raw.data() + row_begin, raw.size() - row_begin);
-    }
-    std::vector<uint8_t> idat;
-    idat.push_back(0x78);
-    idat.push_back(0x01);
-    size_t off = 0;
-    while (off < raw.size() || raw.empty()) {
-        const size_t chunk = std::min<size_t>(65535, raw.size() - off);
-        const bool last = off + chunk >= raw.size();
-        idat.push_back(last ? 1 : 0);
-        idat.push_back(static_cast<uint8_t>(chunk & 0xFF));
-        idat.push_back(static_cast<uint8_t>((chunk >> 8) & 0xFF));
-        const uint16_t nlen = static_cast<uint16_t>(~static_cast<uint16_t>(chunk));
-        idat.push_back(static_cast<uint8_t>(nlen & 0xFF));
-        idat.push_back(static_cast<uint8_t>((nlen >> 8) & 0xFF));
-        idat.insert(idat.end(), raw.begin() + static_cast<std::ptrdiff_t>(off),
-                    raw.begin() + static_cast<std::ptrdiff_t>(off + chunk));
-        off += chunk;
-        if (last)
-            break;
-    }
-    png_put_u32(idat, (adler_b << 16) | adler_a);
-
-    std::vector<uint8_t> png = { 137, 80, 78, 71, 13, 10, 26, 10 };
-    std::vector<uint8_t> ihdr;
-    png_put_u32(ihdr, static_cast<uint32_t>(w));
-    png_put_u32(ihdr, static_cast<uint32_t>(h));
-    ihdr.push_back(8);
-    ihdr.push_back(2);
-    ihdr.push_back(0);
-    ihdr.push_back(0);
-    ihdr.push_back(0);
-    png_chunk(png, "IHDR", ihdr);
-    png_chunk(png, "IDAT", idat);
-    png_chunk(png, "IEND", {});
-
-    FILE* f = _wfopen(path.c_str(), L"wb");
-    if (!f)
-        return false;
-    const bool ok = std::fwrite(png.data(), 1, png.size(), f) == png.size();
-    std::fclose(f);
-    return ok;
-}
-
-struct InkStats {
-    double nonbg_ratio = 0.0; // pixels differing from the bg corner color
-    long long text_pixels = 0; // pixels far from bg luminance (either polarity)
-    long long distinct = 0; // distinct sampled colors
-    bool empty() const { return nonbg_ratio < 0.008 || text_pixels < 400 || distinct < 24; }
-};
-
-InkStats measure_ink(const uint8_t* bgra, int w, int h, int stride)
-{
-    InkStats s;
-    const uint8_t* bg = bgra;
-    const int bg_r = bg[2], bg_g = bg[1], bg_b = bg[0];
-    const int bg_lum = (bg_r * 299 + bg_g * 587 + bg_b * 114) / 1000;
-    long long nonbg = 0;
-    std::vector<uint32_t> seen;
-    seen.reserve(4096);
-    for (int y = 0; y < h; ++y) {
-        const uint8_t* row = bgra + static_cast<size_t>(y) * stride;
-        for (int x = 0; x < w; ++x) {
-            const uint8_t* px = row + static_cast<size_t>(x) * 4;
-            const int diff = std::abs(px[2] - bg_r) + std::abs(px[1] - bg_g) +
-                             std::abs(px[0] - bg_b);
-            if (diff > 24)
-                ++nonbg;
-            const int lum = (px[2] * 299 + px[1] * 587 + px[0] * 114) / 1000;
-            if (std::abs(lum - bg_lum) > 80)
-                ++s.text_pixels;
-            if (((x + y) & 3) == 0) {
-                const uint32_t key = (static_cast<uint32_t>(px[2]) << 16) |
-                                     (static_cast<uint32_t>(px[1]) << 8) | px[0];
-                // Small linear-probe set: distinctness only needs a floor.
-                bool found = false;
-                for (uint32_t v : seen) {
-                    if (v == key) {
-                        found = true;
-                        break;
-                    }
-                }
-                if (!found && seen.size() < 200000)
-                    seen.push_back(key);
-            }
-        }
-    }
-    s.distinct = static_cast<long long>(seen.size());
-    s.nonbg_ratio = static_cast<double>(nonbg) / (static_cast<double>(w) * h);
-    return s;
-}
+// PNG writer and ink measurement are shared in test_png.h / render_guard.h.
 
 bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring& path)
 {
@@ -507,8 +358,8 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     HGDIOBJ old = SelectObject(mem, dib);
     RECT full{ 0, 0, w, h };
     mw.paint(mem, w, h, full);
-    const InkStats ink =
-        measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
+    const RenderInkStats ink =
+        render_measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
     bool ok = false;
     if (ink.empty()) {
         std::printf("RENDER_FAIL %ls ink: nonbg=%.4f textpx=%lld distinct=%lld\n",
@@ -552,8 +403,8 @@ bool qa_paint_current(MainWindow& mw, const std::wstring& path)
     HGDIOBJ old = SelectObject(mem, dib);
     RECT full{ 0, 0, w, h };
     mw.paint(mem, w, h, full);
-    const InkStats ink =
-        measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
+    const RenderInkStats ink =
+        render_measure_ink(reinterpret_cast<const uint8_t*>(bits), w, h, w * 4);
     bool ok = false;
     if (!ink.empty())
         ok = write_png_bgra(path, w, h, reinterpret_cast<const uint8_t*>(bits), w * 4);

@@ -3,6 +3,11 @@
 #include <atomic>
 #include <cstddef>
 
+#include "text_util.h"
+
+using text_util::ascii_lower;
+using text_util::is_ascii_digit;
+
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -23,23 +28,7 @@ bool is_ascii(const std::wstring& value)
     return true;
 }
 
-std::wstring lower_ascii_copy(const std::wstring& value)
-{
-    std::wstring out = value;
-    for (wchar_t& c : out) {
-        if (c >= L'A' && c <= L'Z') {
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-        }
-    }
-    return out;
-}
-
 std::atomic<bool> g_numbered_first{ true };
-
-bool is_digit(wchar_t c)
-{
-    return c >= L'0' && c <= L'9';
-}
 
 bool has_number_token(const std::wstring& folded)
 {
@@ -61,7 +50,7 @@ bool has_number_token(const std::wstring& folded)
         }
     }
     for (size_t i = 0; i < end; ++i) {
-        if (is_digit(folded[i]))
+        if (is_ascii_digit(folded[i]))
             return true;
     }
     return false;
@@ -70,7 +59,7 @@ bool has_number_token(const std::wstring& folded)
 bool is_significant(wchar_t c)
 {
     if (c < 0x80) {
-        return is_digit(c) || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
+        return is_ascii_digit(c) || (c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z');
     }
     return true; // non-ASCII letters/scripts stay significant
 }
@@ -95,12 +84,12 @@ int natural_compare_folded(const std::wstring& a, const std::wstring& b)
                 return 0;
             return end_a ? -1 : 1;
         }
-        if (is_digit(a[i]) && is_digit(b[j])) {
+        if (is_ascii_digit(a[i]) && is_ascii_digit(b[j])) {
             size_t ea = i;
-            while (ea < na && is_digit(a[ea]))
+            while (ea < na && is_ascii_digit(a[ea]))
                 ++ea;
             size_t eb = j;
-            while (eb < nb && is_digit(b[eb]))
+            while (eb < nb && is_ascii_digit(b[eb]))
                 ++eb;
             size_t za = i;
             while (za < ea && a[za] == L'0')
@@ -135,19 +124,19 @@ std::wstring text_fold_key(const std::wstring& value)
         return std::wstring();
     }
     if (is_ascii(value)) {
-        return lower_ascii_copy(value);
+        return ascii_lower(value);
     }
     const int len = static_cast<int>(value.size());
     int needed = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len, nullptr, 0,
                                nullptr, nullptr, 0);
     if (needed <= 0) {
-        return lower_ascii_copy(value);
+        return ascii_lower(value);
     }
     std::wstring out(static_cast<size_t>(needed), L'\0');
     int written = LCMapStringEx(LOCALE_NAME_INVARIANT, LCMAP_LOWERCASE, value.c_str(), len, &out[0],
                                 needed, nullptr, nullptr, 0);
     if (written <= 0) {
-        return lower_ascii_copy(value);
+        return ascii_lower(value);
     }
     out.resize(static_cast<size_t>(written));
     return out;

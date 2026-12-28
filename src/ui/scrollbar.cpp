@@ -17,24 +17,26 @@ Layout make_layout(int dpi, const RECT& view, int gutter_logical, int thumb_inse
     return layout;
 }
 
-Metrics row_metrics(int total_rows, int visible_rows, int first_row)
+namespace {
+Metrics make_metrics(int total, int visible, int first, int max_first)
 {
     Metrics metrics;
-    metrics.total = total_rows;
-    metrics.visible = visible_rows;
-    metrics.first = first_row;
-    metrics.max_first = std::max(0, total_rows - visible_rows);
+    metrics.total = total;
+    metrics.visible = visible;
+    metrics.first = first;
+    metrics.max_first = std::max(0, max_first);
     return metrics;
+}
+} // namespace
+
+Metrics row_metrics(int total_rows, int visible_rows, int first_row)
+{
+    return make_metrics(total_rows, visible_rows, first_row, total_rows - visible_rows);
 }
 
 Metrics pixel_metrics(int content_px, int view_px, int first, int max_first)
 {
-    Metrics metrics;
-    metrics.total = content_px;
-    metrics.visible = view_px;
-    metrics.first = first;
-    metrics.max_first = std::max(0, max_first);
-    return metrics;
+    return make_metrics(content_px, view_px, first, max_first);
 }
 
 bool need_scrollbar(const Metrics& metrics)

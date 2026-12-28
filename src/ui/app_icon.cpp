@@ -11,6 +11,7 @@
 #include <gdiplus.h>
 
 #include "theme.h"
+#include "ui_style.h"
 
 namespace {
 
@@ -28,26 +29,10 @@ struct GdiplusScope {
     }
 };
 
-GdiplusScope& ensure_gdiplus()
+GdiplusScope& gdiplus_scope()
 {
     static GdiplusScope scope;
     return scope;
-}
-
-COLORREF mix_color(COLORREF a, COLORREF b, double t)
-{
-    t = std::clamp(t, 0.0, 1.0);
-    auto mix = [t](int x, int y) {
-        return static_cast<int>(std::lround(x * (1.0 - t) + y * t));
-    };
-    return RGB(mix(GetRValue(a), GetRValue(b)),
-               mix(GetGValue(a), GetGValue(b)),
-               mix(GetBValue(a), GetBValue(b)));
-}
-
-double luminance(COLORREF c)
-{
-    return (0.299 * GetRValue(c) + 0.587 * GetGValue(c) + 0.114 * GetBValue(c)) / 255.0;
 }
 
 void add_rounded_rect(Gdiplus::GraphicsPath& path, float x, float y, float w, float h, float r)
@@ -110,7 +95,7 @@ void draw_note(Gdiplus::Graphics& g, float s, COLORREF color)
 
 std::unique_ptr<Gdiplus::Bitmap> create_drawn_bitmap(const Theme& theme, int size_px)
 {
-    ensure_gdiplus();
+    app_icon::ensure_gdiplus();
     using namespace Gdiplus;
     const int size = std::clamp(size_px, 8, 256);
     auto bitmap = std::make_unique<Bitmap>(size, size, PixelFormat32bppARGB);
@@ -126,8 +111,8 @@ std::unique_ptr<Gdiplus::Bitmap> create_drawn_bitmap(const Theme& theme, int siz
     add_rounded_rect(shape, margin, margin, side, side, s * 0.22f);
 
     const COLORREF accent = theme.accent;
-    const COLORREF glyph = luminance(accent) > 0.55 ? RGB(24, 24, 24) : RGB(255, 255, 255);
-    const COLORREF shade = mix_color(accent, glyph, 0.16);
+    const COLORREF glyph = style_icon_glyph(accent);
+    const COLORREF shade = blend_color(accent, glyph, 0.16);
 
     LinearGradientBrush brush(
         PointF(margin, margin),
@@ -275,15 +260,15 @@ std::unique_ptr<Gdiplus::Bitmap> create_recoloured_bitmap(const Theme& theme, in
     const SourceArt& art = load_source_art();
     if (!art.valid)
         return nullptr;
-    ensure_gdiplus();
+    app_icon::ensure_gdiplus();
     using namespace Gdiplus;
     const int src = art.size;
     const int size = std::clamp(size_px, 8, 256);
 
     const COLORREF accent = theme.accent;
-    const COLORREF glyph = luminance(accent) > 0.55 ? RGB(24, 24, 24) : RGB(255, 255, 255);
-    const COLORREF grad_top = mix_color(accent, RGB(255, 255, 255), 0.10);
-    const COLORREF grad_bottom = mix_color(accent, RGB(0, 0, 0), 0.28);
+    const COLORREF glyph = style_icon_glyph(accent);
+    const COLORREF grad_top = blend_color(accent, RGB(255, 255, 255), 0.10);
+    const COLORREF grad_bottom = blend_color(accent, RGB(0, 0, 0), 0.28);
     const double nt_r = GetRValue(grad_top), nt_g = GetGValue(grad_top), nt_b = GetBValue(grad_top);
     const double nb_r = GetRValue(grad_bottom), nb_g = GetGValue(grad_bottom), nb_b = GetBValue(grad_bottom);
     const double gl_r = GetRValue(glyph), gl_g = GetGValue(glyph), gl_b = GetBValue(glyph);
@@ -354,6 +339,13 @@ std::unique_ptr<Gdiplus::Bitmap> create_themed_bitmap(const Theme& theme, int si
 }
 
 } // namespace
+
+namespace app_icon {
+void ensure_gdiplus()
+{
+    (void)gdiplus_scope();
+}
+} // namespace app_icon
 
 HICON create_themed_app_icon(const Theme& theme, int size_px)
 {

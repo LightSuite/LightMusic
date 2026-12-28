@@ -5,25 +5,12 @@
 #include <string>
 #include <utility>
 
+#include "core/scan.h"
 #include "platform/decoder_internal.h"
 #include "platform/decoder_opus.h"
 #include "platform/util.h"
 
 namespace {
-
-std::wstring extension_lower(const std::wstring& path)
-{
-    std::wstring name = file_name_of(path);
-    size_t dot = name.find_last_of(L'.');
-    if (dot == std::wstring::npos || dot + 1 >= name.size())
-        return std::wstring();
-    std::wstring ext = name.substr(dot + 1);
-    for (wchar_t& c : ext) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    return ext;
-}
 
 using Factory = std::unique_ptr<AudioDecoder> (*)();
 
@@ -113,7 +100,7 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
         error = L"Failed to open file";
         return nullptr;
     }
-    const std::wstring ext = extension_lower(path);
+    const std::wstring ext = extension_of(path);
 
     if (ext == L"ogg" || ext == L"oga") {
         std::wstring e_vorbis, e_mf;

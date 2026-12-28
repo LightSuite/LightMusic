@@ -110,14 +110,10 @@ inline constexpr wchar_t kCheck[] = L"\uE73E";
 
 // Shared design tokens (logical px) for spacing, radii and segmented controls.
 namespace ui_metrics {
-inline constexpr int kSpaceXSmall = 4;
 inline constexpr int kSpaceSmall = 8;
 inline constexpr int kSpaceMedium = 12;
-inline constexpr int kSpaceLarge = 16;
 inline constexpr int kRadiusSmall = 6;
 inline constexpr int kRadiusControl = 8;
-inline constexpr int kRadiusChip = 14;
-inline constexpr int kRadiusRound = 16;
 inline constexpr int kSegmentPad = 3;
 inline constexpr int kSegmentTextPad = 24;
 inline constexpr int kSegmentMinHeight = 32;
@@ -127,6 +123,25 @@ inline constexpr int kSegmentTextVPad = 10;
 inline constexpr int kSegmentRadius = kRadiusControl;      // outer track 8
 inline constexpr int kSegmentInnerRadius = kRadiusSmall;   // selected segment 6
 } // namespace ui_metrics
+
+// Contrasting label colour for a solid action-button fill.
+inline COLORREF style_contrast_text(COLORREF fill)
+{
+    const int lum = (GetRValue(fill) * 299 + GetGValue(fill) * 587 + GetBValue(fill) * 114) / 1000;
+    return lum > 145 ? RGB(20, 20, 20) : RGB(255, 255, 255);
+}
+// Backdrop veil drawn behind modal dialogs.
+inline COLORREF style_modal_veil(const Theme& t)
+{
+    return blend_color(t.bg, RGB(0, 0, 0), t.dark ? 0.55 : 0.35);
+}
+// Contrasting glyph colour for a themed icon gradient.
+inline COLORREF style_icon_glyph(COLORREF accent)
+{
+    const double lum =
+        (0.299 * GetRValue(accent) + 0.587 * GetGValue(accent) + 0.114 * GetBValue(accent)) / 255.0;
+    return lum > 0.55 ? RGB(24, 24, 24) : RGB(255, 255, 255);
+}
 
 // Theme-derived colours shared by every custom-drawn surface.
 inline COLORREF style_hover_fill(const Theme& t)
@@ -188,10 +203,6 @@ inline COLORREF style_chip_bg(const Theme& t)
 {
     return blend_color(t.bg, t.accent, t.dark ? 0.20 : 0.12);
 }
-inline COLORREF style_chip_hover(const Theme& t)
-{
-    return blend_color(t.bg, t.accent, t.dark ? 0.28 : 0.19);
-}
 inline COLORREF style_disabled(const Theme& t)
 {
     return blend_color(t.bg, t.text2, 0.45);
@@ -247,15 +258,6 @@ inline COLORREF style_neutral_fill(const Theme& t, bool hot, bool down)
 {
     return down ? style_press_fill(t) : (hot ? style_hover_fill(t) : t.control);
 }
-inline COLORREF style_toggle_text(const Theme& t, bool on)
-{
-    return on ? t.text : t.text2;
-}
-inline COLORREF style_toggle_icon(const Theme& t, bool on)
-{
-    return on ? t.accent : t.text2;
-}
-
 // Segmented pill control geometry helpers. `s` scales logical pixels to device px.
 template <typename ScaleFn>
 inline int segmented_control_height(const ScaleFn& s, int max_text_height)

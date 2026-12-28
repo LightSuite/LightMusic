@@ -134,12 +134,6 @@ ButtonLayout layout_buttons(int content_left, int content_right, int y, int dpi,
     return out;
 }
 
-static COLORREF contrast_text(COLORREF fill)
-{
-    const int lum = (GetRValue(fill) * 299 + GetGValue(fill) * 587 + GetBValue(fill) * 114) / 1000;
-    return lum > 145 ? RGB(20, 20, 20) : RGB(255, 255, 255);
-}
-
 static void paint_button_frame(Canvas& canvas, const Theme& theme, const RECT& rect,
                                COLORREF fill, COLORREF border, bool focused, int radius)
 {
@@ -168,7 +162,7 @@ void paint_action_button(Canvas& canvas, const Theme& theme, const UiFont& font,
         fill = down ? blend_color(theme.bad, RGB(0, 0, 0), 0.16)
                     : hot ? blend_color(theme.bad, theme.text, 0.12) : theme.bad;
         border = fill;
-        text = contrast_text(fill);
+        text = style_contrast_text(fill);
     } else {
         fill = down ? style_accent_pressed(theme)
                     : hot ? style_accent_hover(theme) : theme.accent;
@@ -889,7 +883,7 @@ void dialog_render_preview(HDC dc, int w, int h, const Theme& theme, int dpi,
     state.focus_id = state.kind == ModalKind::Prompt
                          ? FocusEdit
                          : (state.destructive && state.has_cancel ? FocusCancel : FocusAction);
-    const COLORREF veil = blend_color(theme.bg, RGB(0, 0, 0), theme.dark ? 0.55 : 0.35);
+    const COLORREF veil = style_modal_veil(theme);
     Canvas bg;
     if (bg.begin(dc, w, h, veil, dpi))
         bg.end(0, 0);

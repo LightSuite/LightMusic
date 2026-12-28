@@ -12,10 +12,10 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <bcrypt.h>
-#include <winhttp.h>
 
 #include "app_version.h"
 #include "platform/action_log.h"
+#include "platform/http_client.h"
 #include "platform/util.h"
 
 namespace {
@@ -23,30 +23,7 @@ namespace {
 constexpr const wchar_t* kApiHost = L"api.github.com";
 constexpr const wchar_t* kLatestPath = L"/repos/LightSuite/LightMusic/releases/latest";
 constexpr const wchar_t* kUserAgent = L"LightMusic/" LIGHTMUSIC_VERSION_WIDE;
-
-HINTERNET open_session()
-{
-    HINTERNET session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        session = WinHttpOpen(kUserAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
-                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        return nullptr;
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
-    WinHttpSetTimeouts(session, 8000, 8000, 10000, 15000);
-    return session;
-}
-
-bool query_status(HINTERNET request, DWORD& status)
-{
-    status = 0;
-    DWORD status_size = sizeof(status);
-    return WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                               WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                               WINHTTP_NO_HEADER_INDEX) != FALSE;
-}
+const http_client::Timeouts kUpdateTimeouts{ 8000, 8000, 10000, 15000 };
 
 std::wstring http_error_message(DWORD status)
 {
@@ -61,87 +38,30 @@ bool http_get_small(const std::wstring& path, std::string& body, std::wstring& e
 {
     body.clear();
     error_out.clear();
-    HINTERNET session = open_session();
-    if (!session) {
-        error_out = L"Could not reach the update server.";
-        return false;
-    }
-    HINTERNET connect = WinHttpConnect(session, kApiHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                : nullptr;
-    bool ok = false;
-    DWORD status = 0;
-    if (request) {
-        const wchar_t* headers =
-            L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
-        if (WinHttpSendRequest(request, headers, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            query_status(request, status);
-            if (status == 200) {
-                const size_t kMaxBytes = 1024u * 1024u;
-                std::vector<char> buffer(16 * 1024);
-                DWORD got = 0;
-                ok = true;
-                while (WinHttpReadData(request, buffer.data(),
-                                       static_cast<DWORD>(buffer.size()), &got) &&
-                       got > 0) {
-                    if (body.size() + got > kMaxBytes) {
-                        ok = false;
-                        error_out = L"Update response was too large.";
-                        break;
-                    }
-                    body.append(buffer.data(), got);
-                }
-                if (ok && body.empty()) {
-                    ok = false;
-                    error_out = L"Update server returned an empty response.";
-                }
-            } else {
-                error_out = http_error_message(status);
-            }
-        } else if (error_out.empty()) {
-            error_out = L"Could not reach the update server.";
+    http_client::GetOptions options;
+    options.user_agent = kUserAgent;
+    options.timeouts = kUpdateTimeouts;
+    options.headers =
+        L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+    options.max_bytes = 1024u * 1024u;
+    options.buffer_size = 16 * 1024;
+    http_client::GetTrace trace;
+    const bool ok = http_client::http_get(kApiHost, path, INTERNET_DEFAULT_HTTPS_PORT, true,
+                                          options, body, &trace);
+    if (ok) {
+        if (body.empty()) {
+            error_out = L"Update server returned an empty response.";
+            return false;
         }
-    } else if (error_out.empty()) {
-        error_out = L"Could not reach the update server.";
+        return true;
     }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
-    return ok;
-}
-
-bool parse_https_url(const std::wstring& url, std::wstring& host, std::wstring& target)
-{
-    URL_COMPONENTS parts{};
-    parts.dwStructSize = sizeof(parts);
-    wchar_t scheme[16] = {};
-    wchar_t host_buf[256] = {};
-    wchar_t path[2048] = {};
-    wchar_t extra[2048] = {};
-    parts.lpszScheme = scheme;
-    parts.dwSchemeLength = _countof(scheme);
-    parts.lpszHostName = host_buf;
-    parts.dwHostNameLength = _countof(host_buf);
-    parts.lpszUrlPath = path;
-    parts.dwUrlPathLength = _countof(path);
-    parts.lpszExtraInfo = extra;
-    parts.dwExtraInfoLength = _countof(extra);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
-        return false;
-    if (parts.nScheme != INTERNET_SCHEME_HTTPS || parts.dwHostNameLength == 0)
-        return false;
-    host.assign(host_buf, parts.dwHostNameLength);
-    target.assign(path, parts.dwUrlPathLength);
-    if (parts.dwExtraInfoLength > 0)
-        target.append(extra, parts.dwExtraInfoLength);
-    if (target.empty() || target[0] != L'/')
-        target.insert(target.begin(), L'/');
-    return true;
+    if (trace.max_bytes_exceeded)
+        error_out = L"Update response was too large.";
+    else if (trace.received_response)
+        error_out = http_error_message(trace.status);
+    else
+        error_out = L"Could not reach the update server.";
+    return false;
 }
 
 std::wstring sha256_file_hex(const std::wstring& path)
@@ -265,9 +185,8 @@ bool download_update_installer(
         error_out = L"No installer URL is available.";
         return false;
     }
-    std::wstring host;
-    std::wstring target;
-    if (!parse_https_url(release.setup_url, host, target)) {
+    http_client::UrlParts parts;
+    if (!http_client::parse_url(release.setup_url, true, true, parts)) {
         error_out = L"The installer URL is not a valid HTTPS address.";
         return false;
     }
@@ -279,89 +198,67 @@ bool download_update_installer(
     const std::wstring part_path = dest_path + L".part";
     DeleteFileW(part_path.c_str());
 
-    HINTERNET session = open_session();
-    if (!session) {
+    http_client::GetOptions options;
+    options.user_agent = kUserAgent;
+    options.timeouts = kUpdateTimeouts;
+    options.headers = L"Accept: */*\r\n";
+    options.buffer_size = 64 * 1024;
+
+    uint64_t received = 0;
+    uint64_t total = release.size_bytes;
+    HANDLE file = INVALID_HANDLE_VALUE;
+    auto on_begin = [&](const http_client::StreamInfo& info) -> bool {
+        if (info.content_length > 0)
+            total = info.content_length;
+        file = CreateFileW(part_path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            error_out = L"Could not save the update installer.";
+            return false;
+        }
+        if (on_progress && !on_progress(0, total)) {
+            error_out = L"Download cancelled.";
+            return false;
+        }
+        return true;
+    };
+    auto on_chunk = [&](const char* data, size_t size, uint64_t cumulative) -> bool {
+        if (!write_all(file, data, size)) {
+            error_out = L"Could not save the update installer.";
+            return false;
+        }
+        if (cumulative > 300ULL * 1024ULL * 1024ULL) {
+            error_out = L"The update installer is unexpectedly large.";
+            return false;
+        }
+        if (on_progress && !on_progress(cumulative, total)) {
+            error_out = L"Download cancelled.";
+            return false;
+        }
+        return true;
+    };
+    http_client::GetTrace trace;
+    bool ok = http_client::http_get_stream(parts.host, parts.target, INTERNET_DEFAULT_HTTPS_PORT,
+                                           true, options, on_begin, on_chunk, received, &trace);
+    if (file != INVALID_HANDLE_VALUE)
+        CloseHandle(file);
+    if (!trace.session_opened) {
         error_out = L"Could not reach the update server.";
         return false;
     }
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                : nullptr;
-    bool ok = false;
-    DWORD status = 0;
-    uint64_t received = 0;
-    uint64_t total = release.size_bytes;
-    if (request) {
-        const wchar_t* headers = L"Accept: */*\r\n";
-        if (WinHttpSendRequest(request, headers, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            query_status(request, status);
-            if (status == 200) {
-                DWORD content_len = 0;
-                DWORD len_size = sizeof(content_len);
-                if (WinHttpQueryHeaders(request,
-                                        WINHTTP_QUERY_CONTENT_LENGTH |
-                                            WINHTTP_QUERY_FLAG_NUMBER,
-                                        WINHTTP_HEADER_NAME_BY_INDEX, &content_len, &len_size,
-                                        WINHTTP_NO_HEADER_INDEX) &&
-                    content_len > 0) {
-                    total = content_len;
-                }
-                HANDLE file = CreateFileW(part_path.c_str(), GENERIC_WRITE, 0, nullptr,
-                                          CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-                if (file == INVALID_HANDLE_VALUE) {
-                    error_out = L"Could not save the update installer.";
-                } else {
-                    std::vector<char> buffer(64 * 1024);
-                    DWORD got = 0;
-                    ok = true;
-                    if (on_progress && !on_progress(0, total)) {
-                        ok = false;
-                        error_out = L"Download cancelled.";
-                    }
-                    while (ok && WinHttpReadData(request, buffer.data(),
-                                                 static_cast<DWORD>(buffer.size()), &got) &&
-                           got > 0) {
-                        if (!write_all(file, buffer.data(), got)) {
-                            ok = false;
-                            error_out = L"Could not save the update installer.";
-                            break;
-                        }
-                        received += got;
-                        if (received > 300ULL * 1024ULL * 1024ULL) {
-                            ok = false;
-                            error_out = L"The update installer is unexpectedly large.";
-                            break;
-                        }
-                        if (on_progress && !on_progress(received, total)) {
-                            ok = false;
-                            error_out = L"Download cancelled.";
-                            break;
-                        }
-                    }
-                    if (ok && received == 0) {
-                        ok = false;
-                        error_out = L"The update download was empty.";
-                    }
-                    CloseHandle(file);
-                }
-            } else {
-                error_out = L"Could not download the update (HTTP " + std::to_wstring(status) +
-                            L").";
-            }
-        } else if (error_out.empty()) {
-            error_out = L"Could not reach the update server.";
+    if (ok) {
+        if (received == 0) {
+            ok = false;
+            error_out = L"The update download was empty.";
         }
     } else if (error_out.empty()) {
-        error_out = L"Could not reach the update server.";
+        if (trace.received_response) {
+            error_out = L"Could not download the update (HTTP " + std::to_wstring(trace.status) +
+                        L").";
+        } else {
+            error_out = L"Could not reach the update server.";
+        }
     }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
 
     if (ok && release.size_bytes > 0 && received != release.size_bytes) {
         ok = false;

@@ -1,17 +1,9 @@
 #include "platform/youtube_thumbnails.h"
 
-#include <algorithm>
-#include <atomic>
-#include <cstdio>
-
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winhttp.h>
 
 #include <string>
 #include <vector>
@@ -19,11 +11,10 @@
 #include "app_version.h"
 #include "core/youtube.h"
 #include "platform/action_log.h"
+#include "platform/http_client.h"
 #include "platform/util.h"
 
 namespace {
-
-std::atomic<unsigned long long> g_temp_counter{0};
 
 std::wstring thumbs_dir()
 {
@@ -41,110 +32,31 @@ bool http_get_jpeg(const std::wstring& host, const std::wstring& path,
                    std::vector<uint8_t>& out)
 {
     out.clear();
-    HINTERNET session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
+    http_client::GetOptions options;
+    options.user_agent = L"LightMusic/" LIGHTMUSIC_VERSION_WIDE;
+    options.timeouts = http_client::Timeouts{ 8000, 8000, 10000, 15000 };
+    options.headers = L"Accept: image/jpeg\r\n";
+    options.max_bytes = 8u * 1024u * 1024u;
+    options.buffer_size = 32 * 1024;
+    http_client::GetTrace trace;
+    const bool ok = http_client::http_get(host, path, INTERNET_DEFAULT_HTTPS_PORT, true, options,
+                                          out, &trace);
+    if (!trace.session_opened)
         return false;
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
-    WinHttpSetTimeouts(session, 8000, 8000, 10000, 15000);
-
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                : nullptr;
-    bool ok = false;
-    if (!request) {
+    if (!trace.request_opened) {
         lm_log(L"ytthumb", L"open-request/connect failed err=" +
-                               std::to_wstring(static_cast<long long>(GetLastError())) +
+                               std::to_wstring(static_cast<long long>(trace.open_error)) +
                                L" host=" + host + L" path=" + path);
     }
-    if (request) {
-        const wchar_t* headers = L"Accept: image/jpeg\r\n";
-        const BOOL sent =
-            WinHttpSendRequest(request, headers, 0, WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
-        const DWORD send_err = sent ? 0 : GetLastError();
-        if (!sent) {
-            lm_log(L"ytthumb", L"send failed err=" +
-                                   std::to_wstring(static_cast<long long>(send_err)) +
-                                   L" host=" + host + L" path=" + path);
-        }
-        if (sent && WinHttpReceiveResponse(request, nullptr)) {
-            DWORD status = 0;
-            DWORD status_size = sizeof(status);
-            if (!WinHttpQueryHeaders(request,
-                                     WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                                     WINHTTP_NO_HEADER_INDEX)) {
-                status = 0;
-            }
-            if (status != 200) {
-                lm_log(L"ytthumb", L"HTTP " + std::to_wstring(status) + L" " + path);
-            }
-            if (status == 200) {
-                const size_t kMaxBytes = 8u * 1024u * 1024u;
-                std::vector<char> buffer(32 * 1024);
-                DWORD got = 0;
-                ok = true;
-                while (WinHttpReadData(request, buffer.data(),
-                                       static_cast<DWORD>(buffer.size()), &got) &&
-                       got > 0) {
-                    if (out.size() + got > kMaxBytes) {
-                        ok = false;
-                        break;
-                    }
-                    out.insert(out.end(), buffer.data(), buffer.data() + got);
-                }
-            }
-        }
+    if (trace.request_opened && !trace.sent) {
+        lm_log(L"ytthumb", L"send failed err=" +
+                               std::to_wstring(static_cast<long long>(trace.send_error)) +
+                               L" host=" + host + L" path=" + path);
     }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
+    if (trace.received_response && trace.status != 200) {
+        lm_log(L"ytthumb", L"HTTP " + std::to_wstring(trace.status) + L" " + path);
+    }
     return ok && !out.empty();
-}
-
-bool write_file_atomically(const std::wstring& final_path, const std::vector<uint8_t>& bytes)
-{
-    const unsigned long long n = g_temp_counter.fetch_add(1);
-    wchar_t tmp_name[64];
-    _snwprintf_s(tmp_name, _countof(tmp_name), _TRUNCATE, L".dl%llu.tmp", n);
-    const std::wstring tmp_path = final_path + tmp_name;
-    HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return false;
-    size_t total = 0;
-    bool ok = true;
-    while (total < bytes.size()) {
-        const DWORD want = static_cast<DWORD>(
-            std::min<size_t>(bytes.size() - total, 1u << 20));
-        DWORD written = 0;
-        if (!WriteFile(h, bytes.data() + total, want, &written, nullptr) || written == 0) {
-            ok = false;
-            break;
-        }
-        total += written;
-    }
-    CloseHandle(h);
-    if (!ok) {
-        DeleteFileW(tmp_path.c_str());
-        return false;
-    }
-    if (!MoveFileExW(tmp_path.c_str(), final_path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp_path.c_str());
-        return false;
-    }
-    return true;
 }
 
 struct Candidate {
@@ -181,7 +93,7 @@ std::wstring ensure_cached(const std::wstring& final_path,
         }
         if (!acceptable)
             continue;
-        if (write_file_atomically(final_path, bytes)) {
+        if (lm_write_file_atomic_bytes(final_path, bytes.data(), bytes.size())) {
             lm_log(L"ytthumb", L"cached " + final_path);
             return final_path;
         }

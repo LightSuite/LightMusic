@@ -8,6 +8,11 @@
 
 struct Theme;
 
+namespace app_icon {
+// Starts GDI+ once for the process (thread-safe static initialization).
+void ensure_gdiplus();
+}
+
 // Creates the application icon (shipped artwork, resource 101) recoloured
 // from the active Windows theme: the artwork gradient maps onto the system
 // accent and its white glyph onto the contrast colour for that accent. The

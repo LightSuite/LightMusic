@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "format.h"
+#include "text_util.h"
 
 namespace {
 
@@ -272,19 +273,12 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
 {
     AppSettings settings;
 
-    size_t pos = 0;
-    if (!ini_text.empty() && ini_text[0] == 0xFEFF) {
-        pos = 1;
-    }
+    size_t pos = text_util::wide_bom_prefix_len(ini_text);
     bool has_zoom_percent = false;
 
-    while (pos < ini_text.size()) {
-        size_t newline = ini_text.find(L'\n', pos);
-        size_t end = newline == std::wstring::npos ? ini_text.size() : newline;
-        std::wstring raw = ini_text.substr(pos, end - pos);
-        pos = newline == std::wstring::npos ? ini_text.size() : newline + 1;
-
-        std::wstring text = trim_ws(raw);
+    std::wstring_view raw;
+    while (text_util::next_line_view(ini_text, pos, raw)) {
+        std::wstring text = trim_ws(std::wstring(raw));
         if (text.empty() || text[0] == L';' || text[0] == L'#' || text[0] == L'[') {
             continue;
         }

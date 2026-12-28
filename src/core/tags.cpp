@@ -4,250 +4,38 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <utility>
 #include <vector>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
 #include "format.h"
+#include "media_bytes.h"
 #include "scan.h"
 #include "utf8.h"
 
 namespace {
 
-constexpr uint64_t kFullReadCap = 4ull * 1024ull * 1024ull;
 constexpr uint64_t kMaxTagRead = 16ull * 1024ull * 1024ull;
 
-// ---------------------------------------------------------------------------
-// Little/big endian readers
-// ---------------------------------------------------------------------------
-
-uint16_t rd16le(const uint8_t* p)
-{
-    return static_cast<uint16_t>(static_cast<uint16_t>(p[0]) | (static_cast<uint16_t>(p[1]) << 8));
-}
-
-uint32_t rd32le(const uint8_t* p)
-{
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
-
-uint64_t rd64le(const uint8_t* p)
-{
-    return static_cast<uint64_t>(rd32le(p)) | (static_cast<uint64_t>(rd32le(p + 4)) << 32);
-}
-
-uint16_t rd16be(const uint8_t* p)
-{
-    return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
-}
-
-uint32_t rd32be(const uint8_t* p)
-{
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
-
-uint64_t rd64be(const uint8_t* p)
-{
-    return (static_cast<uint64_t>(rd32be(p)) << 32) | static_cast<uint64_t>(rd32be(p + 4));
-}
-
-uint32_t syncsafe32(const uint8_t* p)
-{
-    return (static_cast<uint32_t>(p[0] & 0x7F) << 21) | (static_cast<uint32_t>(p[1] & 0x7F) << 14) |
-           (static_cast<uint32_t>(p[2] & 0x7F) << 7) | static_cast<uint32_t>(p[3] & 0x7F);
-}
-
-bool syncsafe_ok(const uint8_t* p, size_t n)
-{
-    for (size_t i = 0; i < n; ++i) {
-        if ((p[i] & 0x80) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Bounded file source: small files are cached, big files use offset reads
-// ---------------------------------------------------------------------------
-
-class Source {
-public:
-    Source() = default;
-    Source(const Source&) = delete;
-    Source& operator=(const Source&) = delete;
-    ~Source()
-    {
-        if (handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle_);
-        }
-    }
-
-    bool open(const std::wstring& path)
-    {
-        handle_ = CreateFileW(path.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle_ == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        LARGE_INTEGER size;
-        if (!GetFileSizeEx(handle_, &size) || size.QuadPart < 0) {
-            CloseHandle(handle_);
-            handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-        size_ = static_cast<uint64_t>(size.QuadPart);
-        FILETIME created, accessed, written;
-        if (GetFileTime(handle_, &created, &accessed, &written)) {
-            ULARGE_INTEGER ticks;
-            ticks.LowPart = written.dwLowDateTime;
-            ticks.HighPart = written.dwHighDateTime;
-            const uint64_t epoch = 116444736000000000ull;
-            if (ticks.QuadPart >= epoch) {
-                mtime_ = static_cast<int64_t>((ticks.QuadPart - epoch) / 10000000ull);
-            } else {
-                mtime_ = -static_cast<int64_t>((epoch - ticks.QuadPart) / 10000000ull);
-            }
-        }
-        if (size_ > 0 && size_ <= kFullReadCap) {
-            full_.resize(static_cast<size_t>(size_));
-            if (read_raw(0, full_.data(), full_.size())) {
-                cached_ = true;
-            } else {
-                full_.clear();
-            }
-        }
-        return true;
-    }
-
-    uint64_t size() const { return size_; }
-    int64_t mtime_unix() const { return mtime_; }
-
-    size_t read(uint64_t offset, void* buffer, size_t n) const
-    {
-        if (n == 0 || offset >= size_) {
-            return 0;
-        }
-        if (n > size_ - offset) {
-            n = static_cast<size_t>(size_ - offset);
-        }
-        if (cached_) {
-            std::memcpy(buffer, full_.data() + static_cast<size_t>(offset), n);
-            return n;
-        }
-        return read_raw(offset, buffer, n) ? n : 0;
-    }
-
-    bool read_exact(uint64_t offset, void* buffer, size_t n) const
-    {
-        return read(offset, buffer, n) == n;
-    }
-
-    std::vector<uint8_t> read_vec(uint64_t offset, size_t n) const
-    {
-        std::vector<uint8_t> result;
-        if (n == 0 || offset >= size_) {
-            return result;
-        }
-        const size_t want = static_cast<size_t>(std::min<uint64_t>(n, size_ - offset));
-        result.resize(want);
-        const size_t got = read(offset, result.data(), want);
-        result.resize(got);
-        return result;
-    }
-
-private:
-    bool read_raw(uint64_t offset, void* buffer, size_t n) const
-    {
-        if (n == 0) {
-            return true;
-        }
-        LARGE_INTEGER pos;
-        pos.QuadPart = static_cast<LONGLONG>(offset);
-        if (!SetFilePointerEx(handle_, pos, nullptr, FILE_BEGIN)) {
-            return false;
-        }
-        uint8_t* out = static_cast<uint8_t*>(buffer);
-        size_t total = 0;
-        while (total < n) {
-            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(n - total, 1u << 24));
-            DWORD got = 0;
-            if (!ReadFile(handle_, out + total, chunk, &got, nullptr) || got == 0) {
-                return false;
-            }
-            total += got;
-        }
-        return true;
-    }
-
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-    uint64_t size_ = 0;
-    int64_t mtime_ = 0;
-    bool cached_ = false;
-    std::vector<uint8_t> full_;
-};
-
-// ---------------------------------------------------------------------------
-// Text decoding helpers
-// ---------------------------------------------------------------------------
-
-std::wstring decode_latin1(const uint8_t* p, size_t n)
-{
-    std::wstring out;
-    out.reserve(n);
-    for (size_t i = 0; i < n; ++i) {
-        if (p[i] == 0) {
-            break;
-        }
-        out.push_back(static_cast<wchar_t>(p[i]));
-    }
-    return out;
-}
-
-// Cuts at the first control character, strips a leading BOM and trims whitespace.
-std::wstring sanitize_text(std::wstring value)
-{
-    for (size_t i = 0; i < value.size(); ++i) {
-        const wchar_t c = value[i];
-        if (c < 0x20 || c == 0x7F) {
-            value.resize(i);
-            break;
-        }
-    }
-    if (!value.empty() && value[0] == 0xFEFF) {
-        value.erase(0, 1);
-    }
-    return trim_ws(value);
-}
-
-std::wstring decode_generic_text(const uint8_t* p, size_t n)
-{
-    if (n == 0) {
-        return std::wstring();
-    }
-    bool ascii = true;
-    for (size_t i = 0; i < n && p[i] != 0; ++i) {
-        if (p[i] >= 0x80) {
-            ascii = false;
-            break;
-        }
-    }
-    if (!ascii && !utf8_is_valid(p, n)) {
-        return sanitize_text(decode_latin1(p, n));
-    }
-    return sanitize_text(utf8_to_wide(p, n, true));
-}
+using Source = media::FileSource;
+using media::Atom;
+using media::atom_type_is;
+using media::decode_generic_text;
+using media::decode_latin1;
+using media::for_each_child;
+using media::id3v2_skip_extended_header;
+using media::id3v2_total_bytes;
+using media::rd16be;
+using media::rd16le;
+using media::rd32be;
+using media::rd32le;
+using media::rd64be;
+using media::rd64le;
+using media::read_atom;
+using media::sanitize_text;
+using media::syncsafe32;
+using media::syncsafe_ok;
 
 uint32_t parse_leading_uint(const std::wstring& text)
 {
@@ -383,19 +171,16 @@ std::wstring parse_id3v1_field(const uint8_t* p, size_t n)
 // 10-byte header (and footer when present), or 0 when d is not a valid tag.
 uint64_t parse_id3v2_buffer(const uint8_t* d, size_t len, Track& out)
 {
-    if (len < 10 || std::memcmp(d, "ID3", 3) != 0) {
+    if (len < 10) {
+        return 0;
+    }
+    uint64_t total = 0;
+    if (!id3v2_total_bytes(d, 3, 4, total)) {
         return 0;
     }
     const uint8_t version = d[3];
     const uint8_t flags = d[5];
-    if (version != 3 && version != 4) {
-        return 0;
-    }
-    if (!syncsafe_ok(d + 6, 4)) {
-        return 0;
-    }
     const uint32_t tag_size = syncsafe32(d + 6);
-    const uint64_t total = 10ull + tag_size + ((version == 4 && (flags & 0x10)) ? 10ull : 0ull);
     if (len <= 10) {
         return total;
     }
@@ -404,27 +189,8 @@ uint64_t parse_id3v2_buffer(const uint8_t* d, size_t len, Track& out)
     const size_t body = static_cast<size_t>(std::min<uint64_t>(tag_size, len - 10));
     size_t pos = 0;
 
-    if ((flags & 0x40) != 0) {
-        if (version == 3) {
-            if (pos + 4 > body) {
-                return total;
-            }
-            const uint32_t ext_size = rd32be(p + pos);
-            pos += 4;
-            if (ext_size > body - pos) {
-                return total;
-            }
-            pos += ext_size;
-        } else {
-            if (pos + 4 > body) {
-                return total;
-            }
-            uint32_t ext_size = syncsafe32(p + pos);
-            if (ext_size < 4 || ext_size > body - pos) {
-                return total;
-            }
-            pos += ext_size;
-        }
+    if (!id3v2_skip_extended_header(p, body, version, flags, pos)) {
+        return total;
     }
 
     while (pos + 10 <= body) {
@@ -685,16 +451,16 @@ void parse_mpeg_file(const Source& src, Track& out)
     uint64_t audio_start = 0;
 
     uint8_t id3[10];
-    if (src.read_exact(0, id3, 10) && std::memcmp(id3, "ID3", 3) == 0 &&
-        id3[3] >= 3 && id3[3] <= 4 && syncsafe_ok(id3 + 6, 4)) {
-        const uint32_t tag_size = syncsafe32(id3 + 6);
-        const uint64_t total = 10ull + tag_size + ((id3[3] == 4 && (id3[5] & 0x10)) ? 10ull : 0ull);
-        const uint64_t avail = std::min<uint64_t>(total, file_size);
-        if (avail > 10 && avail - 10 <= kMaxTagRead) {
-            std::vector<uint8_t> tag = src.read_vec(0, static_cast<size_t>(avail));
-            parse_id3v2_buffer(tag.data(), tag.size(), out);
+    if (src.read_exact(0, id3, 10)) {
+        uint64_t total = 0;
+        if (id3v2_total_bytes(id3, 3, 4, total)) {
+            const uint64_t avail = std::min<uint64_t>(total, file_size);
+            if (avail > 10 && avail - 10 <= kMaxTagRead) {
+                std::vector<uint8_t> tag = src.read_vec(0, static_cast<size_t>(avail));
+                parse_id3v2_buffer(tag.data(), tag.size(), out);
+            }
+            audio_start = std::min(total, file_size);
         }
-        audio_start = std::min(total, file_size);
     }
     if (audio_start >= file_size) {
         return;
@@ -1147,77 +913,6 @@ void parse_ogg_file(const Source& src, Track& out)
 // ---------------------------------------------------------------------------
 // MP4 / M4A / M4B (ISO BMFF)
 // ---------------------------------------------------------------------------
-
-struct Atom {
-    uint64_t offset = 0;
-    uint64_t size = 0;
-    uint64_t header = 8;
-    uint8_t type[4] = {0, 0, 0, 0};
-    uint64_t payload() const { return offset + header; }
-    uint64_t end() const { return offset + size; }
-};
-
-bool atom_type_is(const Atom& a, const char* type)
-{
-    return std::memcmp(a.type, type, 4) == 0;
-}
-
-bool read_atom(const Source& src, uint64_t off, uint64_t limit, Atom& a)
-{
-    if (limit > src.size()) {
-        limit = src.size();
-    }
-    if (off > limit || limit - off < 8) {
-        return false;
-    }
-    uint8_t h[16];
-    if (!src.read_exact(off, h, 8)) {
-        return false;
-    }
-    uint64_t size = rd32be(h);
-    a.offset = off;
-    a.header = 8;
-    std::memcpy(a.type, h + 4, 4);
-    if (size == 1) {
-        if (limit - off < 16 || !src.read_exact(off + 8, h + 8, 8)) {
-            return false;
-        }
-        size = rd64be(h + 8);
-        a.header = 16;
-        if (size < 16) {
-            return false;
-        }
-    } else if (size == 0) {
-        size = limit - off;
-    } else if (size < 8) {
-        return false;
-    }
-    if (size > limit - off) {
-        return false;
-    }
-    a.size = size;
-    return true;
-}
-
-template <typename Fn>
-void for_each_child(const Source& src, uint64_t begin, uint64_t end, Fn&& fn)
-{
-    uint64_t off = begin;
-    int guard = 0;
-    while (off + 8 <= end && guard++ < 100000) {
-        Atom a;
-        if (!read_atom(src, off, end, a)) {
-            return;
-        }
-        if (!fn(a)) {
-            return;
-        }
-        if (a.size == 0) {
-            return;
-        }
-        off += a.size;
-    }
-}
 
 struct Mp4TrackInfo {
     bool present = false;
@@ -1855,16 +1550,16 @@ void parse_adts_file(const Source& src, Track& out)
     const uint64_t file_size = src.size();
     uint64_t audio_start = 0;
     uint8_t id3[10];
-    if (src.read_exact(0, id3, 10) && std::memcmp(id3, "ID3", 3) == 0 &&
-        id3[3] >= 3 && id3[3] <= 4 && syncsafe_ok(id3 + 6, 4)) {
-        const uint32_t tag_size = syncsafe32(id3 + 6);
-        const uint64_t total = 10ull + tag_size + ((id3[3] == 4 && (id3[5] & 0x10)) ? 10ull : 0ull);
-        const uint64_t avail = std::min<uint64_t>(total, file_size);
-        if (avail > 10 && avail - 10 <= kMaxTagRead) {
-            std::vector<uint8_t> tag = src.read_vec(0, static_cast<size_t>(avail));
-            parse_id3v2_buffer(tag.data(), tag.size(), out);
+    if (src.read_exact(0, id3, 10)) {
+        uint64_t total = 0;
+        if (id3v2_total_bytes(id3, 3, 4, total)) {
+            const uint64_t avail = std::min<uint64_t>(total, file_size);
+            if (avail > 10 && avail - 10 <= kMaxTagRead) {
+                std::vector<uint8_t> tag = src.read_vec(0, static_cast<size_t>(avail));
+                parse_id3v2_buffer(tag.data(), tag.size(), out);
+            }
+            audio_start = avail;
         }
-        audio_start = avail;
     }
     if (audio_start >= file_size) {
         return;
@@ -1945,7 +1640,9 @@ bool inspect_audio_file(const std::wstring& path, int64_t root_id, Track& out)
         track.root_id = root_id;
         track.format_ext = extension_of(path);
 
-        Source src;
+        media::FileSourceOptions source_options;
+        source_options.track_mtime = true;
+        Source src(source_options);
         if (!src.open(path)) {
             return false;
         }

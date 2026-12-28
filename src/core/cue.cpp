@@ -15,14 +15,18 @@
 
 #include "explorer.h"
 #include "format.h"
+#include "path_util.h"
+#include "text_util.h"
+
+using path_util::join_path;
+using path_util::parent_dir_of;
+using text_util::ascii_upper;
 
 namespace {
 
 std::wstring decode_cue_bytes(const std::vector<uint8_t>& bytes)
 {
-    size_t offset = 0;
-    if (bytes.size() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
-        offset = 3;
+    const size_t offset = text_util::utf8_bom_prefix_len(bytes.data(), bytes.size());
     const int len = static_cast<int>(bytes.size() - offset);
     if (len <= 0)
         return std::wstring();
@@ -42,15 +46,6 @@ std::wstring decode_cue_bytes(const std::vector<uint8_t>& bytes)
     return convert(1252, 0); // Windows-1252 fallback keeps ASCII structure intact
 }
 
-std::wstring upper_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'a' && c <= L'z')
-            c = static_cast<wchar_t>(c - L'a' + L'A');
-    }
-    return value;
-}
-
 struct LineParts {
     std::wstring keyword; // upper-cased first token
     std::wstring rest;    // remainder after the keyword
@@ -65,7 +60,7 @@ LineParts split_keyword(const std::wstring& line)
     while (end < line.size() && line[end] != L' ' && line[end] != L'\t')
         ++end;
     LineParts parts;
-    parts.keyword = upper_ascii(line.substr(first, end - first));
+    parts.keyword = ascii_upper(line.substr(first, end - first));
     parts.rest = end < line.size() ? line.substr(end) : std::wstring();
     return parts;
 }
@@ -97,22 +92,6 @@ bool parse_index_time(const std::wstring& rest, int& index_number, double& secon
     seconds = static_cast<double>(mm) * 60.0 + static_cast<double>(ss) +
               static_cast<double>(ff) / 75.0;
     return true;
-}
-
-std::wstring parent_dir_of(const std::wstring& path)
-{
-    const size_t slash = path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? std::wstring() : path.substr(0, slash);
-}
-
-std::wstring join_cue_path(const std::wstring& dir, const std::wstring& name)
-{
-    if (dir.empty())
-        return name;
-    const wchar_t last = dir.back();
-    if (last == L'\\' || last == L'/')
-        return dir + name;
-    return dir + L"\\" + name;
 }
 
 std::wstring cue_fragment(int number)
@@ -153,7 +132,7 @@ bool parse_cue_sheet(const std::vector<uint8_t>& bytes, CueSheet& out)
             const size_t sp = body.find_first_of(L" \t");
             const std::wstring num = sp == std::wstring::npos ? body : body.substr(0, sp);
             const std::wstring kind =
-                sp == std::wstring::npos ? std::wstring() : upper_ascii(trim_ws(body.substr(sp)));
+                sp == std::wstring::npos ? std::wstring() : ascii_upper(trim_ws(body.substr(sp)));
             if (kind != L"AUDIO") {
                 current_track = nullptr;
                 continue;
@@ -233,7 +212,7 @@ std::vector<Track> expand_cue_tracks(
         for (const CueFileEntry& file : sheet.files) {
             if (file.file_name.empty())
                 continue;
-            const std::wstring real = join_cue_path(dir, file.file_name);
+            const std::wstring real = join_path(dir, file.file_name);
             const std::wstring key = path_fold_key(real);
             if (covered.count(key) != 0)
                 continue;

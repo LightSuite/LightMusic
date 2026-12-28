@@ -3,9 +3,13 @@
 #include <string>
 #include <vector>
 
-#include "platform/platform_internal.h"
-
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
+
+#include "platform/platform_internal.h"
+#include "platform/util.h"
 
 namespace {
 
@@ -13,14 +17,10 @@ namespace {
 constexpr WORD kDefaultYouTubePlaylistsResource = 201;
 
 } // namespace
-#include "platform/util.h"
 
 std::wstring youtube_playlist_store_path()
 {
-    const std::wstring dir = app_data_dir();
-    if (dir.empty())
-        return std::wstring();
-    return join_path(dir, L"youtube_playlists.txt");
+    return platform_data_file(L"youtube_playlists.txt");
 }
 
 std::vector<YouTubePlaylist> load_youtube_playlists()

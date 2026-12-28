@@ -71,12 +71,6 @@ std::wstring track_display_album(const Track& track)
 
 namespace {
 
-bool starts_with_ci(const std::wstring& value, const wchar_t* prefix)
-{
-    const size_t n = wcslen(prefix);
-    return value.size() >= n && _wcsnicmp(value.c_str(), prefix, n) == 0;
-}
-
 // Case-insensitive equality against a canonical fallback label: a tag that
 // literally carries the fallback text counts as missing in queue display.
 bool equals_label_ci(const std::wstring& value, const wchar_t* label)
@@ -88,12 +82,13 @@ bool equals_label_ci(const std::wstring& value, const wchar_t* label)
 
 bool track_path_is_radio(const std::wstring& path)
 {
-    return starts_with_ci(path, L"http://") || starts_with_ci(path, L"https://");
+    return text_util::starts_with_ci(path, L"http://") ||
+           text_util::starts_with_ci(path, L"https://");
 }
 
 bool track_path_is_stream(const std::wstring& path)
 {
-    return track_path_is_radio(path) || starts_with_ci(path, L"youtube:");
+    return track_path_is_radio(path) || text_util::starts_with_ci(path, L"youtube:");
 }
 
 std::wstring track_queue_subtitle(const Track& track)

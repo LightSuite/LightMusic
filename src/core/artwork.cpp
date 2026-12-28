@@ -7,19 +7,11 @@
 #include <utility>
 #include <vector>
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <windows.h>
-
+#include "media_bytes.h"
 #include "scan.h"
 
 namespace {
 
-constexpr uint64_t kFullReadCap = 4ull * 1024ull * 1024ull;
 constexpr uint64_t kMaxScanBytes = 64ull * 1024ull * 1024ull;
 constexpr size_t kMaxImageBytes = 12u * 1024u * 1024u;
 // Picture block = MIME + description + image; small slack on top of the image.
@@ -28,161 +20,18 @@ constexpr size_t kMaxPictureBlock = kMaxImageBytes + 1024u * 1024u;
 // vendor string and text comments.
 constexpr size_t kMaxOggPacket = 24u * 1024u * 1024u;
 
-// ---------------------------------------------------------------------------
-// Little/big endian readers
-// ---------------------------------------------------------------------------
-
-uint32_t rd32le(const uint8_t* p)
-{
-    return static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) |
-           (static_cast<uint32_t>(p[2]) << 16) | (static_cast<uint32_t>(p[3]) << 24);
-}
-
-uint32_t rd32be(const uint8_t* p)
-{
-    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
-           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
-}
-
-uint64_t rd64be(const uint8_t* p)
-{
-    return (static_cast<uint64_t>(rd32be(p)) << 32) | static_cast<uint64_t>(rd32be(p + 4));
-}
-
-uint32_t syncsafe32(const uint8_t* p)
-{
-    return (static_cast<uint32_t>(p[0] & 0x7F) << 21) | (static_cast<uint32_t>(p[1] & 0x7F) << 14) |
-           (static_cast<uint32_t>(p[2] & 0x7F) << 7) | static_cast<uint32_t>(p[3] & 0x7F);
-}
-
-bool syncsafe_ok(const uint8_t* p, size_t n)
-{
-    for (size_t i = 0; i < n; ++i) {
-        if ((p[i] & 0x80) != 0) {
-            return false;
-        }
-    }
-    return true;
-}
-
-// ---------------------------------------------------------------------------
-// Bounded file source: small files are cached, big files use offset reads.
-// Every byte handed out is charged against kMaxScanBytes so a hostile or
-// corrupt file cannot make one extraction read the whole disk.
-// ---------------------------------------------------------------------------
-
-class Source {
-public:
-    Source() = default;
-    Source(const Source&) = delete;
-    Source& operator=(const Source&) = delete;
-    ~Source()
-    {
-        if (handle_ != INVALID_HANDLE_VALUE) {
-            CloseHandle(handle_);
-        }
-    }
-
-    bool open(const std::wstring& path)
-    {
-        handle_ = CreateFileW(path.c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (handle_ == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        LARGE_INTEGER size;
-        if (!GetFileSizeEx(handle_, &size) || size.QuadPart < 0) {
-            CloseHandle(handle_);
-            handle_ = INVALID_HANDLE_VALUE;
-            return false;
-        }
-        size_ = static_cast<uint64_t>(size.QuadPart);
-        if (size_ > 0 && size_ <= kFullReadCap) {
-            full_.resize(static_cast<size_t>(size_));
-            if (read_raw(0, full_.data(), full_.size())) {
-                cached_ = true;
-                budget_used_ += size_;
-            } else {
-                full_.clear();
-            }
-        }
-        return true;
-    }
-
-    uint64_t size() const { return size_; }
-
-    size_t read(uint64_t offset, void* buffer, size_t n) const
-    {
-        if (n == 0 || offset >= size_) {
-            return 0;
-        }
-        if (n > size_ - offset) {
-            n = static_cast<size_t>(size_ - offset);
-        }
-        if (budget_used_ + n > kMaxScanBytes) {
-            return 0;
-        }
-        if (cached_) {
-            std::memcpy(buffer, full_.data() + static_cast<size_t>(offset), n);
-            budget_used_ += n;
-            return n;
-        }
-        if (!read_raw(offset, buffer, n)) {
-            return 0;
-        }
-        budget_used_ += n;
-        return n;
-    }
-
-    bool read_exact(uint64_t offset, void* buffer, size_t n) const
-    {
-        return read(offset, buffer, n) == n;
-    }
-
-    std::vector<uint8_t> read_vec(uint64_t offset, size_t n) const
-    {
-        std::vector<uint8_t> result;
-        if (n == 0 || offset >= size_) {
-            return result;
-        }
-        const size_t want = static_cast<size_t>(std::min<uint64_t>(n, size_ - offset));
-        result.resize(want);
-        const size_t got = read(offset, result.data(), want);
-        result.resize(got);
-        return result;
-    }
-
-private:
-    bool read_raw(uint64_t offset, void* buffer, size_t n) const
-    {
-        if (n == 0) {
-            return true;
-        }
-        LARGE_INTEGER pos;
-        pos.QuadPart = static_cast<LONGLONG>(offset);
-        if (!SetFilePointerEx(handle_, pos, nullptr, FILE_BEGIN)) {
-            return false;
-        }
-        uint8_t* out = static_cast<uint8_t*>(buffer);
-        size_t total = 0;
-        while (total < n) {
-            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(n - total, 1u << 24));
-            DWORD got = 0;
-            if (!ReadFile(handle_, out + total, chunk, &got, nullptr) || got == 0) {
-                return false;
-            }
-            total += got;
-        }
-        return true;
-    }
-
-    HANDLE handle_ = INVALID_HANDLE_VALUE;
-    uint64_t size_ = 0;
-    bool cached_ = false;
-    std::vector<uint8_t> full_;
-    mutable uint64_t budget_used_ = 0;
-};
+using Source = media::FileSource;
+using media::Atom;
+using media::atom_type_is;
+using media::for_each_child;
+using media::id3v2_skip_extended_header;
+using media::id3v2_total_bytes;
+using media::rd32be;
+using media::rd32le;
+using media::read_atom;
+using media::sniff_image_mime;
+using media::syncsafe32;
+using media::syncsafe_ok;
 
 // ---------------------------------------------------------------------------
 // Picture selection helpers
@@ -200,27 +49,6 @@ std::wstring ascii_lower(const std::string& s)
         out.push_back(static_cast<wchar_t>(c));
     }
     return out;
-}
-
-std::wstring sniff_mime(const uint8_t* d, size_t n)
-{
-    if (n >= 8 && d[0] == 0x89 && d[1] == 0x50 && d[2] == 0x4E && d[3] == 0x47 &&
-        d[4] == 0x0D && d[5] == 0x0A && d[6] == 0x1A && d[7] == 0x0A) {
-        return L"image/png";
-    }
-    if (n >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) {
-        return L"image/jpeg";
-    }
-    if (n >= 6 && (std::memcmp(d, "GIF87a", 6) == 0 || std::memcmp(d, "GIF89a", 6) == 0)) {
-        return L"image/gif";
-    }
-    if (n >= 2 && d[0] == 'B' && d[1] == 'M') {
-        return L"image/bmp";
-    }
-    if (n >= 12 && std::memcmp(d, "RIFF", 4) == 0 && std::memcmp(d + 8, "WEBP", 4) == 0) {
-        return L"image/webp";
-    }
-    return std::wstring();
 }
 
 std::wstring normalize_mime(const uint8_t* data, size_t n, const std::string& raw)
@@ -244,7 +72,7 @@ std::wstring normalize_mime(const uint8_t* data, size_t n, const std::string& ra
     if (mime.rfind(L"image/", 0) == 0 && mime.size() > 6) {
         return mime;
     }
-    std::wstring sniffed = sniff_mime(data, n);
+    std::wstring sniffed = sniff_image_mime(data, n);
     if (!sniffed.empty()) {
         return sniffed;
     }
@@ -361,30 +189,8 @@ void parse_id3v2_artwork(const uint8_t* d, size_t len, ArtworkBlob& best, bool& 
     const uint8_t* p = d + 10;
     size_t pos = 0;
 
-    if ((flags & 0x40) != 0) {
-        if (version == 2) {
-            return; // v2.2 compression is not supported
-        }
-        if (version == 3) {
-            if (pos + 4 > body) {
-                return;
-            }
-            const uint32_t ext_size = rd32be(p + pos);
-            pos += 4;
-            if (ext_size > body - pos) {
-                return;
-            }
-            pos += ext_size;
-        } else {
-            if (pos + 4 > body) {
-                return;
-            }
-            const uint32_t ext_size = syncsafe32(p + pos);
-            if (ext_size < 4 || ext_size > body - pos) {
-                return;
-            }
-            pos += ext_size;
-        }
+    if (!id3v2_skip_extended_header(p, body, version, flags, pos)) {
+        return;
     }
 
     const bool v22 = version == 2;
@@ -448,15 +254,13 @@ void parse_id3v2_artwork(const uint8_t* d, size_t len, ArtworkBlob& best, bool& 
 uint64_t parse_leading_id3(const Source& src, ArtworkBlob& best, bool& have, bool& front)
 {
     uint8_t h[10];
-    if (!src.read_exact(0, h, 10) || std::memcmp(h, "ID3", 3) != 0) {
+    if (!src.read_exact(0, h, 10)) {
         return 0;
     }
-    const uint8_t version = h[3];
-    if (version < 2 || version > 4 || !syncsafe_ok(h + 6, 4)) {
+    uint64_t total = 0;
+    if (!id3v2_total_bytes(h, 2, 4, total)) {
         return 0;
     }
-    const uint32_t tag_size = syncsafe32(h + 6);
-    const uint64_t total = 10ull + tag_size + ((version == 4 && (h[5] & 0x10)) ? 10ull : 0ull);
     const uint64_t read_len =
         std::min<uint64_t>(std::min<uint64_t>(total, src.size()), kMaxPictureBlock);
     if (read_len > 10) {
@@ -743,76 +547,6 @@ void parse_ogg_file(const Source& src, uint64_t start, ArtworkBlob& best, bool& 
 // MP4 / M4A (ISO BMFF): moov/udta/meta/ilst/covr and moov/meta/ilst/covr
 // ---------------------------------------------------------------------------
 
-struct Atom {
-    uint64_t offset = 0;
-    uint64_t size = 0;
-    uint64_t header = 8;
-    uint8_t type[4] = {0, 0, 0, 0};
-    uint64_t payload() const { return offset + header; }
-    uint64_t end() const { return offset + size; }
-};
-
-bool atom_type_is(const Atom& a, const char* type)
-{
-    return std::memcmp(a.type, type, 4) == 0;
-}
-
-bool read_atom(const Source& src, uint64_t off, uint64_t limit, Atom& a)
-{
-    if (limit > src.size()) {
-        limit = src.size();
-    }
-    if (off > limit || limit - off < 8) {
-        return false;
-    }
-    uint8_t h[16];
-    if (!src.read_exact(off, h, 8)) {
-        return false;
-    }
-    uint64_t size = rd32be(h);
-    a.offset = off;
-    a.header = 8;
-    std::memcpy(a.type, h + 4, 4);
-    if (size == 1) {
-        if (limit - off < 16 || !src.read_exact(off + 8, h + 8, 8)) {
-            return false;
-        }
-        size = rd64be(h + 8);
-        a.header = 16;
-        if (size < 16) {
-            return false;
-        }
-    } else if (size == 0) {
-        size = limit - off;
-    } else if (size < 8) {
-        return false;
-    }
-    if (size > limit - off) {
-        return false;
-    }
-    a.size = size;
-    return true;
-}
-
-template <typename Fn>
-void for_each_child(const Source& src, uint64_t begin, uint64_t end, Fn&& fn)
-{
-    uint64_t off = begin;
-    for (int guard = 0; guard < 100000 && off + 8 <= end; ++guard) {
-        Atom a;
-        if (!read_atom(src, off, end, a)) {
-            return;
-        }
-        if (!fn(a)) {
-            return;
-        }
-        if (a.size == 0) {
-            return;
-        }
-        off += a.size;
-    }
-}
-
 void parse_mp4_meta(const Source& src, const Atom& meta, ArtworkBlob& best, bool& have,
                     bool& front);
 
@@ -1008,7 +742,10 @@ bool extract_embedded_artwork(const std::wstring& path, ArtworkBlob& out)
             return false;
         }
         const std::wstring ext = extension_of(path);
-        Source src;
+        media::FileSourceOptions source_options;
+        source_options.limit_reads = true;
+        source_options.max_scan_bytes = kMaxScanBytes;
+        Source src(source_options);
         if (!src.open(path) || src.size() < 4) {
             return false;
         }
@@ -1046,141 +783,4 @@ bool extract_embedded_artwork(const std::wstring& path, ArtworkBlob& out)
     }
 }
 
-namespace {
 
-std::wstring ascii_lower_wide(const std::wstring& s)
-{
-    std::wstring out;
-    out.reserve(s.size());
-    for (wchar_t ch : s) {
-        if (ch >= L'A' && ch <= L'Z') {
-            ch = static_cast<wchar_t>(ch - L'A' + L'a');
-        }
-        out.push_back(ch);
-    }
-    return out;
-}
-
-// Adds the \\?\ prefix for long absolute paths so directory enumeration keeps
-// working past MAX_PATH. Relative paths are returned unchanged.
-std::wstring extend_search_path(const std::wstring& path)
-{
-    if (path.size() < 240 || path.compare(0, 4, L"\\\\?\\") == 0) {
-        return path;
-    }
-    if (path.compare(0, 2, L"\\\\") == 0) {
-        return L"\\\\?\\UNC\\" + path.substr(2);
-    }
-    if (path.size() >= 2 && path[1] == L':') {
-        return L"\\\\?\\" + path;
-    }
-    return path;
-}
-
-} // namespace
-
-bool find_sidecar_artwork(const std::wstring& track_path, std::wstring& out_image_path)
-{
-    out_image_path.clear();
-    try {
-        if (track_path.empty()) {
-            return false;
-        }
-        static const wchar_t* const kCandidates[] = {
-            L"cover.jpg",   L"cover.jpeg",  L"cover.png",     L"folder.jpg",   L"folder.jpeg",
-            L"folder.png",  L"front.jpg",   L"front.jpeg",    L"front.png",    L"album.jpg",
-            L"album.png",   L"albumart.jpg", L"albumart.png", L"thumb.jpg",
-        };
-        constexpr size_t kCandidateCount = sizeof(kCandidates) / sizeof(kCandidates[0]);
-
-        // Parent folder of the track (handles both separators and drive roots).
-        const size_t sep = track_path.find_last_of(L"\\/");
-        std::wstring dir;
-        if (sep == std::wstring::npos) {
-            dir.clear();
-        } else if (sep == 0) {
-            dir = track_path.substr(0, 1);
-        } else {
-            dir = track_path.substr(0, sep);
-        }
-
-        std::wstring search = dir.empty() ? std::wstring(L".") : dir;
-        if (search.back() != L'\\' && search.back() != L'/') {
-            search.push_back(L'\\');
-        }
-        search.push_back(L'*');
-        search = extend_search_path(search);
-
-        WIN32_FIND_DATAW data{};
-        HANDLE find = FindFirstFileW(search.c_str(), &data);
-        if (find == INVALID_HANDLE_VALUE) {
-            return false;
-        }
-        size_t best = kCandidateCount;
-        std::wstring best_name;
-        do {
-            if ((data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
-                (data.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) != 0 ||
-                (data.dwFileAttributes & FILE_ATTRIBUTE_SYSTEM) != 0) {
-                continue;
-            }
-            if (data.nFileSizeHigh == 0 && data.nFileSizeLow == 0) {
-                continue;
-            }
-            const std::wstring name(data.cFileName);
-            if (name == L"." || name == L"..") {
-                continue;
-            }
-            const std::wstring lower = ascii_lower_wide(name);
-            for (size_t i = 0; i < best && i < kCandidateCount; ++i) {
-                if (lower == kCandidates[i]) {
-                    best = i;
-                    best_name = name;
-                    break;
-                }
-            }
-        } while (FindNextFileW(find, &data));
-        FindClose(find);
-
-        if (best >= kCandidateCount || best_name.empty()) {
-            return false;
-        }
-        if (dir.empty()) {
-            out_image_path = best_name;
-        } else if (dir.back() == L'\\' || dir.back() == L'/') {
-            out_image_path = dir + best_name;
-        } else {
-            out_image_path = dir + L"\\" + best_name;
-        }
-        return true;
-    } catch (...) {
-        out_image_path.clear();
-        return false;
-    }
-}
-
-bool artwork_mime_from_extension(const std::wstring& path, std::wstring& mime)
-{
-    mime.clear();
-    try {
-        const size_t sep = path.find_last_of(L"\\/");
-        const size_t start = sep == std::wstring::npos ? 0 : sep + 1;
-        const size_t dot = path.find_last_of(L'.');
-        if (dot == std::wstring::npos || dot < start) {
-            return false;
-        }
-        const std::wstring ext = ascii_lower_wide(path.substr(dot + 1));
-        if (ext == L"jpg" || ext == L"jpeg") {
-            mime = L"image/jpeg";
-            return true;
-        }
-        if (ext == L"png") {
-            mime = L"image/png";
-            return true;
-        }
-        return false;
-    } catch (...) {
-        mime.clear();
-        return false;
-    }
-}

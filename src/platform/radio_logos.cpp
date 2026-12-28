@@ -1,7 +1,6 @@
 #include "platform/radio_logos.h"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,18 +11,15 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <winhttp.h>
 
 #include "app_version.h"
+#include "core/format.h"
 #include "platform/action_log.h"
+#include "platform/http_client.h"
 #include "platform/util.h"
 
 namespace {
 
-std::atomic<unsigned long long> g_temp_counter{0};
 constexpr int64_t kMissTtlSeconds = 7 * 24 * 60 * 60;
 
 std::wstring logos_dir()
@@ -48,33 +44,15 @@ std::wstring logo_cache_base(const std::wstring& dir, const std::wstring& identi
     return join_path(dir, name);
 }
 
-std::wstring lower_ascii_copy(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    return value;
-}
-
 bool starts_with_http(const std::wstring& value)
 {
-    const std::wstring lower = lower_ascii_copy(value.substr(0, std::min<size_t>(8, value.size())));
+    const std::wstring lower = to_lower_ascii(value.substr(0, std::min<size_t>(8, value.size())));
     return lower.rfind(L"http://", 0) == 0 || lower.rfind(L"https://", 0) == 0;
-}
-
-std::wstring trim_ws(const std::wstring& value)
-{
-    const size_t first = value.find_first_not_of(L" \t\r\n");
-    if (first == std::wstring::npos)
-        return std::wstring();
-    const size_t last = value.find_last_not_of(L" \t\r\n");
-    return value.substr(first, last - first + 1);
 }
 
 std::wstring upgrade_https(std::wstring url)
 {
-    const std::wstring lower = lower_ascii_copy(url.substr(0, std::min<size_t>(8, url.size())));
+    const std::wstring lower = to_lower_ascii(url.substr(0, std::min<size_t>(8, url.size())));
     if (lower.rfind(L"http://", 0) == 0)
         url.replace(0, 7, L"https://");
     return url;
@@ -84,86 +62,18 @@ bool http_get(const std::wstring& url, std::vector<uint8_t>& out, size_t max_byt
               const wchar_t* accept)
 {
     out.clear();
-    URL_COMPONENTS parts{};
-    parts.dwStructSize = sizeof(parts);
-    wchar_t scheme[16] = {};
-    wchar_t host[256] = {};
-    wchar_t path[2048] = {};
-    wchar_t extra[2048] = {};
-    parts.lpszScheme = scheme;
-    parts.dwSchemeLength = _countof(scheme);
-    parts.lpszHostName = host;
-    parts.dwHostNameLength = _countof(host);
-    parts.lpszUrlPath = path;
-    parts.dwUrlPathLength = _countof(path);
-    parts.lpszExtraInfo = extra;
-    parts.dwExtraInfoLength = _countof(extra);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &parts))
+    http_client::UrlParts parts;
+    if (!http_client::parse_url(url, false, false, parts))
         return false;
-    if ((parts.nScheme != INTERNET_SCHEME_HTTP && parts.nScheme != INTERNET_SCHEME_HTTPS) ||
-        parts.dwHostNameLength == 0)
-        return false;
-    const bool secure = parts.nScheme == INTERNET_SCHEME_HTTPS;
-    std::wstring target(path, parts.dwUrlPathLength);
-    if (parts.dwExtraInfoLength > 0)
-        target.append(extra, parts.dwExtraInfoLength);
-    if (target.empty() || target[0] != L'/')
-        return false;
-
-    HINTERNET session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        return false;
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
-    WinHttpSetTimeouts(session, 3500, 3500, 5000, 7000);
-
-    HINTERNET connect = WinHttpConnect(session, host, parts.nPort, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", target.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                     secure ? WINHTTP_FLAG_SECURE : 0)
-                : nullptr;
-    bool ok = false;
-    if (request) {
-        const std::wstring headers = std::wstring(L"Accept: ") + (accept ? accept : L"*/*") +
-                                     L"\r\n";
-        if (WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
-                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            DWORD status = 0;
-            DWORD status_size = sizeof(status);
-            if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                                     WINHTTP_NO_HEADER_INDEX)) {
-                status = 0;
-            }
-            if (status == 200) {
-                std::vector<uint8_t> buffer(16 * 1024);
-                DWORD got = 0;
-                ok = true;
-                while (WinHttpReadData(request, buffer.data(),
-                                       static_cast<DWORD>(buffer.size()), &got) &&
-                       got > 0) {
-                    if (out.size() + got > max_bytes) {
-                        ok = false;
-                        break;
-                    }
-                    out.insert(out.end(), buffer.begin(), buffer.begin() + got);
-                }
-            }
-        }
-    }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
+    const std::wstring headers = std::wstring(L"Accept: ") + (accept ? accept : L"*/*") + L"\r\n";
+    http_client::GetOptions options;
+    options.user_agent = L"LightMusic/" LIGHTMUSIC_VERSION_WIDE;
+    options.timeouts = http_client::Timeouts{ 3500, 3500, 5000, 7000 };
+    options.headers = headers.c_str();
+    options.max_bytes = max_bytes;
+    options.buffer_size = 16 * 1024;
+    const bool ok = http_client::http_get(parts.host, parts.target, parts.port, parts.secure,
+                                          options, out);
     return ok && !out.empty();
 }
 
@@ -189,41 +99,6 @@ bool looks_like_image(const std::vector<uint8_t>& bytes)
     return false;
 }
 
-bool write_file_atomically(const std::wstring& final_path, const std::vector<uint8_t>& bytes)
-{
-    const unsigned long long n = g_temp_counter.fetch_add(1);
-    wchar_t tmp_name[64];
-    _snwprintf_s(tmp_name, _countof(tmp_name), _TRUNCATE, L".dl%llu.tmp", n);
-    const std::wstring tmp_path = final_path + tmp_name;
-    HANDLE h = CreateFileW(tmp_path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                           CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE)
-        return false;
-    size_t total = 0;
-    bool ok = true;
-    while (total < bytes.size()) {
-        const DWORD want =
-            static_cast<DWORD>(std::min<size_t>(bytes.size() - total, 1u << 20));
-        DWORD written = 0;
-        if (!WriteFile(h, bytes.data() + total, want, &written, nullptr) || written == 0) {
-            ok = false;
-            break;
-        }
-        total += written;
-    }
-    CloseHandle(h);
-    if (!ok) {
-        DeleteFileW(tmp_path.c_str());
-        return false;
-    }
-    if (!MoveFileExW(tmp_path.c_str(), final_path.c_str(),
-                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        DeleteFileW(tmp_path.c_str());
-        return false;
-    }
-    return true;
-}
-
 int64_t read_miss_timestamp(const std::wstring& path)
 {
     FILE* f = _wfopen(path.c_str(), L"r");
@@ -240,9 +115,8 @@ int64_t read_miss_timestamp(const std::wstring& path)
 
 void write_miss_timestamp(const std::wstring& path)
 {
-    std::string text = std::to_string(static_cast<long long>(unix_now()));
-    std::vector<uint8_t> bytes(text.begin(), text.end());
-    write_file_atomically(path, bytes);
+    const std::string text = std::to_string(static_cast<long long>(unix_now()));
+    lm_write_file_atomic_bytes(path, text.data(), text.size());
 }
 
 bool download_image_to(const std::wstring& url, const std::wstring& final_path)
@@ -252,7 +126,7 @@ bool download_image_to(const std::wstring& url, const std::wstring& final_path)
         lm_log(L"radioart", L"fetch rejected " + url);
         return false;
     }
-    if (!write_file_atomically(final_path, bytes)) {
+    if (!lm_write_file_atomic_bytes(final_path, bytes.data(), bytes.size())) {
         lm_log(L"radioart", L"write failed err=" +
                                std::to_wstring(static_cast<long long>(GetLastError())));
         return false;
@@ -318,7 +192,7 @@ std::wstring resolve_url(const std::wstring& origin, const std::wstring& directo
     const std::wstring href = html_unescape_amp(trim_ws(href_raw));
     if (href.empty())
         return std::wstring();
-    const std::wstring lower = lower_ascii_copy(href);
+    const std::wstring lower = to_lower_ascii(href);
     if (href.rfind(L"//", 0) == 0) {
         const size_t scheme = origin.find(L":");
         return (scheme == std::wstring::npos ? std::wstring(L"https") : origin.substr(0, scheme)) +
@@ -333,7 +207,7 @@ std::wstring resolve_url(const std::wstring& origin, const std::wstring& directo
 
 bool extract_attr(const std::wstring& tag, const std::wstring& attr, std::wstring& value_out)
 {
-    const std::wstring lower_tag = lower_ascii_copy(tag);
+    const std::wstring lower_tag = to_lower_ascii(tag);
     const std::wstring needle = attr + L"=";
     size_t pos = 0;
     while ((pos = lower_tag.find(needle, pos)) != std::wstring::npos) {
@@ -380,7 +254,7 @@ std::vector<std::wstring> homepage_icon_candidates(const std::wstring& homepage)
     std::vector<uint8_t> html_bytes;
     if (http_get(homepage, html_bytes, 512u * 1024u, L"text/html,application/xhtml+xml")) {
         std::wstring html(html_bytes.begin(), html_bytes.end());
-        std::wstring lower_html = lower_ascii_copy(html);
+        std::wstring lower_html = to_lower_ascii(html);
         size_t pos = 0;
         while ((pos = lower_html.find(L"<link", pos)) != std::wstring::npos) {
             const size_t end = lower_html.find(L'>', pos);
@@ -391,7 +265,7 @@ std::vector<std::wstring> homepage_icon_candidates(const std::wstring& homepage)
             std::wstring rel, href;
             if (!extract_attr(tag, L"rel", rel) || !extract_attr(tag, L"href", href))
                 continue;
-            const std::wstring rel_lower = lower_ascii_copy(rel);
+            const std::wstring rel_lower = to_lower_ascii(rel);
             if (rel_lower.find(L"icon") == std::wstring::npos)
                 continue;
             const std::wstring resolved = resolve_url(origin, directory, href);

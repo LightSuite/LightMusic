@@ -4,30 +4,9 @@
 #include <cmath>
 #include <utility>
 
-#include <objbase.h>
+#include "artwork_blit.h"
 
 namespace {
-
-// AlphaBlend lives in msimg32.dll, which the build does not link directly;
-// resolve it once so cover drawing never adds a link dependency. Falls back to
-// an opaque StretchBlt if the export is somehow unavailable.
-using AlphaBlendFn = BOOL(WINAPI*)(HDC, int, int, int, int, HDC, int, int, int, int, BLENDFUNCTION);
-
-AlphaBlendFn alpha_blend_fn()
-{
-    static AlphaBlendFn fn = []() -> AlphaBlendFn {
-        HMODULE module = GetModuleHandleW(L"msimg32.dll");
-        if (module == nullptr) {
-            module = LoadLibraryW(L"msimg32.dll");
-        }
-        if (module == nullptr) {
-            return nullptr;
-        }
-        return reinterpret_cast<AlphaBlendFn>(
-            reinterpret_cast<void*>(GetProcAddress(module, "AlphaBlend")));
-    }();
-    return fn;
-}
 
 int rect_width(const RECT& r)
 {
@@ -63,10 +42,7 @@ CoverArt::~CoverArt()
         std::lock_guard<std::mutex> lock(result_mutex_);
         leftovers.swap(results_);
     }
-    for (Result& result : leftovers) {
-        if (result.bitmap)
-            DeleteObject(result.bitmap);
-    }
+    artwork_blit::delete_leftover_bitmaps(leftovers);
 }
 
 void CoverArt::set_on_ready(std::function<void()> callback)
@@ -77,44 +53,30 @@ void CoverArt::set_on_ready(std::function<void()> callback)
 
 void CoverArt::worker_main()
 {
-    const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    {
-        ArtworkCache worker_cache;
-        for (;;) {
-            Request request;
-            {
-                std::unique_lock<std::mutex> lock(request_mutex_);
-                request_cv_.wait(lock, [this]() { return quit_ || has_request_; });
-                if (quit_)
-                    break;
-                request = std::move(pending_);
-                pending_ = Request{};
-                has_request_ = false;
-            }
-            HBITMAP preview = worker_cache.get_thumbnail_for_path(request.path, request.edge);
-            HBITMAP transferred =
-                preview ? worker_cache.take_thumbnail_for_path(request.path, request.edge)
-                        : nullptr;
-            if (preview && !transferred) {
-                worker_cache.clear();
-                continue; // transient race; leave the path to be requested again
-            }
-            worker_cache.clear();
-            {
-                std::lock_guard<std::mutex> lock(result_mutex_);
-                results_.push_back(Result{ request.path, request.edge, transferred });
-            }
-            std::function<void()> callback;
-            {
-                std::lock_guard<std::mutex> lock(callback_mutex_);
-                callback = on_ready_;
-            }
-            if (callback)
-                callback();
+    artwork_blit::ComInitGuard com;
+    ArtworkCache worker_cache;
+    for (;;) {
+        Request request;
+        {
+            std::unique_lock<std::mutex> lock(request_mutex_);
+            request_cv_.wait(lock, [this]() { return quit_ || has_request_; });
+            if (quit_)
+                break;
+            request = std::move(pending_);
+            pending_ = Request{};
+            has_request_ = false;
         }
+        artwork_blit::ThumbnailTransfer transfer =
+            artwork_blit::take_worker_thumbnail(worker_cache, request.path, request.edge);
+        if (transfer.previewed && !transfer.bitmap) {
+            worker_cache.clear();
+            continue; // transient race; leave the path to be requested again
+        }
+        worker_cache.clear();
+        artwork_blit::push_result(result_mutex_, results_, request.path, request.edge,
+                                  transfer.bitmap);
+        artwork_blit::notify_ready(callback_mutex_, on_ready_);
     }
-    if (SUCCEEDED(co_hr))
-        CoUninitialize();
 }
 
 void CoverArt::drain_results()
@@ -214,39 +176,7 @@ bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& pat
     const int dx = static_cast<int>(rect.left) - ox;
     const int dy = static_cast<int>(rect.top) - oy;
 
-    HRGN rgn = CreateRoundRectRgn(rect.left - ox, rect.top - oy, rect.right - ox,
-                                  rect.bottom - oy, radius * 2, radius * 2);
-    HDC target = canvas.dc();
-    HDC mem = CreateCompatibleDC(target);
-    if (mem != nullptr) {
-        HGDIOBJ old_bitmap = SelectObject(mem, bitmap);
-        // Flush the Canvas's direct pixel writes (card fill) before GDI draws.
-        canvas.sync_gdi();
-        int saved_dc = 0;
-        if (rgn != nullptr) {
-            saved_dc = SaveDC(target);
-            SelectClipRgn(target, rgn);
-        }
-        IntersectClipRect(target, 0, 0, canvas.width(), canvas.height());
-        const AlphaBlendFn blend = alpha_blend_fn();
-        if (blend != nullptr) {
-            BLENDFUNCTION bf{};
-            bf.BlendOp = AC_SRC_OVER;
-            bf.SourceConstantAlpha = 255;
-            bf.AlphaFormat = AC_SRC_ALPHA; // premultiplied BGRA source
-            blend(target, dx, dy, dw, dh, mem, sx, sy, side, side, bf);
-        } else {
-            StretchBlt(target, dx, dy, dw, dh, mem, sx, sy, side, side, SRCCOPY);
-        }
-        if (saved_dc != 0) {
-            RestoreDC(target, saved_dc);
-        }
-        canvas.sync_gdi();
-        SelectObject(mem, old_bitmap);
-        DeleteDC(mem);
-    }
-    if (rgn != nullptr) {
-        DeleteObject(rgn);
-    }
+    artwork_blit::blit_rounded_gdi(canvas, bitmap, rect, radius, dx, dy, dw, dh, sx, sy, side,
+                                   side);
     return true;
 }

@@ -24,11 +24,6 @@ void append_2digit(std::wstring& out, uint32_t value)
     out.push_back(static_cast<wchar_t>(L'0' + static_cast<int>(value % 10)));
 }
 
-bool is_trim_char(wchar_t c)
-{
-    return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n';
-}
-
 void copy_to_buffer(const std::wstring& text, wchar_t* out, size_t size)
 {
     if (out == nullptr || size == 0) {
@@ -275,11 +270,7 @@ std::wstring& format_extension_upper_into(const std::wstring& format_ext, const 
             out = path.substr(dot + 1);
         }
     }
-    for (wchar_t& c : out) {
-        if (c >= L'a' && c <= L'z') {
-            c = static_cast<wchar_t>(c - L'a' + L'A');
-        }
-    }
+    out = text_util::ascii_upper(std::move(out));
     return out;
 }
 
@@ -289,27 +280,4 @@ void format_extension_upper_buf(const std::wstring& format_ext, const std::wstri
     std::wstring text;
     format_extension_upper_into(format_ext, path, text);
     copy_to_buffer(text, out, size);
-}
-
-std::wstring to_lower_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z') {
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-        }
-    }
-    return value;
-}
-
-std::wstring trim_ws(const std::wstring& value)
-{
-    size_t begin = 0;
-    size_t end = value.size();
-    while (begin < end && is_trim_char(value[begin])) {
-        ++begin;
-    }
-    while (end > begin && is_trim_char(value[end - 1])) {
-        --end;
-    }
-    return value.substr(begin, end - begin);
 }

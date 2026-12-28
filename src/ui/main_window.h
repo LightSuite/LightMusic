@@ -87,7 +87,6 @@ public:
     // Breadcrumb reveals: expand the sidebar path to the current view.
     void reveal_youtube_favs_path(int playlist_index);
     void reveal_radio_favs();
-    void reveal_radio_group(const std::wstring& category_id);
     void reveal_queue_origin();
     // "Go to <origin>" menu action (UI §5): navigate the main pane to the
     // loaded queue's origin view and reveal/select the current track.

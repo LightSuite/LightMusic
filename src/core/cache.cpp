@@ -8,7 +8,13 @@
 #include <string_view>
 #include <utility>
 
+#include "num_parse.h"
+#include "text_util.h"
 #include "utf8.h"
+
+using num_parse::parse_double_exact;
+using num_parse::parse_int_exact;
+using text_util::next_line_view;
 
 namespace {
 
@@ -105,42 +111,6 @@ void append_double(std::string& out, double value)
     out.append(buf, static_cast<size_t>(res.ptr - buf));
 }
 
-template <typename T>
-bool parse_int_exact(std::string_view text, T& out)
-{
-    if (text.empty()) {
-        return false;
-    }
-    T value{};
-    const char* begin = text.data();
-    const char* end = text.data() + text.size();
-    auto res = std::from_chars(begin, end, value);
-    if (res.ec != std::errc() || res.ptr != end) {
-        return false;
-    }
-    out = value;
-    return true;
-}
-
-bool parse_double_exact(std::string_view text, double& out)
-{
-    if (text.empty()) {
-        return false;
-    }
-    double value = 0.0;
-    const char* begin = text.data();
-    const char* end = text.data() + text.size();
-    auto res = std::from_chars(begin, end, value);
-    if (res.ec != std::errc() || res.ptr != end || !std::isfinite(value)) {
-        return false;
-    }
-    if (value < 0.0) {
-        value = 0.0;
-    }
-    out = value;
-    return true;
-}
-
 std::string cache_header()
 {
     return "LMCACHE " + std::to_string(kLibraryCacheVersion);
@@ -207,29 +177,11 @@ std::string serialize_library_cache(const std::vector<Track>& tracks)
 bool deserialize_library_cache(const std::string& data, std::vector<Track>& out_tracks)
 {
     size_t pos = 0;
-    auto next_line = [&data, &pos](std::string_view& line) -> bool {
-        if (pos >= data.size()) {
-            return false;
-        }
-        size_t newline = data.find('\n', pos);
-        if (newline == std::string::npos) {
-            line = std::string_view(data.data() + pos, data.size() - pos);
-            pos = data.size();
-        } else {
-            line = std::string_view(data.data() + pos, newline - pos);
-            pos = newline + 1;
-        }
-        if (!line.empty() && line.back() == '\r') {
-            line.remove_suffix(1);
-        }
-        return true;
-    };
-
     std::string_view line;
-    if (!next_line(line) || line != cache_header()) {
+    if (!next_line_view(data, pos, line) || line != cache_header()) {
         return false;
     }
-    if (!next_line(line) || line.empty() || line.size() > 12) {
+    if (!next_line_view(data, pos, line) || line.empty() || line.size() > 12) {
         return false;
     }
     for (char c : line) {
@@ -249,7 +201,7 @@ bool deserialize_library_cache(const std::string& data, std::vector<Track>& out_
     tracks.reserve(static_cast<size_t>(count));
 
     for (uint64_t i = 0; i < count; ++i) {
-        if (!next_line(line)) {
+        if (!next_line_view(data, pos, line)) {
             return false;
         }
         std::string_view fields[kFieldCount];

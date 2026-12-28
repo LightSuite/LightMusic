@@ -67,39 +67,21 @@ Theme load_theme(int theme_mode)
     Theme theme;
     theme.dark = theme_mode == 2 ? true : theme_mode == 1 ? false : !system_uses_light_theme();
 
-    if (theme.dark) {
-        theme.bg = RGB(32, 32, 32);
-        theme.card = RGB(43, 43, 43);
-        theme.border = RGB(58, 58, 58);
-        theme.text = RGB(255, 255, 255);
-        theme.text2 = RGB(196, 196, 196);
-        theme.accent = RGB(96, 205, 255);
-        theme.on_accent = RGB(0, 0, 0);
-        theme.control = RGB(55, 55, 55);
-        theme.hover = RGB(64, 64, 64);
-        theme.pressed = RGB(50, 50, 50);
-        theme.track = RGB(110, 110, 110);
-        theme.thumb = RGB(69, 69, 69);
-        theme.good = RGB(52, 211, 153);
-        theme.warn = RGB(251, 191, 36);
-        theme.bad = RGB(248, 113, 113);
-    } else {
-        theme.bg = RGB(243, 243, 243);
-        theme.card = RGB(251, 251, 251);
-        theme.border = RGB(229, 229, 229);
-        theme.text = RGB(26, 26, 26);
-        theme.text2 = RGB(96, 96, 96);
-        theme.accent = RGB(0, 95, 184);
-        theme.on_accent = RGB(255, 255, 255);
-        theme.control = RGB(255, 255, 255);
-        theme.hover = RGB(246, 246, 246);
-        theme.pressed = RGB(238, 238, 238);
-        theme.track = RGB(180, 180, 180);
-        theme.thumb = RGB(255, 255, 255);
-        theme.good = RGB(5, 150, 105);
-        theme.warn = RGB(180, 83, 9);
-        theme.bad = RGB(185, 28, 28);
-    }
+    const theme_palette::Palette& colors =
+        theme.dark ? theme_palette::kDark : theme_palette::kLight;
+    theme.bg = colors.bg;
+    theme.card = colors.card;
+    theme.border = colors.border;
+    theme.text = colors.text;
+    theme.text2 = colors.text2;
+    theme.accent = colors.accent;
+    theme.on_accent = colors.on_accent;
+    theme.control = colors.control;
+    theme.hover = colors.hover;
+    theme.track = colors.track;
+    theme.good = colors.good;
+    theme.warn = colors.warn;
+    theme.bad = colors.bad;
 
     BYTE palette[32];
     if (read_accent_palette(palette)) {

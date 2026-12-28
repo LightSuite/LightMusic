@@ -78,6 +78,25 @@ bool contains_fold(const std::wstring& haystack, const std::wstring& needle)
     return h.find(n) != std::wstring::npos;
 }
 
+struct FilteredPlaylists {
+    std::vector<int> liked;
+    std::vector<int> others;
+};
+
+FilteredPlaylists collect_filtered(const PickerState* state)
+{
+    FilteredPlaylists out;
+    for (size_t i = 0; i < state->items.size(); ++i) {
+        if (!contains_fold(state->items[i].name, state->query))
+            continue;
+        if (state->items[i].liked)
+            out.liked.push_back(static_cast<int>(i));
+        else
+            out.others.push_back(static_cast<int>(i));
+    }
+    return out;
+}
+
 void build_visual_rows(PickerState* state)
 {
     state->rows.clear();
@@ -93,16 +112,9 @@ void build_visual_rows(PickerState* state)
     const int bottom = state->content_bottom;
     int line = 0;
     bool any = false;
-    std::vector<int> liked;
-    std::vector<int> others;
-    for (size_t i = 0; i < state->items.size(); ++i) {
-        if (!contains_fold(state->items[i].name, state->query))
-            continue;
-        if (state->items[i].liked)
-            liked.push_back(static_cast<int>(i));
-        else
-            others.push_back(static_cast<int>(i));
-    }
+    const FilteredPlaylists filtered = collect_filtered(state);
+    const std::vector<int>& liked = filtered.liked;
+    const std::vector<int>& others = filtered.others;
     auto push_label = [&](const wchar_t* text) {
         if (line++ < state->scroll_line)
             return;
@@ -154,41 +166,12 @@ void build_visual_rows(PickerState* state)
 int visible_line_count(const PickerState* state)
 {
     int lines = 0;
-    std::vector<int> liked;
-    int others = 0;
-    for (size_t i = 0; i < state->items.size(); ++i) {
-        if (!contains_fold(state->items[i].name, state->query))
-            continue;
-        if (state->items[i].liked)
-            liked.push_back(static_cast<int>(i));
-        else
-            ++others;
-    }
-    if (!liked.empty())
-        lines += 1 + static_cast<int>(liked.size());
-    if (others > 0)
-        lines += 1 + others;
+    const FilteredPlaylists filtered = collect_filtered(state);
+    if (!filtered.liked.empty())
+        lines += 1 + static_cast<int>(filtered.liked.size());
+    if (!filtered.others.empty())
+        lines += 1 + static_cast<int>(filtered.others.size());
     return lines;
-}
-
-int fit_line_count(const PickerState* state)
-{
-    const int label_h = S(state, 22);
-    const int row_h = S(state, 48);
-    int used = 0;
-    int count = 0;
-    const int available = state->content_bottom - state->content_top;
-    // Compute greedily from the start is enough for scrolling clamp; rows are
-    // mixed labels/items but every label is shorter than an item row.
-    while (used + label_h <= available) {
-        used += label_h;
-        ++count;
-        if (used + row_h > available)
-            break;
-        used += row_h;
-        ++count;
-    }
-    return std::max(1, count / 2);
 }
 
 void clamp_scroll(PickerState* state)
@@ -196,7 +179,6 @@ void clamp_scroll(PickerState* state)
     const int total = visible_line_count(state);
     const int max_scroll = std::max(0, total - 1);
     state->scroll_line = std::clamp(state->scroll_line, 0, max_scroll);
-    (void)fit_line_count;
 }
 
 void layout_picker(PickerState* state)
@@ -297,7 +279,6 @@ void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
     // Search field.
     const bool search_hot = state->hover_id == 4;
     const bool search_focus = state->search_focused && state->focus_id == 4;
-    (void)search_hot;
     canvas.ring(state->rc_search.left, state->rc_search.top, state->rc_search.right,
                 state->rc_search.bottom, P(8), search_focus ? std::max(1, P(2)) : 1,
                 search_focus ? theme.accent : (search_hot ? theme.border : theme.border),

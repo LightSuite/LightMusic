@@ -1,54 +1,26 @@
 #include "update_check.h"
 
 #include <algorithm>
-#include <cwchar>
 #include <string>
 #include <vector>
 
 #include "json.h"
+#include "text_util.h"
 #include "utf8.h"
 
+using text_util::ascii_lower;
+using text_util::ends_with_ci;
+using text_util::starts_with_https;
+using text_util::trim_ws;
+
 namespace {
-
-std::wstring trim_ws(const std::wstring& value)
-{
-    const size_t first = value.find_first_not_of(L" \t\r\n");
-    if (first == std::wstring::npos)
-        return std::wstring();
-    const size_t last = value.find_last_not_of(L" \t\r\n");
-    return value.substr(first, last - first + 1);
-}
-
-std::wstring lower_ascii(std::wstring value)
-{
-    for (wchar_t& c : value) {
-        if (c >= L'A' && c <= L'Z')
-            c = static_cast<wchar_t>(c - L'A' + L'a');
-    }
-    return value;
-}
-
-bool ends_with_ci(const std::wstring& value, const std::wstring& suffix)
-{
-    if (value.size() < suffix.size())
-        return false;
-    return lower_ascii(value.substr(value.size() - suffix.size())) == lower_ascii(suffix);
-}
-
-bool starts_with_https(const std::wstring& value)
-{
-    const std::wstring lower = lower_ascii(value.substr(0, std::min<size_t>(8, value.size())));
-    return lower.rfind(L"https://", 0) == 0;
-}
 
 bool is_hex_digest(const std::wstring& value)
 {
     if (value.size() != 64)
         return false;
     for (wchar_t c : value) {
-        const bool hex = (c >= L'0' && c <= L'9') || (c >= L'a' && c <= L'f') ||
-                         (c >= L'A' && c <= L'F');
-        if (!hex)
+        if (text_util::hex_digit_value(c) < 0)
             return false;
     }
     return true;
@@ -236,7 +208,7 @@ bool parse_github_latest_release_json(const std::string& utf8, UpdateRelease& ou
                 out.setup_name = asset.name;
                 out.setup_url = asset.url;
                 out.size_bytes = asset.size;
-                const std::wstring digest = lower_ascii(trim_ws(asset.digest));
+                const std::wstring digest = ascii_lower(trim_ws(asset.digest));
                 if (digest.rfind(L"sha256:", 0) == 0) {
                     const std::wstring hex = digest.substr(7);
                     if (is_hex_digest(hex))

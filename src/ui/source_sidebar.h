@@ -165,14 +165,8 @@ public:
     {
         return roots_[root].children[child].name;
     }
-    size_t playlist_count() const { return playlists_.size(); }
     size_t radio_default_count() const { return radio_default_count_; }
     size_t radio_user_count() const { return radio_user_count_; }
-    size_t youtube_count() const { return youtube_playlists_.size(); }
-    const std::wstring& youtube_name(size_t index) const
-    {
-        return youtube_playlists_[index].name;
-    }
 
     bool is_section_expanded(SidebarSection section) const;
     void toggle_section(SidebarSection section);

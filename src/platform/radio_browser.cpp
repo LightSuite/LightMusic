@@ -1,16 +1,10 @@
 #include "radio_browser.h"
 
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#include <winhttp.h>
-
 #include <string>
 #include <vector>
 
 #include "app_version.h"
-#include "platform/util.h"
+#include "platform/http_client.h"
 
 namespace {
 
@@ -18,65 +12,23 @@ bool http_get(const std::wstring& host, const std::wstring& path, std::string& b
               std::wstring& error)
 {
     body.clear();
-    HINTERNET session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                    WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session)
-        session = WinHttpOpen(L"LightMusic/" LIGHTMUSIC_VERSION_WIDE,
-                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME,
-                              WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!session) {
+    http_client::GetOptions options;
+    options.user_agent = L"LightMusic/" LIGHTMUSIC_VERSION_WIDE;
+    options.timeouts = http_client::Timeouts{ 10000, 10000, 15000, 20000 };
+    options.headers = L"Accept: application/json\r\n";
+    options.max_bytes = 4u * 1024u * 1024u;
+    options.buffer_size = 32 * 1024;
+    http_client::GetTrace trace;
+    const bool ok = http_client::http_get(host, path, INTERNET_DEFAULT_HTTPS_PORT, true, options,
+                                          body, &trace);
+    if (!trace.session_opened) {
         error = L"Could not start the radio search.";
         return false;
     }
-    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
-    WinHttpSetOption(session, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
-    WinHttpSetTimeouts(session, 10000, 10000, 15000, 20000);
-
-    HINTERNET connect = WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
-    HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"GET", path.c_str(), nullptr, WINHTTP_NO_REFERER,
-                                     WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
-                : nullptr;
-    bool ok = false;
-    DWORD status = 0;
-    if (request) {
-        const std::wstring headers = L"Accept: application/json\r\n";
-        if (WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
-                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
-            WinHttpReceiveResponse(request, nullptr)) {
-            DWORD status_size = sizeof(status);
-            if (!WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                                     WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
-                                     WINHTTP_NO_HEADER_INDEX)) {
-                status = 0;
-            }
-            if (status == 200) {
-                const size_t kMaxBytes = 4u * 1024u * 1024u;
-                std::vector<char> buffer(32 * 1024);
-                DWORD got = 0;
-                ok = true;
-                while (WinHttpReadData(request, buffer.data(), static_cast<DWORD>(buffer.size()),
-                                       &got) &&
-                       got > 0) {
-                    if (body.size() + got > kMaxBytes) {
-                        ok = false;
-                        break;
-                    }
-                    body.append(buffer.data(), got);
-                }
-            }
-        }
-    }
-    if (request)
-        WinHttpCloseHandle(request);
-    if (connect)
-        WinHttpCloseHandle(connect);
-    WinHttpCloseHandle(session);
     if (ok)
         return true;
-    if (status != 0 && status != 200)
-        error = L"Radio search failed (HTTP " + std::to_wstring(status) + L").";
+    if (trace.status != 0 && trace.status != 200)
+        error = L"Radio search failed (HTTP " + std::to_wstring(trace.status) + L").";
     else if (error.empty())
         error = L"Could not reach the radio directory.";
     return false;

@@ -3,6 +3,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
+
+#include "text_util.h"
 
 // "0:00", "3:42", "1:02:03".
 std::wstring format_duration(double seconds);
@@ -44,6 +47,12 @@ void format_extension_upper_buf(const std::wstring& format_ext, const std::wstri
                                 wchar_t* out, size_t size);
 
 // ASCII lower-case copy (safe for extensions and basic comparisons).
-std::wstring to_lower_ascii(std::wstring value);
+inline std::wstring to_lower_ascii(std::wstring value)
+{
+    return text_util::ascii_lower(std::move(value));
+}
 
-std::wstring trim_ws(const std::wstring& value);
+inline std::wstring trim_ws(const std::wstring& value)
+{
+    return text_util::trim_ws(value);
+}

@@ -17,21 +17,7 @@
 
 namespace {
 
-std::wstring exe_path()
-{
-    wchar_t buf[MAX_PATH * 2] = {};
-    const DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-    return len > 0 ? std::wstring(buf, len) : std::wstring();
-}
-
-std::wstring exe_name()
-{
-    const std::wstring path = exe_path();
-    const size_t slash = path.find_last_of(L"\\/");
-    return slash == std::wstring::npos ? path : path.substr(slash + 1);
-}
-
-std::wstring exe_dir()
+std::wstring shortcut_working_dir()
 {
     std::wstring path = exe_path();
     const size_t slash = path.find_last_of(L"\\/");
@@ -182,7 +168,7 @@ bool create_shortcut(const std::wstring& lnk_path)
         return false;
     const std::wstring exe = exe_path();
     link->SetPath(exe.c_str());
-    link->SetWorkingDirectory(exe_dir().c_str());
+    link->SetWorkingDirectory(shortcut_working_dir().c_str());
     // The exe resource artwork is the fixed blue shell icon; every surface
     // that resolves the exe (shortcuts, taskbar pins) shows the same colour.
     link->SetIconLocation(exe.c_str(), 0);
@@ -265,7 +251,7 @@ bool ext_associated_with_us(const wchar_t* ext)
     // the shell's association cache lags behind bulk writes/deletes (e.g.
     // Select all), which left checkboxes stale for several seconds.
     const std::wstring ours = progid_for(ext);
-    const std::wstring app_progid = L"Applications\\" + exe_name();
+    const std::wstring app_progid = L"Applications\\" + file_name_of(exe_path());
     auto matches = [&](const std::wstring& value) {
         return _wcsicmp(value.c_str(), ours.c_str()) == 0 ||
                _wcsicmp(value.c_str(), app_progid.c_str()) == 0;
@@ -292,7 +278,7 @@ void ensure_openwith_registration()
     if (lm_dev_mode())
         return;
     const std::wstring exe = exe_path();
-    const std::wstring app_key = classes_key(L"Applications\\" + exe_name());
+    const std::wstring app_key = classes_key(L"Applications\\" + file_name_of(exe_path()));
     reg_write_string(HKEY_CURRENT_USER, app_key, L"FriendlyAppName", L"LightMusic");
     reg_write_string(HKEY_CURRENT_USER, app_key + L"\\shell\\open\\command", L"",
                      L"\"" + exe + L"\" \"%1\"");

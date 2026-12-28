@@ -1,311 +1,15 @@
-#include "options_dialog.h"
+#include "options_dialog_internal.h"
 
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <cmath>
-#include <cstdint>
 #include <cwchar>
-#include <memory>
-#include <mutex>
+#include <iterator>
 #include <string>
-#include <thread>
-#include <vector>
-
-#include <shellapi.h>
-#include <shlobj.h>
 
 #include "app_icon.h"
-#include "app_version.h"
-#include "core/update_check.h"
-#include "dialog_chrome.h"
-#include "gfx.h"
-#include "platform/update_client.h"
 #include "platform/util.h"
 #include "shell_integration.h"
-#include "text.h"
-#include "themed_edit.h"
 
 namespace {
-
-// Distinct in dev mode so App's FindWindow cannot raise the installed
-// app's Options window (and vice versa).
-const wchar_t* options_class()
-{
-    return lm_dev_mode() ? L"LightMusic-DEV.OptionsWindow" : L"LightMusic.OptionsWindow";
-}
-constexpr UINT kAssocRefreshMessage = WM_APP + 41;
-constexpr UINT kUpdateNotifyMessage = WM_APP + 42;
-constexpr int kAssocCount = 10;
-const wchar_t* const kAssocExts[kAssocCount] = {
-    L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
-};
-
-enum RowId {
-    R_LOGVOL,
-    R_FADE_EN,
-    R_THEME_SYS,
-    R_THEME_LIGHT,
-    R_THEME_DARK,
-    R_ZOOM,
-    R_NUMBERED_FIRST,
-    R_RG_EN,
-    R_RG_DEFAULT,
-    R_RG_ANALYSE,
-    R_RG_USE_TAGS,
-    R_RG_ALBUM,
-    R_TRAY,
-    R_SHORTCUT_START,
-    R_SHORTCUT_DESKTOP,
-    R_CUE_REPLACE,
-    R_CUE_ADD,
-    R_CUE_IGNORE,
-    R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
-    R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
-    R_AUTOPLAY_YT,
-    R_UPDATE,
-    R_NONE = -1,
-};
-
-enum class RowKind { Toggle, Edit, EditToggle, Segmented, Slider, Assoc, Update };
-
-struct Row {
-    RowKind kind = RowKind::Toggle;
-    int id = R_NONE;
-    int ids[3] = { R_NONE, R_NONE, R_NONE };
-    int id_count = 0;
-    int assoc_index = -1;
-    std::wstring label;
-    std::wstring desc;
-    RECT hit{}; // click/hover target for toggle, edit and association rows
-    RECT label_rect{};
-    RECT desc_rect{};
-    RECT switch_rect{};
-    RECT edit_frame{};
-    RECT suffix_rect{};
-    RECT seg_container{};
-    RECT seg_cells[3]{};
-    RECT slider_track{};
-    RECT slider_hit{};
-    RECT value_rect{};
-    RECT action_rect{};
-    RECT progress_rect{};
-    bool enabled = true;
-};
-
-struct Card {
-    RECT rect{};
-    std::wstring section;
-    int last_row = -1;
-};
-
-// Logical dialog geometry (see layout_dialog for the two-column grid).
-constexpr int kWinW = 760;
-constexpr int kWinH = 660;
-constexpr int kCaptionH = 36;
-constexpr int kCaptionButtonW = 46;
-constexpr int kPad = 16;
-constexpr int kColGap = 12;
-constexpr int kCardGap = 10;
-constexpr DWORD kOptionsStyle = WS_POPUP | WS_CLIPCHILDREN;
-constexpr int kCardTop = 10;
-constexpr int kSectionH = 16;
-constexpr int kSectionGap = 4;
-constexpr int kRowH = 46;
-constexpr int kSegRowH = 54;
-constexpr int kCardBottom = 8;
-constexpr int kRowInset = 16;
-constexpr int kSwitchW = 40;
-constexpr int kSwitchH = 20;
-constexpr int kEditH = 30;
-constexpr int kEditW = 56;
-
-enum class UpdatePhase {
-    Idle,
-    Checking,
-    UpToDate,
-    Available,
-    Downloading,
-    Ready,
-    Installing,
-    Error,
-    DevDisabled,
-};
-
-struct UpdateJob {
-    std::mutex mutex;
-    std::atomic<bool> cancel{ false };
-    UpdatePhase phase = UpdatePhase::Checking;
-    UpdateRelease release;
-    std::wstring error;
-    std::wstring installer_path;
-    uint64_t received = 0;
-    uint64_t total = 0;
-};
-
-struct OptionsState {
-    HWND hwnd = nullptr;
-    HWND edits[4] = { nullptr, nullptr, nullptr, nullptr }; // fade, rg default, preamp analyse, preamp tags
-    ThemedEdit edit_helper;
-    double font_factor = 1.0;
-    Theme theme;
-    UiFonts fonts;
-    UiFont caption_font; // native title-bar size, independent of app zoom
-    int dpi = 96;
-    AppSettings working;
-    std::function<void(const AppSettings&)> on_change;
-    UpdatePhase update_phase = UpdatePhase::Idle;
-    UpdateRelease update_release;
-    std::wstring update_error;
-    std::wstring update_installer_path;
-    uint64_t update_received = 0;
-    uint64_t update_total = 0;
-    std::shared_ptr<UpdateJob> update_job;
-    std::array<bool, kAssocCount> assoc{};
-    bool shortcut_start = false;
-    bool shortcut_desktop = false;
-    bool suppress_edit_events = false;
-    bool slider_drag = false;
-    RECT drag_slider_track_screen{};
-    std::vector<Row> rows;
-    std::vector<Card> cards;
-    std::vector<RECT> separators;
-    int hover_row = R_NONE;
-    int pressed_row = R_NONE;
-    DialogChrome chrome;
-    DialogChromeHit chrome_hover = DialogChromeHit::None;
-    DialogChromeHit chrome_pressed = DialogChromeHit::None;
-    bool tracking = false;
-    RECT rc_assoc_desc{};
-    RECT rc_hint{};
-    HICON caption_icon = nullptr;
-    // Windowless render size (tests harness only): when hwnd is null,
-    // layout/paint use these instead of GetClientRect.
-    int render_w = 0;
-    int render_h = 0;
-};
-
-std::wstring update_version_label(const OptionsState* state)
-{
-    const UpdateRelease& release = state->update_release;
-    if (!release.tag.empty())
-        return release.tag;
-    if (!release.version.empty())
-        return L"v" + release.version;
-    return L"the update";
-}
-
-bool update_button_enabled(const OptionsState* state)
-{
-    switch (state->update_phase) {
-    case UpdatePhase::Idle:
-    case UpdatePhase::UpToDate:
-    case UpdatePhase::Available:
-    case UpdatePhase::Downloading:
-    case UpdatePhase::Ready:
-    case UpdatePhase::Error:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool update_button_primary(const OptionsState* state)
-{
-    return state->update_phase == UpdatePhase::Available || state->update_phase == UpdatePhase::Ready ||
-           state->update_phase == UpdatePhase::Error;
-}
-
-const wchar_t* update_button_label(const OptionsState* state)
-{
-    switch (state->update_phase) {
-    case UpdatePhase::Idle:
-    case UpdatePhase::DevDisabled:
-        return L"Check";
-    case UpdatePhase::Checking:
-        return L"Checking...";
-    case UpdatePhase::UpToDate:
-        return L"Check again";
-    case UpdatePhase::Available:
-        return L"Download";
-    case UpdatePhase::Downloading:
-        return L"Cancel";
-    case UpdatePhase::Ready:
-        return L"Install";
-    case UpdatePhase::Installing:
-        return L"Installing...";
-    case UpdatePhase::Error:
-        if (!state->update_installer_path.empty())
-            return L"Install";
-        if (state->update_release.found)
-            return L"Download";
-        return L"Retry";
-    }
-    return L"Check";
-}
-
-std::wstring update_status_line(const OptionsState* state)
-{
-    const std::wstring version = update_version_label(state);
-    switch (state->update_phase) {
-    case UpdatePhase::Idle:
-        return L"Check GitHub for the latest version.";
-    case UpdatePhase::Checking:
-        return L"Checking for updates...";
-    case UpdatePhase::UpToDate:
-        return std::wstring(L"Up to date (v") + LIGHTMUSIC_VERSION_WIDE + L").";
-    case UpdatePhase::Available: {
-        std::wstring text = version + L" is available";
-        if (state->update_release.size_bytes > 0) {
-            wchar_t size[32] = {};
-            swprintf(size, 32, L" (%.1f MB)", static_cast<double>(state->update_release.size_bytes) /
-                                                   (1024.0 * 1024.0));
-            text += size;
-        }
-        return text + L".";
-    }
-    case UpdatePhase::Downloading: {
-        if (state->update_total > 0) {
-            const uint64_t percent =
-                std::min<uint64_t>(100, state->update_received * 100 / state->update_total);
-            return L"Downloading " + version + L" - " + std::to_wstring(percent) + L"%";
-        }
-        return L"Downloading " + version;
-    }
-    case UpdatePhase::Ready:
-        return version + L" is ready to install.";
-    case UpdatePhase::Installing:
-        return L"Installing " + version;
-    case UpdatePhase::Error:
-        return state->update_error.empty() ? L"Update failed." : state->update_error;
-    case UpdatePhase::DevDisabled:
-        return L"Updates are disabled in DEV mode.";
-    }
-    return std::wstring();
-}
-
-int S_of(const OptionsState* state, int v)
-{
-    return MulDiv(static_cast<int>(std::lround(v * state->font_factor)), state->dpi, 96);
-}
-
-// Native-size caption metrics: follow DPI only, never the app zoom, so the
-// window buttons match the main window's native title bar.
-int D_of(const OptionsState* state, int v)
-{
-    return MulDiv(v, state->dpi, 96);
-}
-
-int edit_index_for_row(int row_id)
-{
-    switch (row_id) {
-    case R_FADE_EN: return 0;
-    case R_RG_DEFAULT: return 1;
-    case R_RG_ANALYSE: return 2;
-    case R_RG_USE_TAGS: return 3;
-    default: return -1;
-    }
-}
 
 // ---- File associations (HKCU\Software\Classes) ---------------------------
 
@@ -327,67 +31,12 @@ void refresh_assoc_flags(OptionsState* state)
 
 // ---- Row metadata -----------------------------------------------------------
 
-const wchar_t* seg_label(int id)
-{
-    switch (id) {
-    case R_THEME_SYS: return L"System";
-    case R_THEME_LIGHT: return L"Light";
-    case R_THEME_DARK: return L"Dark";
-    case R_CUE_REPLACE: return L"Replace";
-    case R_CUE_ADD: return L"Add both";
-    case R_CUE_IGNORE: return L"Ignore";
-    default: return L"";
-    }
-}
-
 bool all_formats_associated(const OptionsState* state)
 {
     for (int i = 0; i < kAssocCount; ++i) {
         if (!state->assoc[static_cast<size_t>(i)])
             return false;
     }
-    return true;
-}
-
-bool row_checked(const OptionsState* state, int id)
-{
-    const AppSettings& s = state->working;
-    switch (id) {
-    case R_ASSOC_ALL: return all_formats_associated(state);
-    case R_LOGVOL: return s.log_volume;
-    case R_FADE_EN: return s.fade_enabled;
-    case R_THEME_SYS: return s.theme_mode == 0;
-    case R_THEME_LIGHT: return s.theme_mode == 1;
-    case R_THEME_DARK: return s.theme_mode == 2;
-    case R_CUE_REPLACE: return s.cue_import_mode == 1;
-    case R_CUE_ADD: return s.cue_import_mode == 2;
-    case R_CUE_IGNORE: return s.cue_import_mode == 0;
-    case R_NUMBERED_FIRST: return s.sort_numbered_first;
-    case R_RG_EN: return s.replaygain_enabled;
-    case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
-    case R_RG_USE_TAGS: return s.replaygain_use_tags;
-    case R_RG_ALBUM: return s.replaygain_album_source;
-    case R_AUTOPLAY_YT: return s.autoplay_youtube;
-    case R_TRAY: return s.tray_enabled;
-    case R_SHORTCUT_START: return state->shortcut_start;
-    case R_SHORTCUT_DESKTOP: return state->shortcut_desktop;
-    default:
-        if (id >= R_ASSOC0 && id < R_ASSOC0 + kAssocCount)
-            return state->assoc[static_cast<size_t>(id - R_ASSOC0)];
-        return false;
-    }
-}
-
-// Numeric field of a row: follows the row's enabled state and, for combined
-// edit+switch rows, its own switch (greyed like the ReplayGain dependents
-// when the switch is off). The switch itself stays clickable when the row is
-// enabled (e.g. enabling Fade between tracks from off).
-bool row_edit_enabled(const OptionsState* state, const Row& row)
-{
-    if (!row.enabled)
-        return false;
-    if (row.kind == RowKind::EditToggle)
-        return row_checked(state, row.id);
     return true;
 }
 
@@ -426,20 +75,6 @@ bool is_theme_option(int id)
     return id == R_THEME_SYS || id == R_THEME_LIGHT || id == R_THEME_DARK;
 }
 
-std::wstring format_int(int value)
-{
-    wchar_t buf[32];
-    swprintf(buf, 32, L"%d", value);
-    return buf;
-}
-
-std::wstring format_double(double value)
-{
-    wchar_t buf[32];
-    swprintf(buf, 32, L"%.2f", value);
-    return buf;
-}
-
 void set_edit_text_quiet(OptionsState* state, HWND edit, const std::wstring& text)
 {
     if (!edit)
@@ -450,335 +85,29 @@ void set_edit_text_quiet(OptionsState* state, HWND edit, const std::wstring& tex
     state->suppress_edit_events = previous;
 }
 
-// ---- Layout (LightAPO Settings style: section cards, label+description rows,
-// pill switches, segmented controls, two columns grouped by category). --------
-
-void layout_dialog(OptionsState* state)
-{
-    int w = state->render_w;
-    if (state->hwnd) {
-        RECT cr{};
-        GetClientRect(state->hwnd, &cr);
-        w = cr.right - cr.left;
-    }
-    auto S = [state](int v) { return S_of(state, v); };
-
-    state->rows.clear();
-    state->cards.clear();
-    state->separators.clear();
-
-    // Custom caption: themed app icon, title, minimize and close buttons with
-    // native Windows 11 caption-bar proportions (DPI-scaled, zoom-independent).
-    const int caption_h = D_of(state, kCaptionH);
-    DialogChromeSpec chrome_spec;
-    chrome_spec.caption_h = caption_h;
-    chrome_spec.button_w = D_of(state, kCaptionButtonW);
-    chrome_spec.show_minimize = true;
-    chrome_spec.show_close = true;
-    chrome_spec.icon_size = D_of(state, 20);
-    chrome_spec.icon_left = D_of(state, 16);
-    chrome_spec.icon_title_gap = D_of(state, 10);
-    chrome_spec.title_right_gap = D_of(state, 8);
-    chrome_spec.divider = true;
-    state->chrome = layout_dialog_chrome(chrome_spec, w);
-
-    const int content_w = w - 2 * S(kPad);
-    const int col_w = (content_w - S(kColGap)) / 2;
-    const int left_x = S(kPad);
-    const int right_x = left_x + col_w + S(kColGap);
-    int y_left = caption_h + S(kPad);
-    int y_right = y_left;
-
-    auto inner_left = [&S](int col_x) { return col_x + S(kRowInset); };
-    auto inner_right = [col_w, &S](int col_x) { return col_x + col_w - S(kRowInset); };
-
-    auto begin_card = [&](int col_x, int& y, const wchar_t* section) {
-        const int index = static_cast<int>(state->cards.size());
-        Card card;
-        card.rect = { col_x, y, col_x + col_w, y };
-        card.section = section;
-        state->cards.push_back(card);
-        y += S(kCardTop + kSectionH + kSectionGap);
-        return index;
-    };
-    auto end_card = [&](int index, int& y) {
-        y += S(kCardBottom);
-        state->cards[static_cast<size_t>(index)].rect.bottom = y;
-        y += S(kCardGap);
-    };
-
-    auto push_row = [&](int card_index, int col_x, int& y, RowKind kind, int id,
-                        const wchar_t* label, const wchar_t* desc, bool enabled,
-                        int row_h_logical = kRowH) {
-        Card& card = state->cards[static_cast<size_t>(card_index)];
-        const int row_h = S(row_h_logical);
-        if (card.last_row >= 0) {
-            state->separators.push_back({ inner_left(col_x), y, inner_right(col_x), y + 1 });
-        }
-        Row row;
-        row.kind = kind;
-        row.id = id;
-        row.label = label ? label : L"";
-        row.desc = desc ? desc : L"";
-        row.enabled = enabled;
-        row.hit = { col_x + S(2), y, col_x + col_w - S(2), y + row_h };
-        state->rows.push_back(row);
-        card.last_row = static_cast<int>(state->rows.size()) - 1;
-        y += row_h;
-        return static_cast<int>(state->rows.size()) - 1;
-    };
-
-    auto add_toggle = [&](int card_index, int col_x, int& y, int id, const wchar_t* label,
-                          const wchar_t* desc, bool enabled = true) {
-        const int idx = push_row(card_index, col_x, y, RowKind::Toggle, id, label, desc, enabled);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        const int cy = (r.hit.top + r.hit.bottom) / 2;
-        const int ir = inner_right(col_x);
-        r.switch_rect = { ir - S(kSwitchW), cy - S(kSwitchH) / 2, ir, cy + S(kSwitchH) / 2 };
-        const int tr = r.switch_rect.left - S(12);
-        const int lx = inner_left(col_x);
-        r.label_rect = { lx, r.hit.top + S(3), tr, r.hit.top + S(23) };
-        r.desc_rect = { lx, r.hit.top + S(23), tr, r.hit.top + S(41) };
-    };
-
-    auto add_edit_row = [&](int card_index, int col_x, int& y, RowKind kind, int id,
-                            const wchar_t* label, const wchar_t* desc, const wchar_t* unit,
-                            bool enabled, bool with_switch) {
-        const int idx = push_row(card_index, col_x, y, kind, id, label, desc, enabled);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        const int cy = (r.hit.top + r.hit.bottom) / 2;
-        const int ir = inner_right(col_x);
-        int right_limit = ir;
-        if (with_switch) {
-            r.switch_rect = { ir - S(kSwitchW), cy - S(kSwitchH) / 2, ir, cy + S(kSwitchH) / 2 };
-            right_limit = r.switch_rect.left - S(10);
-        }
-        const int suffix_w =
-            std::max(S(18), static_cast<int>(text_measure(state->fonts.small, unit).cx) + S(2));
-        r.suffix_rect = { right_limit - suffix_w, cy - S(9), right_limit, cy + S(9) };
-        const int er = r.suffix_rect.left - S(6);
-        r.edit_frame = { er - S(kEditW), cy - S(kEditH) / 2, er, cy + S(kEditH) / 2 };
-        const int tr = r.edit_frame.left - S(10);
-        const int lx = inner_left(col_x);
-        r.label_rect = { lx, r.hit.top + S(3), tr, r.hit.top + S(23) };
-        r.desc_rect = { lx, r.hit.top + S(23), tr, r.hit.top + S(41) };
-    };
-
-    auto add_segmented = [&](int card_index, int col_x, int& y, const wchar_t* label, int id0,
-                             int id1, int id2) {
-        const int idx =
-            push_row(card_index, col_x, y, RowKind::Segmented, R_NONE, label, L"", true);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        r.id_count = 3;
-        r.ids[0] = id0;
-        r.ids[1] = id1;
-        r.ids[2] = id2;
-        int widths[3];
-        int total = 0;
-        for (int i = 0; i < 3; ++i) {
-            const int text_w =
-                static_cast<int>(text_measure(state->fonts.button, seg_label(r.ids[i])).cx);
-            widths[i] = std::max(S(52), text_w + S(20));
-            total += widths[i];
-        }
-        const int ir = inner_right(col_x);
-        const int seg_top = r.hit.top + S(9);
-        r.seg_container = { ir - (total + S(4)), seg_top, ir, seg_top + S(28) };
-        int x = r.seg_container.left + S(2);
-        for (int i = 0; i < 3; ++i) {
-            r.seg_cells[i] = { x, r.seg_container.top + S(2), x + widths[i],
-                               r.seg_container.bottom - S(2) };
-            x += widths[i];
-        }
-        const int lx = inner_left(col_x);
-        r.label_rect = { lx, r.hit.top + S(13), r.seg_container.left - S(12), r.hit.top + S(33) };
-    };
-
-    auto add_slider = [&](int card_index, int col_x, int& y, int id, const wchar_t* label) {
-        const int idx = push_row(card_index, col_x, y, RowKind::Slider, id, label, L"", true);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        const int cy = (r.hit.top + r.hit.bottom) / 2;
-        const int ir = inner_right(col_x);
-        r.value_rect = { ir - S(46), r.hit.top, ir, r.hit.bottom };
-        const int track_w = S(140);
-        const int track_r = r.value_rect.left - S(8);
-        const int track_l = track_r - track_w;
-        r.slider_track = { track_l, cy - S(2), track_r, cy + S(2) };
-        r.slider_hit = { track_l - S(10), r.hit.top, track_r + S(10), r.hit.bottom };
-        const int lx = inner_left(col_x);
-        r.label_rect = { lx, r.hit.top + S(13), track_l - S(12), r.hit.top + S(33) };
-    };
-
-    auto add_update_row = [&](int card_index, int col_x, int& y) {
-        const int idx = push_row(card_index, col_x, y, RowKind::Update, R_UPDATE,
-                                 L"Application update", L"", true, 62);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        const int lx = inner_left(col_x);
-        const int ir = inner_right(col_x);
-        const int cy = (r.hit.top + r.hit.bottom) / 2;
-        const int bw = S(104);
-        const int bh = S(30);
-        r.action_rect = { ir - bw, cy - bh / 2, ir, cy + bh / 2 };
-        const int tr = r.action_rect.left - S(12);
-        r.label_rect = { lx, r.hit.top + S(6), tr, r.hit.top + S(24) };
-        r.desc_rect = { lx, r.hit.top + S(25), tr, r.hit.top + S(43) };
-        r.progress_rect = { lx, r.hit.top + S(49), tr, r.hit.top + S(53) };
-    };
-
-    // Left column: Playback, Appearance, System.
-    {
-        const int card = begin_card(left_x, y_left, L"PLAYBACK");
-        add_toggle(card, left_x, y_left, R_LOGVOL, L"Logarithmic volume control",
-                   L"Finer volume control at low levels.");
-        add_edit_row(card, left_x, y_left, RowKind::EditToggle, R_FADE_EN, L"Fade between tracks",
-                     L"Fade out and in on track change.", L"sec", true, true);
-        add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Recommended for you (YouTube)",
-                   L"Show recommendations and continue at queue end.");
-        end_card(card, y_left);
-    }
-    {
-        const int card = begin_card(left_x, y_left, L"APPEARANCE");
-        add_segmented(card, left_x, y_left, L"Theme", R_THEME_SYS, R_THEME_LIGHT, R_THEME_DARK);
-        add_slider(card, left_x, y_left, R_ZOOM, L"Zoom level");
-        add_toggle(card, left_x, y_left, R_NUMBERED_FIRST, L"Numbered items first",
-                   L"Vol 1, Vol 2... before unnumbered specials.");
-        end_card(card, y_left);
-    }
-    {
-        const int card = begin_card(left_x, y_left, L"SYSTEM");
-        add_segmented(card, left_x, y_left, L"Cue sheets", R_CUE_REPLACE, R_CUE_ADD,
-                      R_CUE_IGNORE);
-        add_toggle(card, left_x, y_left, R_TRAY, L"Show tray icon",
-                   L"Keep the LightMusic icon in the system tray.");
-        add_toggle(card, left_x, y_left, R_SHORTCUT_START, L"Start menu shortcut",
-                   L"Add LightMusic to the Windows Start menu.");
-        add_toggle(card, left_x, y_left, R_SHORTCUT_DESKTOP, L"Desktop shortcut",
-                   L"Add a LightMusic shortcut on the Desktop.");
-        end_card(card, y_left);
-    }
-
-    // Right column: ReplayGain, File associations.
-    {
-        const int card = begin_card(right_x, y_right, L"REPLAYGAIN");
-        const bool rg_on = state->working.replaygain_enabled;
-        add_toggle(card, right_x, y_right, R_RG_EN, L"ReplayGain normalization",
-                   L"Match loudness between tracks during playback.");
-        add_edit_row(card, right_x, y_right, RowKind::Edit, R_RG_DEFAULT, L"Default value",
-                     L"Used when a file has no ReplayGain value.", L"dB", rg_on, false);
-        add_edit_row(card, right_x, y_right, RowKind::EditToggle, R_RG_ANALYSE,
-                     L"Analyse on the fly", L"Preamp offset in dB.", L"dB", rg_on, true);
-        add_edit_row(card, right_x, y_right, RowKind::EditToggle, R_RG_USE_TAGS,
-                     L"Use values from tags", L"Preamp offset in dB.", L"dB", rg_on, true);
-        add_toggle(card, right_x, y_right, R_RG_ALBUM, L"Use album gain when available",
-                   L"Prefer album gain over track gain.", rg_on);
-        end_card(card, y_right);
-    }
-    {
-        const int card = begin_card(right_x, y_right, L"FILE ASSOCIATIONS");
-        const int lx = inner_left(right_x);
-        const int ir = inner_right(right_x);
-        state->rc_assoc_desc = { lx, y_right, ir, y_right + S(18) };
-        y_right += S(18) + S(6);
-        {
-            const int all_h = S(24);
-            Row all;
-            all.kind = RowKind::Assoc;
-            all.id = R_ASSOC_ALL;
-            all.label = L"Select all";
-            all.hit = { lx, y_right, ir, y_right + all_h };
-            all.label_rect = { lx + S(26), y_right, ir, y_right + all_h };
-            state->rows.push_back(all);
-            y_right += all_h + S(2);
-        }
-        const int cell_w = (ir - lx - S(12)) / 2;
-        const int cell_h = S(26);
-        for (int i = 0; i < kAssocCount; ++i) {
-            const int col = i % 2;
-            const int row_index = i / 2;
-            Row row;
-            row.kind = RowKind::Assoc;
-            row.id = R_ASSOC0 + i;
-            row.assoc_index = i;
-            row.label = kAssocExts[i];
-            const int cx = lx + col * (cell_w + S(12));
-            const int cy = y_right + row_index * cell_h;
-            row.hit = { cx, cy, cx + cell_w, cy + cell_h };
-            row.label_rect = { cx + S(26), cy, cx + cell_w, cy + cell_h };
-            state->rows.push_back(row);
-        }
-        y_right += cell_h * 5;
-        end_card(card, y_right);
-    }
-    {
-        const int card = begin_card(right_x, y_right, L"UPDATE");
-        add_update_row(card, right_x, y_right);
-        end_card(card, y_right);
-    }
-
-    const int content_bottom = std::max(y_left, y_right) - S(kCardGap);
-    state->rc_hint = { S(kPad) + S(4), content_bottom + S(8), w - S(kPad),
-                       content_bottom + S(8) + S(16) };
-
-    // Place EDIT children vertically centred inside their painted frames.
-    for (const Row& row : state->rows) {
-        if (row.edit_frame.right <= row.edit_frame.left)
-            continue;
-        const int edit_index = edit_index_for_row(row.id);
-        HWND edit = edit_index >= 0 ? state->edits[edit_index] : nullptr;
-        if (!edit)
-            continue;
-        const RECT& f = row.edit_frame;
-        const int inset_x = S(8);
-        const int frame_h = static_cast<int>(f.bottom - f.top);
-        const int eh = std::min(frame_h - S(4), state->edit_helper.line_height() + S(2));
-        const int ew = std::max(1, static_cast<int>(f.right - f.left) - 2 * inset_x);
-        const int ex = f.left + inset_x;
-        const int ey = f.top + (frame_h - eh) / 2;
-        MoveWindow(edit, ex, ey, ew, std::max(1, eh), FALSE);
-        EnableWindow(edit, row_edit_enabled(state, row) ? TRUE : FALSE);
-    }
-}
-
-int row_at_point(const OptionsState* state, POINT pt)
-{
-    for (const Row& row : state->rows) {
-        if (!row.enabled)
-            continue;
-        if (row.kind == RowKind::Segmented) {
-            for (int i = 0; i < row.id_count; ++i) {
-                if (point_in(row.seg_cells[i], pt))
-                    return row.ids[i];
-            }
-            continue;
-        }
-        if (row.kind == RowKind::Slider) {
-            if (point_in(row.slider_hit, pt))
-                return row.id;
-            continue;
-        }
-        if (row.kind == RowKind::Toggle || row.kind == RowKind::EditToggle) {
-            // Only the switch itself toggles; the label/description row is inert.
-            if (row.switch_rect.right > row.switch_rect.left && point_in(row.switch_rect, pt))
-                return row.id;
-            continue;
-        }
-        if (row.kind == RowKind::Edit)
-            continue; // edit child or its frame handles the click
-        if (row.kind == RowKind::Update) {
-            if (update_button_enabled(state) && point_in(row.action_rect, pt))
-                return row.id;
-            continue;
-        }
-        if (row.kind == RowKind::Assoc && point_in(row.hit, pt))
-            return row.id;
-    }
-    return R_NONE;
-}
-
 // ---- Live apply helpers ------------------------------------------------------
 
-double read_edit_double(HWND edit, double fallback);
-int read_edit_int(HWND edit, int fallback);
+double read_edit_double(HWND edit, double fallback)
+{
+    if (!edit)
+        return fallback;
+    wchar_t buf[64] = {};
+    GetWindowTextW(edit, buf, static_cast<int>(std::size(buf)));
+    wchar_t* end = nullptr;
+    const double value = std::wcstod(buf, &end);
+    return end == buf ? fallback : value;
+}
+
+int read_edit_int(HWND edit, int fallback)
+{
+    if (!edit)
+        return fallback;
+    wchar_t buf[64] = {};
+    GetWindowTextW(edit, buf, static_cast<int>(std::size(buf)));
+    wchar_t* end = nullptr;
+    const long value = std::wcstol(buf, &end, 10);
+    return end == buf ? fallback : static_cast<int>(value);
+}
 
 bool commit_edits(OptionsState* state, bool rewrite)
 {
@@ -856,35 +185,6 @@ void resize_window_for_scale(OptionsState* state)
     SetWindowPos(state->hwnd, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-int snap_zoom(int zoom)
-{
-    return snap_step(zoom, 5, 90, 110);
-}
-
-int zoom_from_track_x(const RECT& track, int x)
-{
-    // Horizontal zoom slider: 90..110% (20 point range).
-    const double frac = slider_fraction_at(x, track);
-    return snap_zoom(90 + static_cast<int>(std::lround(frac * 20.0)));
-}
-
-int zoom_from_x(const OptionsState* state, int client_x)
-{
-    if (state->slider_drag) {
-        // Map through screen coordinates captured at drag start so live window
-        // rescaling cannot feed back into the value and make the dialog shake.
-        POINT pt{ client_x, 0 };
-        ClientToScreen(state->hwnd, &pt);
-        return zoom_from_track_x(state->drag_slider_track_screen, pt.x);
-    }
-    for (const Row& row : state->rows) {
-        if (row.kind != RowKind::Slider || row.id != R_ZOOM)
-            continue;
-        return zoom_from_track_x(row.slider_track, client_x);
-    }
-    return state->working.zoom_percent;
-}
-
 void refresh_caption_icon(OptionsState* state)
 {
     if (state->caption_icon) {
@@ -929,454 +229,6 @@ void set_zoom_live(OptionsState* state, int zoom)
     state->working.zoom_percent = zoom;
     notify_changed(state);
     apply_visual_state(state, true);
-}
-
-// ---- In-app update flow (check -> download -> install) -----------------------
-
-void sync_update_from_job(OptionsState* state)
-{
-    const std::shared_ptr<UpdateJob> job = state->update_job;
-    if (!job)
-        return;
-    std::lock_guard<std::mutex> lock(job->mutex);
-    state->update_phase = job->phase;
-    if (job->release.found)
-        state->update_release = job->release;
-    state->update_error = job->error;
-    if (!job->installer_path.empty())
-        state->update_installer_path = job->installer_path;
-    state->update_received = job->received;
-    state->update_total = job->total;
-}
-
-void start_update_check(OptionsState* state)
-{
-    if (!state->hwnd || lm_dev_mode())
-        return;
-    auto job = std::make_shared<UpdateJob>();
-    job->phase = UpdatePhase::Checking;
-    state->update_job = job;
-    state->update_phase = UpdatePhase::Checking;
-    state->update_error.clear();
-    state->update_release = UpdateRelease{};
-    state->update_installer_path.clear();
-    state->update_received = 0;
-    state->update_total = 0;
-    const HWND hwnd = state->hwnd;
-    std::thread([job, hwnd]() {
-        UpdateRelease release;
-        std::wstring error;
-        const bool ok = fetch_latest_release(release, error);
-        {
-            std::lock_guard<std::mutex> lock(job->mutex);
-            if (job->cancel.load())
-                return;
-            if (ok) {
-                job->release = release;
-                job->phase = update_is_newer(LIGHTMUSIC_VERSION_WIDE, release.version)
-                                 ? UpdatePhase::Available
-                                 : UpdatePhase::UpToDate;
-            } else {
-                job->phase = UpdatePhase::Error;
-                job->error = error.empty() ? L"Could not check for updates." : error;
-            }
-        }
-        PostMessageW(hwnd, kUpdateNotifyMessage, 0, 0);
-    }).detach();
-}
-
-void start_update_download(OptionsState* state)
-{
-    if (!state->hwnd || !state->update_release.found)
-        return;
-    const std::wstring dest = update_download_path(state->update_release);
-    if (dest.empty()) {
-        state->update_phase = UpdatePhase::Error;
-        state->update_error = L"Could not create the update download folder.";
-        return;
-    }
-    auto job = std::make_shared<UpdateJob>();
-    job->phase = UpdatePhase::Downloading;
-    job->release = state->update_release;
-    job->total = state->update_release.size_bytes;
-    state->update_job = job;
-    state->update_phase = UpdatePhase::Downloading;
-    state->update_error.clear();
-    state->update_installer_path.clear();
-    state->update_received = 0;
-    state->update_total = job->total;
-    const HWND hwnd = state->hwnd;
-    std::thread([job, hwnd, dest]() {
-        uint64_t last_post = 0;
-        auto on_progress = [&](uint64_t received, uint64_t total) -> bool {
-            if (job->cancel.load())
-                return false;
-            const uint64_t now = GetTickCount64();
-            const bool post = last_post == 0 || now - last_post >= 80;
-            if (now - last_post >= 80)
-                last_post = now;
-            {
-                std::lock_guard<std::mutex> lock(job->mutex);
-                job->received = received;
-                job->total = total > 0 ? total : job->release.size_bytes;
-            }
-            if (post)
-                PostMessageW(hwnd, kUpdateNotifyMessage, 0, 0);
-            return true;
-        };
-        std::wstring error;
-        const bool ok = download_update_installer(job->release, dest, on_progress, error);
-        {
-            std::lock_guard<std::mutex> lock(job->mutex);
-            if (job->cancel.load())
-                return;
-            if (ok) {
-                job->phase = UpdatePhase::Ready;
-                job->installer_path = dest;
-            } else {
-                job->phase = UpdatePhase::Error;
-                job->error = error.empty() ? L"Download failed." : error;
-            }
-        }
-        PostMessageW(hwnd, kUpdateNotifyMessage, 0, 0);
-    }).detach();
-}
-
-void start_update_install(OptionsState* state)
-{
-    if (!state->hwnd || state->update_installer_path.empty())
-        return;
-    const std::wstring dir = exe_dir();
-    if (dir.empty() || !file_exists(state->update_installer_path)) {
-        state->update_phase = UpdatePhase::Error;
-        state->update_error = L"The downloaded installer is no longer available.";
-        return;
-    }
-    const std::wstring params =
-        L"--unattended --relaunch --no-shortcuts --no-assoc --dir \"" + dir + L"\"";
-    SHELLEXECUTEINFOW sei{};
-    sei.cbSize = sizeof(sei);
-    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
-    sei.lpVerb = L"runas";
-    sei.lpFile = state->update_installer_path.c_str();
-    sei.lpParameters = params.c_str();
-    sei.lpDirectory = dir.c_str();
-    sei.nShow = SW_HIDE;
-    if (!ShellExecuteExW(&sei)) {
-        const DWORD error = GetLastError();
-        state->update_phase = UpdatePhase::Error;
-        state->update_error = error == ERROR_CANCELLED
-                                  ? L"Administrator permission was declined."
-                                  : L"Could not start the update installer.";
-        return;
-    }
-    auto job = std::make_shared<UpdateJob>();
-    job->phase = UpdatePhase::Installing;
-    job->release = state->update_release;
-    job->installer_path = state->update_installer_path;
-    state->update_job = job;
-    state->update_phase = UpdatePhase::Installing;
-    state->update_error.clear();
-    HANDLE process = sei.hProcess;
-    const HWND hwnd = state->hwnd;
-    if (process) {
-        std::thread([job, hwnd, process]() {
-            const DWORD waited = WaitForSingleObject(process, 10u * 60u * 1000u);
-            DWORD code = 0;
-            if (waited == WAIT_OBJECT_0)
-                GetExitCodeProcess(process, &code);
-            CloseHandle(process);
-            bool failed = false;
-            if (waited == WAIT_OBJECT_0 && code != 0) {
-                std::lock_guard<std::mutex> lock(job->mutex);
-                if (!job->cancel.load()) {
-                    job->phase = UpdatePhase::Error;
-                    job->error = L"Update installer failed (exit code " +
-                                 std::to_wstring(code) + L").";
-                    failed = true;
-                }
-            }
-            if (failed)
-                PostMessageW(hwnd, kUpdateNotifyMessage, 0, 0);
-        }).detach();
-    }
-}
-
-void cancel_update_download(OptionsState* state)
-{
-    if (state->update_job)
-        state->update_job->cancel.store(true);
-    state->update_job.reset();
-    state->update_phase =
-        state->update_release.found &&
-                update_is_newer(LIGHTMUSIC_VERSION_WIDE, state->update_release.version)
-            ? UpdatePhase::Available
-            : UpdatePhase::Idle;
-    state->update_received = 0;
-    state->update_total = state->update_release.size_bytes;
-    state->update_error.clear();
-}
-
-void handle_update_action(OptionsState* state)
-{
-    if (lm_dev_mode())
-        return;
-    switch (state->update_phase) {
-    case UpdatePhase::Idle:
-    case UpdatePhase::UpToDate:
-        start_update_check(state);
-        break;
-    case UpdatePhase::Available:
-        start_update_download(state);
-        break;
-    case UpdatePhase::Downloading:
-        cancel_update_download(state);
-        break;
-    case UpdatePhase::Ready:
-        start_update_install(state);
-        break;
-    case UpdatePhase::Error:
-        if (!state->update_installer_path.empty())
-            start_update_install(state);
-        else if (state->update_release.found)
-            start_update_download(state);
-        else
-            start_update_check(state);
-        break;
-    default:
-        break;
-    }
-}
-
-void cancel_update_on_close(OptionsState* state)
-{
-    if (state->update_job && state->update_phase != UpdatePhase::Installing)
-        state->update_job->cancel.store(true);
-}
-
-// ---- Painting ---------------------------------------------------------------
-
-void paint_dialog(OptionsState* state, HDC dc)
-{
-    int w = state->render_w;
-    int h = state->render_h;
-    if (state->hwnd) {
-        RECT cr{};
-        GetClientRect(state->hwnd, &cr);
-        w = cr.right - cr.left;
-        h = cr.bottom - cr.top;
-    }
-    if (w <= 0 || h <= 0)
-        return;
-    Canvas canvas;
-    if (!canvas.begin(dc, w, h, state->theme.bg, state->dpi))
-        return;
-    const Theme& theme = state->theme;
-    auto S = [&canvas](int v) { return canvas.s(v); };
-    canvas.fill_rect(0, 0, w, h, theme.bg);
-    canvas.ring(0, 0, w, h, S(8), 1, theme.border, theme.bg);
-
-    // Custom caption: app icon left, title, minimize/close buttons right.
-    paint_dialog_chrome(canvas, theme, state->caption_font, state->fonts.icons_small,
-                        state->chrome, L"Options", state->caption_icon, state->chrome_hover,
-                        state->chrome_pressed);
-
-    // Cards and section headers.
-    for (const Card& card : state->cards) {
-        canvas.boxed(card.rect.left, card.rect.top, card.rect.right, card.rect.bottom, S(8),
-                     theme.card, theme.border);
-        RECT sr{ card.rect.left + S(kRowInset), card.rect.top + S(10),
-                 card.rect.right - S(kRowInset), card.rect.top + S(10) + S(kSectionH) };
-        canvas.text(state->fonts.small_strong, card.section, sr, DT_LEFT | DT_END_ELLIPSIS,
-                    theme.text2);
-    }
-
-    // Footer hint (native title bar carries the window title and controls).
-    if (state->rc_hint.right > state->rc_hint.left) {
-        canvas.text(state->fonts.small,
-                    L"Changes apply immediately and are saved automatically.", state->rc_hint,
-                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-    }
-
-    // File associations hint.
-    if (state->rc_assoc_desc.right > state->rc_assoc_desc.left) {
-        canvas.text(state->fonts.small,
-                    L"Click a format to make LightMusic its default app.",
-                    state->rc_assoc_desc, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
-    }
-
-    // Row separators.
-    for (const RECT& sep : state->separators) {
-        canvas.fill_rect(sep.left, sep.top, sep.right, sep.bottom, theme.border);
-    }
-
-    // Rows.
-    for (const Row& row : state->rows) {
-        const bool enabled = row.enabled;
-        const COLORREF fg = enabled ? theme.text : style_disabled(theme);
-
-        if (row.kind == RowKind::Update) {
-            const bool action_enabled = update_button_enabled(state);
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            const std::wstring status = update_status_line(state);
-            const bool is_error = state->update_phase == UpdatePhase::Error;
-            canvas.text(state->fonts.small, status, row.desc_rect,
-                        DT_LEFT | DT_END_ELLIPSIS, is_error ? theme.bad : theme.text2);
-            if (state->update_phase == UpdatePhase::Downloading &&
-                row.progress_rect.right > row.progress_rect.left) {
-                const int radius = S(2);
-                canvas.round_fill(row.progress_rect.left, row.progress_rect.top,
-                                  row.progress_rect.right, row.progress_rect.bottom, radius,
-                                  theme.control);
-                double frac = 0.0;
-                if (state->update_total > 0) {
-                    frac = std::clamp(static_cast<double>(state->update_received) /
-                                          static_cast<double>(state->update_total),
-                                      0.0, 1.0);
-                }
-                const int fill_right =
-                    row.progress_rect.left +
-                    static_cast<int>(std::lround(frac * (row.progress_rect.right -
-                                                         row.progress_rect.left)));
-                if (fill_right > row.progress_rect.left) {
-                    canvas.round_fill(row.progress_rect.left, row.progress_rect.top, fill_right,
-                                      row.progress_rect.bottom, radius, theme.accent);
-                }
-            }
-            const bool hot = state->hover_row == row.id && action_enabled;
-            const bool down = state->pressed_row == row.id && hot;
-            const std::wstring label = update_button_label(state);
-            if (!action_enabled) {
-                canvas.boxed(row.action_rect.left, row.action_rect.top, row.action_rect.right,
-                             row.action_rect.bottom, S(4), theme.control, theme.border);
-                canvas.text(state->fonts.button, label, row.action_rect, DT_CENTER,
-                            style_disabled(theme));
-            } else if (update_button_primary(state)) {
-                paint_primary_button(canvas, theme, state->fonts.button, row.action_rect, label,
-                                     hot, down, S(4));
-            } else {
-                paint_neutral_button(canvas, theme, state->fonts.button, row.action_rect, label,
-                                     hot, down, S(4));
-            }
-            continue;
-        }
-
-        if (row.kind == RowKind::Slider) {
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            const int zoom = std::clamp(state->working.zoom_percent, 90, 110);
-            canvas.text(state->fonts.body, std::to_wstring(zoom) + L"%", row.value_rect, DT_RIGHT,
-                        theme.text);
-            const double frac = static_cast<double>(zoom - 90) / 20.0;
-            paint_slider(canvas, theme, row.slider_track, frac, true, false, false);
-            continue;
-        }
-
-        if (row.kind == RowKind::Segmented) {
-            canvas.boxed(row.seg_container.left, row.seg_container.top, row.seg_container.right,
-                         row.seg_container.bottom, S(4), theme.control, theme.border);
-            for (int i = 0; i < row.id_count; ++i) {
-                const int id = row.ids[i];
-                const RECT& cell = row.seg_cells[i];
-                const bool selected = row_checked(state, id);
-                const bool hot = state->hover_row == id;
-                if (selected) {
-                    const COLORREF fill = state->pressed_row == id && hot
-                                              ? style_accent_pressed(theme)
-                                              : theme.accent;
-                    canvas.round_fill(cell.left, cell.top, cell.right, cell.bottom, S(3), fill);
-                }
-                canvas.text(state->fonts.button, seg_label(id), cell, DT_CENTER,
-                            selected ? theme.on_accent : theme.text);
-            }
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            continue;
-        }
-
-        if (row.kind == RowKind::Assoc) {
-            const int sz = S(16);
-            const int cy = (row.hit.top + row.hit.bottom) / 2;
-            const int cx = row.hit.left + S(4);
-            const RECT box{ cx, cy - sz / 2, cx + sz, cy + sz / 2 };
-            paint_checkbox(canvas, theme, state->fonts.icons_small, box,
-                           row_checked(state, row.id), S(4));
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            continue;
-        }
-
-        canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS, fg);
-        if (!row.desc.empty()) {
-            canvas.text(state->fonts.small, row.desc, row.desc_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text2);
-        }
-        if (row.switch_rect.right > row.switch_rect.left) {
-            paint_switch(canvas, theme, row.switch_rect, row_checked(state, row.id), enabled);
-        }
-        if (row.edit_frame.right > row.edit_frame.left) {
-            const int edit_index = edit_index_for_row(row.id);
-            const bool edit_enabled = row_edit_enabled(state, row);
-            const bool focused = edit_index >= 0 && state->edits[edit_index] &&
-                                 GetFocus() == state->edits[edit_index] && edit_enabled;
-            paint_edit_frame(canvas, theme, row.edit_frame, focused, S(4));
-            if (!state->hwnd) {
-                // Windowless render: the real EDIT child does not exist, so
-                // draw its committed value inside the frame (same inset the
-                // real child gets in layout_dialog).
-                std::wstring value;
-                switch (row.id) {
-                case R_FADE_EN:
-                    value = format_int(state->working.fade_seconds);
-                    break;
-                case R_RG_DEFAULT:
-                    value = format_double(state->working.replaygain_default_db);
-                    break;
-                case R_RG_ANALYSE:
-                    value = format_double(state->working.replaygain_preamp_analyse_db);
-                    break;
-                case R_RG_USE_TAGS:
-                    value = format_double(state->working.replaygain_preamp_tags_db);
-                    break;
-                default:
-                    break;
-                }
-                if (!value.empty()) {
-                    const RECT tr{ row.edit_frame.left + S(8), row.edit_frame.top,
-                                   row.edit_frame.right - S(8), row.edit_frame.bottom };
-                    canvas.text(state->fonts.body, value, tr, DT_LEFT | DT_END_ELLIPSIS,
-                                edit_enabled ? theme.text : style_disabled(theme));
-                }
-            }
-            const wchar_t* suffix = row.id == R_FADE_EN ? L"sec" : L"dB";
-            canvas.text(state->fonts.small, suffix, row.suffix_rect, DT_RIGHT,
-                        edit_enabled ? theme.text2 : style_disabled(theme));
-        }
-    }
-    canvas.end(0, 0);
-}
-
-double read_edit_double(HWND edit, double fallback)
-{
-    if (!edit)
-        return fallback;
-    wchar_t buf[64] = {};
-    GetWindowTextW(edit, buf, static_cast<int>(std::size(buf)));
-    wchar_t* end = nullptr;
-    const double value = std::wcstod(buf, &end);
-    return end == buf ? fallback : value;
-}
-
-int read_edit_int(HWND edit, int fallback)
-{
-    if (!edit)
-        return fallback;
-    wchar_t buf[64] = {};
-    GetWindowTextW(edit, buf, static_cast<int>(std::size(buf)));
-    wchar_t* end = nullptr;
-    const long value = std::wcstol(buf, &end, 10);
-    return end == buf ? fallback : static_cast<int>(value);
 }
 
 void request_close(OptionsState* state)
@@ -1727,6 +579,104 @@ void register_options_class()
 
 } // namespace
 
+// ---- Shared model/edit metadata ---------------------------------------------
+
+std::wstring format_int(int value)
+{
+    wchar_t buf[32];
+    swprintf(buf, 32, L"%d", value);
+    return buf;
+}
+
+std::wstring format_double(double value)
+{
+    wchar_t buf[32];
+    swprintf(buf, 32, L"%.2f", value);
+    return buf;
+}
+
+std::wstring format_edit_value(const OptionsState* state, int row_id)
+{
+    switch (row_id) {
+    case R_FADE_EN:
+        return format_int(state->working.fade_seconds);
+    case R_RG_DEFAULT:
+        return format_double(state->working.replaygain_default_db);
+    case R_RG_ANALYSE:
+        return format_double(state->working.replaygain_preamp_analyse_db);
+    case R_RG_USE_TAGS:
+        return format_double(state->working.replaygain_preamp_tags_db);
+    default:
+        return std::wstring();
+    }
+}
+
+const wchar_t* seg_label(int id)
+{
+    switch (id) {
+    case R_THEME_SYS: return L"System";
+    case R_THEME_LIGHT: return L"Light";
+    case R_THEME_DARK: return L"Dark";
+    case R_CUE_REPLACE: return L"Replace";
+    case R_CUE_ADD: return L"Add both";
+    case R_CUE_IGNORE: return L"Ignore";
+    default: return L"";
+    }
+}
+
+bool row_checked(const OptionsState* state, int id)
+{
+    const AppSettings& s = state->working;
+    switch (id) {
+    case R_ASSOC_ALL: return all_formats_associated(state);
+    case R_LOGVOL: return s.log_volume;
+    case R_FADE_EN: return s.fade_enabled;
+    case R_THEME_SYS: return s.theme_mode == 0;
+    case R_THEME_LIGHT: return s.theme_mode == 1;
+    case R_THEME_DARK: return s.theme_mode == 2;
+    case R_CUE_REPLACE: return s.cue_import_mode == 1;
+    case R_CUE_ADD: return s.cue_import_mode == 2;
+    case R_CUE_IGNORE: return s.cue_import_mode == 0;
+    case R_NUMBERED_FIRST: return s.sort_numbered_first;
+    case R_RG_EN: return s.replaygain_enabled;
+    case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
+    case R_RG_USE_TAGS: return s.replaygain_use_tags;
+    case R_RG_ALBUM: return s.replaygain_album_source;
+    case R_AUTOPLAY_YT: return s.autoplay_youtube;
+    case R_TRAY: return s.tray_enabled;
+    case R_SHORTCUT_START: return state->shortcut_start;
+    case R_SHORTCUT_DESKTOP: return state->shortcut_desktop;
+    default:
+        if (id >= R_ASSOC0 && id < R_ASSOC0 + kAssocCount)
+            return state->assoc[static_cast<size_t>(id - R_ASSOC0)];
+        return false;
+    }
+}
+
+// Numeric field of a row: follows the row's enabled state and, for combined
+// edit+switch rows, its own switch (greyed like the ReplayGain dependents
+// when the switch is off). The switch itself stays clickable when the row is
+// enabled (e.g. enabling Fade between tracks from off).
+bool row_edit_enabled(const OptionsState* state, const Row& row)
+{
+    if (!row.enabled)
+        return false;
+    if (row.kind == RowKind::EditToggle)
+        return row_checked(state, row.id);
+    return true;
+}
+
+int edit_index_for_row(int row_id)
+{
+    switch (row_id) {
+    case R_FADE_EN: return 0;
+    case R_RG_DEFAULT: return 1;
+    case R_RG_ANALYSE: return 2;
+    case R_RG_USE_TAGS: return 3;
+    default: return -1;
+    }
+}
+
 void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi,
                          const AppSettings& current,
                          const std::function<void(const AppSettings&)>& on_change)
@@ -1823,12 +773,11 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
 
     auto make_edit = [&](int index, const std::wstring& value) {
         state.edits[index] = state.edit_helper.create(hwnd, 2000 + index, value);
-        return state.edits[index];
     };
-    make_edit(0, format_int(state.working.fade_seconds));
-    make_edit(1, format_double(state.working.replaygain_default_db));
-    make_edit(2, format_double(state.working.replaygain_preamp_analyse_db));
-    make_edit(3, format_double(state.working.replaygain_preamp_tags_db));
+    make_edit(0, format_edit_value(&state, R_FADE_EN));
+    make_edit(1, format_edit_value(&state, R_RG_DEFAULT));
+    make_edit(2, format_edit_value(&state, R_RG_ANALYSE));
+    make_edit(3, format_edit_value(&state, R_RG_USE_TAGS));
 
     layout_dialog(&state);
 

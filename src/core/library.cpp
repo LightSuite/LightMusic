@@ -7,20 +7,9 @@
 #include "explorer.h"
 #include "scan.h"
 #include "text_fold.h"
+#include "text_util.h"
 
-namespace {
-
-bool contains(const std::wstring& haystack, const std::wstring& needle)
-{
-    return haystack.find(needle) != std::wstring::npos;
-}
-
-int compare_wstring(const std::wstring& a, const std::wstring& b)
-{
-    return text_fold_compare(a, b);
-}
-
-} // namespace
+using text_util::contains;
 
 TrackSortKey track_sort_key_from_column(int sort_column)
 {
@@ -67,19 +56,19 @@ int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b
     int c = 0;
     switch (key) {
     case TrackSortKey::Title:
-        c = compare_wstring(a.title, b.title);
+        c = text_fold_compare(a.title, b.title);
         break;
     case TrackSortKey::Artist:
-        c = compare_wstring(a.artist, b.artist);
+        c = text_fold_compare(a.artist, b.artist);
         break;
     case TrackSortKey::Album:
-        c = compare_wstring(a.album, b.album);
+        c = text_fold_compare(a.album, b.album);
         break;
     case TrackSortKey::Duration:
         c = a.duration_sec < b.duration_sec ? -1 : (a.duration_sec > b.duration_sec ? 1 : 0);
         break;
     case TrackSortKey::Format:
-        c = compare_wstring(a.format_ext, b.format_ext);
+        c = text_fold_compare(a.format_ext, b.format_ext);
         break;
     case TrackSortKey::Path:
         c = text_path_compare(a.path, b.path);
@@ -100,7 +89,7 @@ int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b
     if (c != 0) {
         return c;
     }
-    c = compare_wstring(a.title, b.title);
+    c = text_fold_compare(a.title, b.title);
     if (c != 0) {
         return c;
     }
@@ -108,7 +97,7 @@ int compare_track_sort_fields(const TrackSortFields& a, const TrackSortFields& b
     if (c != 0) {
         return c;
     }
-    return compare_wstring(a.exact_path, b.exact_path);
+    return text_fold_compare(a.exact_path, b.exact_path);
 }
 
 std::vector<uint32_t> sort_track_indices(const std::vector<TrackSortFields>& fields,

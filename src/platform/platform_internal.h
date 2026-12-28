@@ -8,7 +8,6 @@
 // Manual UTF-8 / UTF-16 / ANSI conversions (WideCharToMultiByte and friends).
 std::string lm_wide_to_utf8(const std::wstring& wide);
 std::wstring lm_utf8_to_wide(const std::string& utf8);
-std::string lm_wide_to_ansi(const std::wstring& wide);
 std::wstring lm_ansi_to_wide(const std::string& ansi);
 
 // Adds a \\?\ prefix for long absolute paths so Win32 file APIs keep working

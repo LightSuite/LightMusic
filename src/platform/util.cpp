@@ -37,6 +37,20 @@ bool create_one_dir(const std::wstring& path)
     return dir_exists_raw(path);
 }
 
+bool write_all_bytes(HANDLE file, const void* data, size_t size)
+{
+    const char* bytes = static_cast<const char*>(data);
+    size_t total = 0;
+    while (total < size) {
+        const DWORD want = static_cast<DWORD>(std::min<size_t>(size - total, 1u << 20));
+        DWORD wrote = 0;
+        if (!WriteFile(file, bytes + total, want, &wrote, nullptr) || wrote == 0)
+            return false;
+        total += wrote;
+    }
+    return true;
+}
+
 } // namespace
 
 uint64_t qpc_now_ms()
@@ -59,7 +73,7 @@ int64_t unix_now()
     return duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
 }
 
-std::wstring exe_dir()
+std::wstring exe_path()
 {
     std::vector<wchar_t> buf(1024);
     for (int attempt = 0; attempt < 4; ++attempt) {
@@ -67,10 +81,15 @@ std::wstring exe_dir()
         if (n == 0)
             return std::wstring();
         if (n < buf.size() - 1)
-            return parent_dir_of(std::wstring(buf.data(), n));
+            return std::wstring(buf.data(), n);
         buf.resize(buf.size() * 2);
     }
     return std::wstring();
+}
+
+std::wstring exe_dir()
+{
+    return parent_dir_of(exe_path());
 }
 
 void lm_set_dev_mode(bool dev)
@@ -147,6 +166,14 @@ std::wstring local_app_data_dir()
     if (!ensure_dir(dir))
         return std::wstring();
     return dir;
+}
+
+std::wstring platform_data_file(const wchar_t* name)
+{
+    const std::wstring dir = app_data_dir();
+    if (dir.empty())
+        return std::wstring();
+    return join_path(dir, name);
 }
 
 std::wstring file_name_of(const std::wstring& path)
@@ -297,18 +324,6 @@ std::wstring lm_utf8_to_wide(const std::string& utf8)
     return out;
 }
 
-std::string lm_wide_to_ansi(const std::wstring& wide)
-{
-    if (wide.empty())
-        return std::string();
-    int n = WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0)
-        return std::string();
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_ACP, 0, wide.data(), static_cast<int>(wide.size()), &out[0], n, nullptr, nullptr);
-    return out;
-}
-
 std::wstring lm_ansi_to_wide(const std::string& ansi)
 {
     if (ansi.empty())
@@ -392,17 +407,7 @@ bool lm_write_file_atomic(const std::wstring& path, const std::string& data)
     if (h == INVALID_HANDLE_VALUE)
         return false;
 
-    bool ok = true;
-    size_t total = 0;
-    while (total < data.size()) {
-        DWORD want = static_cast<DWORD>(std::min<size_t>(data.size() - total, 1u << 20));
-        DWORD wrote = 0;
-        if (!WriteFile(h, data.data() + total, want, &wrote, nullptr) || wrote == 0) {
-            ok = false;
-            break;
-        }
-        total += wrote;
-    }
+    bool ok = write_all_bytes(h, data.data(), data.size());
     if (ok && !FlushFileBuffers(h))
         ok = false;
     CloseHandle(h);
@@ -411,6 +416,33 @@ bool lm_write_file_atomic(const std::wstring& path, const std::string& data)
         return false;
     }
     if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool lm_write_file_atomic_bytes(const std::wstring& path, const void* data, size_t size)
+{
+    if (path.empty())
+        return false;
+    static std::atomic<unsigned long long> counter{ 0 };
+    const unsigned long long seq = counter.fetch_add(1);
+    wchar_t suffix[32];
+    swprintf(suffix, 32, L".dl%llu.tmp", seq);
+    const std::wstring tmp = path + suffix;
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE)
+        return false;
+    const bool ok = write_all_bytes(h, data, size);
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(tmp.c_str());
+        return false;
+    }
+    if (!MoveFileExW(tmp.c_str(), path.c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         DeleteFileW(tmp.c_str());
         return false;
     }

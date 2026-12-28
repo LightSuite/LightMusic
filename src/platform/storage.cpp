@@ -11,20 +11,11 @@
 
 namespace {
 
-bool data_file_path(const wchar_t* name, std::wstring& out)
-{
-    std::wstring dir = app_data_dir();
-    if (dir.empty())
-        return false;
-    out = join_path(dir, name);
-    return true;
-}
-
 bool load_text_file(const wchar_t* name, std::wstring& out)
 {
     out.clear();
-    std::wstring path;
-    if (!data_file_path(name, path))
+    const std::wstring path = platform_data_file(name);
+    if (path.empty())
         return false;
     std::string bytes;
     if (!lm_read_file_bytes(path, bytes))
@@ -40,8 +31,8 @@ bool load_text_file(const wchar_t* name, std::wstring& out)
 
 bool save_text_file(const wchar_t* name, const std::wstring& text)
 {
-    std::wstring path;
-    if (!data_file_path(name, path))
+    const std::wstring path = platform_data_file(name);
+    if (path.empty())
         return false;
     std::string bytes = lm_wide_to_utf8(text);
     return lm_write_file_atomic(path, bytes);
@@ -65,8 +56,8 @@ bool save_settings(const AppSettings& settings)
 
 bool load_library_cache(std::vector<Track>& out)
 {
-    std::wstring path;
-    if (!data_file_path(L"library.cache", path))
+    const std::wstring path = platform_data_file(L"library.cache");
+    if (path.empty())
         return false;
     std::string bytes;
     if (!lm_read_file_bytes(path, bytes))
@@ -80,8 +71,8 @@ bool load_library_cache(std::vector<Track>& out)
 
 bool save_library_cache(const std::vector<Track>& tracks)
 {
-    std::wstring path;
-    if (!data_file_path(L"library.cache", path))
+    const std::wstring path = platform_data_file(L"library.cache");
+    if (path.empty())
         return false;
     std::string bytes = serialize_library_cache(tracks);
     return lm_write_file_atomic(path, bytes);
