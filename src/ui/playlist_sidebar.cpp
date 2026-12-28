@@ -812,21 +812,21 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
             display_rows_.push_back(std::move(row));
         }
     }
-    if (autoplay_n > 0) {
-        // Autoplay recommendations: their own section below the user's
-        // queue (not the radio pending-theme "Up Next" list above).
-        DisplayRow autoplay_header;
-        autoplay_header.header = true;
-        autoplay_header.autoplay_header = true;
-        autoplay_header.label = autoplay_seed;
-        display_rows_.push_back(std::move(autoplay_header));
-        if (!autoplay_collapsed)
-            for (size_t i = 0; i < autoplay_n; ++i) {
-                DisplayRow row;
-                row.autoplay_index = static_cast<int>(i);
-                display_rows_.push_back(std::move(row));
-            }
-    }
+    // Autoplay recommendations: their own section below the user's queue
+    // (not the radio pending-theme "Up Next" list above). The toggle header
+    // stays in the playlist even with no recommendations loaded or autoplay
+    // switched off, so the control never disappears.
+    DisplayRow autoplay_header;
+    autoplay_header.header = true;
+    autoplay_header.autoplay_header = true;
+    autoplay_header.label = autoplay_seed;
+    display_rows_.push_back(std::move(autoplay_header));
+    if (!autoplay_collapsed)
+        for (size_t i = 0; i < autoplay_n; ++i) {
+            DisplayRow row;
+            row.autoplay_index = static_cast<int>(i);
+            display_rows_.push_back(std::move(row));
+        }
     first_row_ = std::clamp(first_row_, 0, max_first_row(n));
 }
 
@@ -1253,6 +1253,11 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
     const int count = static_cast<int>(model.queue_size());
     const int autoplay_n = static_cast<int>(model.autoplay_size());
     const int current = model.queue_current_index();
+    double queue_duration = 0.0;
+    for (int i = 0; i < count; ++i) {
+        if (const Track* track = model.queue_track(static_cast<size_t>(i)))
+            queue_duration += std::max(0.0, track->duration_sec);
+    }
 
     // Header: small uppercase title, count, Clear text button.
     {
@@ -1278,11 +1283,14 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
 
         std::wstring count_text =
             format_number(static_cast<uint64_t>(count)) + (count == 1 ? L" track" : L" tracks");
+        if (count > 0)
+            count_text += L" \u00B7 " + format_total_duration(queue_duration);
         if (autoplay_n > 0)
             count_text += L" \u00B7 " + format_number(static_cast<uint64_t>(autoplay_n)) +
                           L" recommended";
         RECT sr{ left, mid, text_right, header.bottom - S(5) };
         subtitle_rect_ = sr;
+        subtitle_text_ = count_text;
         if (sr.right - sr.left > S(28))
             canvas.text(fonts.small, count_text, sr, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
 

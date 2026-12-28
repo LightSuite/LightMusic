@@ -652,6 +652,33 @@ int App::find_visible_row_by_path(const std::wstring& path) const
     return -1;
 }
 
+namespace {
+HHOOK g_volume_wheel_hook = nullptr;
+App* g_volume_wheel_owner = nullptr;
+
+// Global Ctrl+Alt+mouse-wheel volume shortcut. Low-level mouse hooks are
+// dispatched on the installing UI thread; normal wheel events pass through
+// untouched and only the consumed shortcut combo changes volume.
+LRESULT CALLBACK volume_wheel_hook_proc(int code, WPARAM wparam, LPARAM lparam)
+{
+    if (code == HC_ACTION && wparam == WM_MOUSEWHEEL && g_volume_wheel_owner) {
+        const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+        if (info) {
+            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+            if (ctrl && alt) {
+                const int delta = static_cast<short>(HIWORD(info->mouseData));
+                if (delta != 0) {
+                    g_volume_wheel_owner->adjust_volume_by_wheel_delta(delta);
+                    return 1;
+                }
+            }
+        }
+    }
+    return CallNextHookEx(g_volume_wheel_hook, code, wparam, lparam);
+}
+} // namespace
+
 // ---------------------------------------------------------------------------
 // Startup / shutdown
 // ---------------------------------------------------------------------------
@@ -981,6 +1008,11 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
             RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);
             RegisterHotKey(hwnd, kHotkeyPrev, MOD_NOREPEAT, VK_MEDIA_PREV_TRACK);
         }
+        g_volume_wheel_owner = this;
+        g_volume_wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, volume_wheel_hook_proc,
+                                                GetModuleHandleW(nullptr), 0);
+        if (!g_volume_wheel_hook)
+            g_volume_wheel_owner = nullptr;
     }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
@@ -1006,6 +1038,11 @@ void App::shutdown()
             UnregisterHotKey(main_window_.hwnd(), kHotkeyPlayPause);
             UnregisterHotKey(main_window_.hwnd(), kHotkeyNext);
             UnregisterHotKey(main_window_.hwnd(), kHotkeyPrev);
+            if (g_volume_wheel_hook) {
+                UnhookWindowsHookEx(g_volume_wheel_hook);
+                g_volume_wheel_hook = nullptr;
+            }
+            g_volume_wheel_owner = nullptr;
             KillTimer(main_window_.hwnd(), kTickTimerId);
             if (tray_.added())
                 tray_.remove();
@@ -2459,6 +2496,8 @@ void App::recompute_view()
     const std::vector<Track>* tracks = &library_.tracks();
     if (view_mode_ == ViewMode::SavedPlaylist) {
         view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+        query.sort_column = saved_playlist_sort_column(saved_playlist_index_);
+        query.sort_descending = saved_playlist_sort_descending(saved_playlist_index_);
         playlist_library_.query(query, visible_);
         tracks = &playlist_library_.tracks();
     } else if (view_mode_ == ViewMode::YouTubePlaylist) {
@@ -4593,6 +4632,34 @@ void App::toggle_sort(int ui_column)
         main_window_.on_view_changed(true, false);
         return;
     }
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size())) {
+        int column = saved_playlist_sort_column(saved_playlist_index_);
+        bool descending = saved_playlist_sort_descending(saved_playlist_index_);
+        toggle_sort_state(column, descending, sort_column);
+        const std::wstring name =
+            saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+        bool updated = false;
+        for (SavedPlaylistSort& entry : settings_.saved_playlist_sorts) {
+            if (text_fold_equals(entry.name, name)) {
+                entry.column = column;
+                entry.descending = descending;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            SavedPlaylistSort entry;
+            entry.name = name;
+            entry.column = column;
+            entry.descending = descending;
+            settings_.saved_playlist_sorts.push_back(std::move(entry));
+        }
+        save_settings_now();
+        recompute_view();
+        main_window_.on_view_changed(true, false);
+        return;
+    }
     toggle_sort_state(settings_.sort_column, settings_.sort_descending, sort_column);
     save_settings_now();
     recompute_view();
@@ -5820,6 +5887,46 @@ std::wstring App::active_saved_playlist_name() const
     return std::wstring();
 }
 
+int App::saved_playlist_sort_column(int index) const
+{
+    if (index >= 0 && index < static_cast<int>(saved_playlists_.size())) {
+        const std::wstring& name = saved_playlists_[static_cast<size_t>(index)].name;
+        for (const SavedPlaylistSort& entry : settings_.saved_playlist_sorts) {
+            if (text_fold_equals(entry.name, name))
+                return std::clamp(entry.column, kSortColumnMin, kSortColumnMax);
+        }
+    }
+    return settings_.sort_column;
+}
+
+bool App::saved_playlist_sort_descending(int index) const
+{
+    if (index >= 0 && index < static_cast<int>(saved_playlists_.size())) {
+        const std::wstring& name = saved_playlists_[static_cast<size_t>(index)].name;
+        for (const SavedPlaylistSort& entry : settings_.saved_playlist_sorts) {
+            if (text_fold_equals(entry.name, name))
+                return entry.descending;
+        }
+    }
+    return settings_.sort_descending;
+}
+
+int App::active_saved_playlist_sort_column() const
+{
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
+        return saved_playlist_sort_column(saved_playlist_index_);
+    return settings_.sort_column;
+}
+
+bool App::active_saved_playlist_sort_descending() const
+{
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
+        return saved_playlist_sort_descending(saved_playlist_index_);
+    return settings_.sort_descending;
+}
+
 void App::sort_saved_playlists()
 {
     const std::vector<std::wstring>& order = settings_.saved_playlist_order;
@@ -5926,36 +6033,66 @@ int App::create_saved_playlist(const std::wstring& name)
     return find_saved_playlist(created_name);
 }
 
+std::wstring App::saved_playlist_rename_error(int index, const std::wstring& new_name) const
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return L"Playlist not found.";
+    if (text_fold_equals(saved_playlists_[static_cast<size_t>(index)].name, kLikedSongsName))
+        return L"Liked Songs cannot be renamed.";
+    if (trim_ws(new_name).empty())
+        return L"Enter a name.";
+    const std::wstring normalized = normalize_playlist_name(new_name);
+    for (size_t i = 0; i < saved_playlists_.size(); ++i) {
+        if (static_cast<int>(i) == index)
+            continue;
+        if (text_fold_equals(saved_playlists_[i].name, normalized))
+            return L"A playlist named \"" + normalized + L"\" already exists.";
+    }
+    return std::wstring();
+}
+
 bool App::rename_saved_playlist(int index, const std::wstring& new_name)
 {
     if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
         return false;
     if (text_fold_equals(saved_playlists_[static_cast<size_t>(index)].name, kLikedSongsName))
         return false;
-    std::vector<std::wstring> others;
-    others.reserve(saved_playlists_.size());
-    for (size_t i = 0; i < saved_playlists_.size(); ++i) {
-        if (static_cast<int>(i) != index)
-            others.push_back(saved_playlists_[i].name);
-    }
-    const std::wstring unique = make_unique_playlist_name(others, new_name);
+    if (trim_ws(new_name).empty())
+        return false;
+    const std::wstring unique = normalize_playlist_name(new_name);
     const std::wstring old_name = saved_playlists_[static_cast<size_t>(index)].name;
-    if (unique == old_name)
+    if (text_fold_equals(unique, old_name))
         return true;
+    if (!saved_playlist_rename_error(index, new_name).empty())
+        return false;
     if (!rename_playlist(old_name, unique, saved_playlists_[static_cast<size_t>(index)].tracks))
         return false;
 
     const std::wstring active_name = active_saved_playlist_name();
     saved_playlists_[static_cast<size_t>(index)].name = unique;
-    bool order_changed = false;
+    bool settings_changed = false;
     for (std::wstring& entry : settings_.saved_playlist_order) {
         if (text_fold_equals(entry, old_name)) {
             entry = unique;
-            order_changed = true;
+            settings_changed = true;
             break;
         }
     }
-    if (order_changed)
+    for (SavedPlaylistSort& entry : settings_.saved_playlist_sorts) {
+        if (text_fold_equals(entry.name, old_name)) {
+            entry.name = unique;
+            settings_changed = true;
+            break;
+        }
+    }
+    if (has_queue_origin_ && queue_origin_view_.kind == TabViewKind::SavedPlaylist &&
+        queue_origin_view_.playlist_index == index) {
+        queue_origin_view_.title = unique;
+        if (text_fold_equals(queue_title_, old_name))
+            queue_title_ = unique;
+        save_session_now();
+    }
+    if (settings_changed)
         save_settings_now();
     sort_saved_playlists();
     if (view_mode_ == ViewMode::SavedPlaylist) {
@@ -5972,6 +6109,40 @@ bool App::rename_saved_playlist(int index, const std::wstring& new_name)
     }
     main_window_.on_saved_playlists_changed();
     return true;
+}
+
+int App::duplicate_saved_playlist(int index)
+{
+    if (index < 0 || index >= static_cast<int>(saved_playlists_.size()))
+        return -1;
+    const SavedPlaylist& source = saved_playlists_[static_cast<size_t>(index)];
+    if (text_fold_equals(source.name, kLikedSongsName))
+        return -1;
+    std::vector<std::wstring> existing;
+    existing.reserve(saved_playlists_.size());
+    for (const SavedPlaylist& playlist : saved_playlists_)
+        existing.push_back(playlist.name);
+    SavedPlaylist copy;
+    copy.name = make_unique_playlist_name(existing, L"Copy of " + source.name);
+    copy.tracks = source.tracks;
+    const std::wstring created_name = copy.name;
+    if (!save_playlist(copy.name, copy.tracks))
+        return -1;
+    const std::wstring active_name = active_saved_playlist_name();
+    saved_playlists_.push_back(std::move(copy));
+    if (!settings_.saved_playlist_order.empty()) {
+        settings_.saved_playlist_order.push_back(created_name);
+        save_settings_now();
+    }
+    sort_saved_playlists();
+    if (view_mode_ == ViewMode::SavedPlaylist) {
+        saved_playlist_index_ =
+            active_name.empty() ? -1 : find_saved_playlist(active_name);
+        if (saved_playlist_index_ >= 0)
+            view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
+    }
+    main_window_.on_saved_playlists_changed();
+    return find_saved_playlist(created_name);
 }
 
 int App::delete_saved_playlists(const std::vector<int>& indices)
@@ -6017,6 +6188,9 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
         has_queue_origin_ = false;
         queue_origin_view_ = TabViewMemory{};
         queue_origin_selection_ = SidebarSelection{};
+        // The queue and playback stay intact; only the origin label is gone.
+        if (main_window_.hwnd())
+            main_window_.on_queue_changed();
     } else if (origin_shift > 0) {
         queue_origin_view_.playlist_index -= origin_shift;
     }
@@ -6034,7 +6208,19 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
                            return false;
                        }),
         order.end());
-    if (order.size() != before_order)
+    auto& sorts = settings_.saved_playlist_sorts;
+    const size_t before_sorts = sorts.size();
+    sorts.erase(
+        std::remove_if(sorts.begin(), sorts.end(),
+                       [&removed_names](const SavedPlaylistSort& entry) {
+                           for (const std::wstring& removed : removed_names) {
+                               if (text_fold_equals(entry.name, removed))
+                                   return true;
+                           }
+                           return false;
+                       }),
+        sorts.end());
+    if (order.size() != before_order || sorts.size() != before_sorts)
         save_settings_now();
 
     if (view_mode_ == ViewMode::SavedPlaylist) {
@@ -7755,6 +7941,16 @@ void App::set_volume(int volume, bool save)
     if (save)
         save_settings_now();
     main_window_.invalidate_transport();
+}
+
+void App::adjust_volume_by_wheel_delta(int wheel_delta)
+{
+    const int old = settings_.volume;
+    const int next = volume_after_wheel_delta(old, wheel_delta);
+    if (next == old)
+        return;
+    set_volume(next, true);
+    main_window_.show_volume_indicator();
 }
 
 void App::toggle_mute()

@@ -748,6 +748,10 @@ void test_formatting()
     CHECK_EQ(format_duration(60.0), std::wstring(L"1:00"));
     CHECK_EQ(format_duration(3723.0), std::wstring(L"1:02:03"));
     CHECK_EQ(format_duration(36000.0), std::wstring(L"10:00:00"));
+    CHECK_EQ(format_total_duration(0.0), std::wstring(L"0s"));
+    CHECK_EQ(format_total_duration(42.4), std::wstring(L"42s"));
+    CHECK_EQ(format_total_duration(312.0), std::wstring(L"5m 12s"));
+    CHECK_EQ(format_total_duration(3720.0), std::wstring(L"1h 2m"));
 
     CHECK_EQ(format_number(0), std::wstring(L"0"));
     CHECK_EQ(format_number(999), std::wstring(L"999"));
@@ -1011,6 +1015,7 @@ void test_settings()
     s.youtube_song_search_visible_columns = 0x7u;
     s.youtube_song_search_column_widths = {40, 240, 150, 60, 58, 56, 72, 72, 200};
     s.saved_playlist_order = {L"Road Trip", L"Liked Songs", L"Jazz"};
+    s.saved_playlist_sorts = { { L"Road Trip", 2, true }, { L"Jazz", 4, false } };
     const std::wstring ini = settings_to_ini(s);
     CHECK(ini.find(L"root=C:\\M\u00FAsica") != std::wstring::npos);
     const AppSettings back = settings_from_ini(ini);
@@ -1037,6 +1042,14 @@ void test_settings()
     CHECK_EQ(back.youtube_song_search_visible_columns, uint32_t{0x7});
     CHECK(back.youtube_song_search_column_widths == s.youtube_song_search_column_widths);
     CHECK(back.saved_playlist_order == s.saved_playlist_order);
+    CHECK_EQ(back.saved_playlist_sorts.size(), static_cast<size_t>(2));
+    CHECK(back.saved_playlist_sorts.size() == 2 &&
+          back.saved_playlist_sorts[0].name == L"Road Trip" &&
+          back.saved_playlist_sorts[0].column == 2 &&
+          back.saved_playlist_sorts[0].descending &&
+          back.saved_playlist_sorts[1].name == L"Jazz" &&
+          back.saved_playlist_sorts[1].column == 4 &&
+          !back.saved_playlist_sorts[1].descending);
     CHECK_EQ(AppSettings{}.youtube_song_search_visible_columns, kYouTubeSongSearchColumnsDefault);
     CHECK_EQ(settings_from_ini(L"youtube_song_search_visible_columns=256\n")
                  .youtube_song_search_visible_columns,
@@ -1107,6 +1120,12 @@ void test_settings()
     const AppSettings c4 = settings_from_ini(L"");
     CHECK_EQ(c4.volume, 80);
     CHECK_EQ(c4.window_w, 1120);
+    CHECK_EQ(volume_after_wheel_delta(50, 120), 55);
+    CHECK_EQ(volume_after_wheel_delta(50, -120), 45);
+    CHECK_EQ(volume_after_wheel_delta(50, 1), 55);
+    CHECK_EQ(volume_after_wheel_delta(98, 120), 100);
+    CHECK_EQ(volume_after_wheel_delta(2, -120), 0);
+    CHECK_EQ(volume_after_wheel_delta(50, 0), 50);
 
     CHECK(def.shortcut_start_menu);
     CHECK(def.shortcut_desktop);

@@ -1,5 +1,8 @@
 #include "format.h"
 
+#include <cmath>
+#include <cwchar>
+
 namespace {
 
 void append_uint(std::wstring& out, uint64_t value)
@@ -81,6 +84,22 @@ void format_duration_buf(double seconds, wchar_t* out, size_t size)
     std::wstring text;
     format_duration_into(seconds, text);
     copy_to_buffer(text, out, size);
+}
+
+std::wstring format_total_duration(double seconds)
+{
+    const long total = static_cast<long>(std::llround(seconds > 0.0 ? seconds : 0.0));
+    const long h = total / 3600;
+    const long m = (total % 3600) / 60;
+    const long s = total % 60;
+    wchar_t buf[64];
+    if (h > 0)
+        std::swprintf(buf, 64, L"%ldh %ldm", h, m);
+    else if (m > 0)
+        std::swprintf(buf, 64, L"%ldm %lds", m, s);
+    else
+        std::swprintf(buf, 64, L"%lds", s);
+    return std::wstring(buf);
 }
 
 std::wstring format_number(uint64_t value)

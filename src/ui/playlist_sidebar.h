@@ -96,6 +96,7 @@ public:
     RECT header_action_rect() const { return header_action_rect_; }
     RECT title_rect() const { return title_rect_; }
     RECT subtitle_rect() const { return subtitle_rect_; }
+    const std::wstring& subtitle_text() const { return subtitle_text_; }
     // Full-mode column visibility (one bit per FullColumn), driven by the
     // shared visible_columns setting; hidden columns collapse to zero width.
     void set_columns_mask(uint32_t mask);
@@ -214,6 +215,7 @@ private:
     RECT header_action_rect_{};
     mutable RECT title_rect_{};
     mutable RECT subtitle_rect_{};
+    mutable std::wstring subtitle_text_;
     std::wstring header_action_label_;
     std::wstring queue_title_;
     RECT columns_rect_{};

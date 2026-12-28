@@ -69,6 +69,7 @@ struct SidebarHit {
     SmartGroupKind smart_kind = SmartGroupKind::Artist;
     size_t smart_index = 0;
     bool chevron = false;
+    bool on_name = false; // playlist rows: point lies on the name label
     RECT rect{};
     // LastSearch only: 0 = YouTube songs, 1 = YouTube playlists, 2 = radio.
     int last_source = 0;

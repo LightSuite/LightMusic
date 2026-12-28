@@ -485,6 +485,9 @@ public:
     // Flushes the queue session to disk (used after a seek drag completes).
     void persist_session();
     void set_volume(int volume, bool save);
+    // Ctrl+Alt+mouse-wheel global volume shortcut: positive delta raises,
+    // negative lowers; saves settings and shows the transport indicator.
+    void adjust_volume_by_wheel_delta(int wheel_delta);
     void toggle_mute();
     void toggle_shuffle();
     void cycle_repeat();
@@ -504,9 +507,18 @@ public:
     void import_saved_playlist_dialog();
     void export_saved_playlist_dialog(int index);
     void export_current_playlist_dialog();
+    // Empty when new_name is a valid rename (non-empty, not a duplicate of
+    // another saved playlist); otherwise the user-facing error message.
+    std::wstring saved_playlist_rename_error(int index, const std::wstring& new_name) const;
     bool rename_saved_playlist(int index, const std::wstring& new_name);
+    // Copies tracks into "Copy of <name>" (uniquified); returns new index or -1.
+    int duplicate_saved_playlist(int index);
     bool delete_saved_playlist(int index);
     int delete_saved_playlists(const std::vector<int>& indices);
+    int saved_playlist_sort_column(int index) const;
+    bool saved_playlist_sort_descending(int index) const;
+    int active_saved_playlist_sort_column() const;
+    bool active_saved_playlist_sort_descending() const;
     // Appends tracks in order, skipping paths already in the playlist.
     // Returns the number of tracks added.
     int add_tracks_to_saved_playlist(int index, const std::vector<Track>& tracks);

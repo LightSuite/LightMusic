@@ -4,6 +4,8 @@
 
 namespace {
 
+PromptTextTestHook g_prompt_text_test_hook = nullptr;
+
 std::wstring action_verb_from_title(const std::wstring& title)
 {
     size_t end = title.find(L' ');
@@ -15,14 +17,21 @@ std::wstring action_verb_from_title(const std::wstring& title)
 
 } // namespace
 
+void set_prompt_text_test_hook(PromptTextTestHook hook)
+{
+    g_prompt_text_test_hook = hook;
+}
+
 bool prompt_text(HWND owner, const Theme& theme, const std::wstring& title,
                  const std::wstring& label, const std::wstring& initial,
                  const std::wstring& ok_label, std::wstring& out_text, size_t max_chars,
-                 bool label_as_placeholder)
+                 bool label_as_placeholder, const PromptTextValidator& validate)
 {
+    if (g_prompt_text_test_hook)
+        return g_prompt_text_test_hook(title, label, initial, out_text, validate);
     const std::wstring placeholder = label_as_placeholder ? label : L"";
     return dialog_prompt(owner, theme, title, label, placeholder, initial, ok_label, false,
-                         label_as_placeholder, out_text, max_chars);
+                         label_as_placeholder, out_text, max_chars, validate);
 }
 
 bool confirm_dialog(HWND owner, const Theme& theme, const std::wstring& title,

@@ -240,6 +240,14 @@ std::wstring settings_to_ini(const AppSettings& settings)
         if (!name.empty())
             line(L"saved_playlist_order", name);
     }
+    for (const SavedPlaylistSort& sort : settings.saved_playlist_sorts) {
+        if (sort.name.empty())
+            continue;
+        const int column = std::clamp(sort.column, kSortColumnMin, kSortColumnMax);
+        line(L"saved_playlist_sort",
+             sort.name + L"\t" + std::to_wstring(column) + L"\t" +
+                 (sort.descending ? L"1" : L"0"));
+    }
     for (const UserRadio& radio : settings.user_radios) {
         if (radio.name.empty() || radio.url.empty())
             continue;
@@ -457,6 +465,25 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"saved_playlist_order") {
             if (!value.empty())
                 settings.saved_playlist_order.push_back(value);
+        } else if (key == L"saved_playlist_sort") {
+            const size_t tab1 = value.find(L'\t');
+            const size_t tab2 = tab1 == std::wstring::npos ? std::wstring::npos
+                                                           : value.find(L'\t', tab1 + 1);
+            if (tab1 != std::wstring::npos && tab2 != std::wstring::npos) {
+                SavedPlaylistSort entry;
+                entry.name = trim_ws(value.substr(0, tab1));
+                long long column = 0;
+                if (!entry.name.empty() &&
+                    parse_int(trim_ws(value.substr(tab1 + 1, tab2 - tab1 - 1)), column) &&
+                    fits_int(column)) {
+                    entry.column = std::clamp(static_cast<int>(column), kSortColumnMin,
+                                              kSortColumnMax);
+                    bool parsed = false;
+                    entry.descending =
+                        parse_bool(trim_ws(value.substr(tab2 + 1)), parsed) ? parsed : false;
+                    settings.saved_playlist_sorts.push_back(std::move(entry));
+                }
+            }
         } else if (key == L"radio") {
             const size_t tab1 = value.find(L'\t');
             const size_t tab2 = tab1 == std::wstring::npos ? std::wstring::npos

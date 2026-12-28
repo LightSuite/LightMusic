@@ -1448,12 +1448,22 @@ void SourceSidebar::ensure_visible()
         rebuild();
         return;
     }
+    // Painted rows start at rows_top + H(2) (see rebuild), while rows_[i].rect
+    // stores content coordinates from rows_top + H(8). Recompute using the
+    // painted content top so a fully visible last row never triggers a
+    // spurious one-row scroll on click/play.
+    auto H = [this](int v) {
+        return MulDiv(static_cast<int>(std::lround(v * font_scale_)), dpi_, 96);
+    };
+    const int content_top = static_cast<int>(bounds_.top) + tabs_total_height() + H(2);
     for (int guard = 0; guard <= static_cast<int>(rows_.size()); ++guard) {
         rebuild();
         if (idx >= static_cast<int>(rows_.size()))
             return;
-        const int actual_top = rows_[idx].rect.top - scroll_offset_;
-        const int actual_bottom = rows_[idx].rect.bottom - scroll_offset_;
+        int actual_top = content_top;
+        for (int i = first_row_; i < idx && i < static_cast<int>(rows_.size()); ++i)
+            actual_top += rows_[i].rect.bottom - rows_[i].rect.top;
+        const int actual_bottom = actual_top + (rows_[idx].rect.bottom - rows_[idx].rect.top);
         if (actual_bottom <= bounds_.bottom && actual_top >= bounds_.top)
             return;
         if (first_row_ >= idx || first_row_ >= max_first_row_)
@@ -1659,6 +1669,8 @@ SidebarHit SourceSidebar::hit_test(POINT pt) const
                 hit.kind = SidebarHit::Playlist;
                 hit.playlist = row.playlist;
                 hit.rect = row.rect;
+                hit.on_name = pt.x >= row.rect.left + S(62) &&
+                              pt.x < row.rect.right - S(66);
                 return hit;
             }
             break;

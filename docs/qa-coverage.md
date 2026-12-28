@@ -9,7 +9,7 @@ Harness legend (all windowless, tests exe, fake in-memory state,
 DEV mode set first, output under gitignored `build\qa\`):
 
 - `ux:<check>` - `LightMusic-tests.exe --qa-ux build\qa\final-ux`
-  (298 checks, 103/53/43/43/56, `QA_DONE failures=0`, one PNG per step).
+  (321 checks, 103/53/43/51/71, `QA_DONE failures=0`, one PNG per step).
 - `clicks:<check>` - `LightMusic-tests.exe --qa-clicks build\qa\clicks`
   (55 PASS, `QA_DONE failures=0`).
 - `rmain:<case>` - `--render-main build\qa\renders` (12 cases x 4 variants
@@ -20,7 +20,7 @@ DEV mode set first, output under gitignored `build\qa\`):
   library-liked-paused-narrow).
 - `rdlg:<case>` - `--render-dialogs build\qa\renders` (5 cases x 4 = 20 PNG).
 - `rtray:<case>` - `--render-tray build\qa\renders` (11 cases x 4 = 44 PNG).
-- `unit:` - pure logic tests in `LightMusic-tests.exe` (3393 checks).
+- `unit:` - pure logic tests in `LightMusic-tests.exe` (3445 checks).
 
 Status values: **tested** (a harness item drives the real handler/painter
 and asserts state or pixels), **fails** (known defect), **NC** (not
@@ -95,14 +95,14 @@ possible but not written yet).
 | Other headers / tabs have no menu | `show_sidebar_menu` | tested `ux:A.sidebar_*_no_menu` (7) |
 | `+` buttons (playlists / YouTube / folders / radio add) | `SidebarHit::PlaylistsAdd/YouTubeAdd/AddFolder/RadioAdd` | tested menus `ux:D.sidebar_playlists_add_menu`, `D.sidebar_youtube_add_menu`; dialogs = **NC** (prompt/native) |
 | All Tracks / Liked Songs / SmartList (Artists/Albums/Genres) rows | `Row::AllTracks`, `Row::PlaylistRow` (liked), `Row::SmartListRow` | tested `ux:A.sidebar_playlist_left_click_opens`, `A.sidebar_all_tracks_*`, `A.sidebar_smart_list_dblclick_plays_group_origin`, `clicks:step7..9` |
-| Saved playlist rows (click / dblclick / right-click / Play-AddQueue) | `Row::PlaylistRow`, `show_saved_playlist_row_menu` | tested `ux:A.sidebar_playlist_*`, `D.sidebar_playlist_add_to_queue_action`, `ux:A.yt_sidebar_*`; menus exact models `ux:D.sidebar_*` |
+| Saved playlist rows (click / dblclick name rename / dblclick off-name play / F2 rename / right-click / Duplicate / Delete) | `Row::PlaylistRow`, `SidebarHit::on_name`, `show_saved_playlist_row_menu`, `duplicate_saved_playlist` | tested `ux:A.sidebar_playlist_*`, `D.saved_playlist_rename_f2_dblclick_validates`, `D.saved_playlist_duplicate_copies_tracks`, `D.saved_playlist_delete_origin_keeps_playback_queue`, `D.sidebar_playlist_add_to_queue_action`; parse/sort persistence unit `test_core` |
 | Playlist drag-reorder + drop line + grip | `DRAG_SIDEBAR_PLAYLIST` | **pending** (unit order move tested; real drag pixels not asserted) |
 | Playlist batch Ctrl/Shift + Delete confirm | `sidebar_playlist_multi_selection`, `delete_sidebar_playlist_selection` | **pending** (logic in app untested in flows; confirm dialog = NC) |
 | Folder root/child rows + chevron + folder batch | `Row::RootRow/ChildRow` | tested `ux:A.sidebar_folder_*`, `clicks:step10_sidebar_root_chevron`, `ux:D.sidebar_folder_root_menu`, `ux:D.go_origin_folder`; batch menu = **pending** |
 | Radio Liked Radios row / country-group / station rows / RECENT | `RadioUser`, `RadioDefault`, `LastSearchRow` | tested `ux:A.radio_sidebar_*`, `D.go_origin_liked_radios`, `B.radio_*` |
 | YouTube Liked Songs / saved playlist / FAVS subgroup rows / RECENT | `YouTubePlaylistRow`, `LastSearchRow` | tested `ux:A.yt_sidebar_*`, `B.yt_*`, `D.go_origin_youtube_*` |
 | Current-row marker on playing source / queue origin (accent rail/tinted row, header accent label, narrow width, static) | `paint()` | tested `ux:B.local_origin_left_bars_row`, `B.local_playing_source_marker`, `B.local_non_marked_row_no_bars`, `B.local_narrow_sidebar_left_bars_no_overlap`, `B.local_marker_static_phase`, `B.local_paused_markers_survive`, `B.origin_left_bars_collapsed_section_header`, `B.origin_left_bars_row_after_expand`, `B.yt_origin_left_bars_row`, `B.yt_favs_origin_expanded_row`, `B.restored_origin_header_even_stopped`; renders `main_library*-narrow*` (rail accent, zero right-edge accent, label ink) |
-| Sidebar scrollbar / wheel | `scroll_rows`, `scrollbar::paint` | tested via `find_sidebar` scrolling in flows; thumb drag **pending** |
+| Sidebar scrollbar / wheel | `scroll_rows`, `ensure_visible`, `scrollbar::paint` | tested `ux:E.sidebar_last_visible_click_keeps_scroll`, `ux:B` origin probes; thumb drag **pending** |
 | Drag a track onto sidebar playlist (drop target) | `on_files_dropped` / `DropTargetKind` | **NC** (WM_DROPFILES / OLE drop) |
 
 ### 1.6 Right queue sidebar (compact) and Player queue (full) (`src\ui\playlist_sidebar.cpp`)
@@ -110,7 +110,7 @@ possible but not written yet).
 | Control | Code | Status |
 |---|---|---|
 | Header title click → restore origin view + reveal | `title_rect()`, `on_mouse_down` | tested `ux:D.*` navigation (via Go to origin same restore path); direct title click = **pending** (no dedicated check) |
-| Header title (line 1) + counts subtitle `X tracks · Y recommended` (line 2) | `paint()` header, `subtitle_rect()` | tested `ux:E.queue_header_counts_subtitle_second_line`, renders `rmain:recommended-on/off`, `rmain:player-*` |
+| Header title (line 1) + counts/duration subtitle `X tracks · total duration · Y recommended` (line 2) | `paint()` header, `subtitle_rect()`, `subtitle_text()` | tested `ux:E.queue_header_counts_subtitle_second_line`, `D.saved_playlist_header_subtitle_count_duration`, renders `rmain:recommended-on/off`, `rmain:player-*` |
 | `Save Playlist` header action (YouTube preview) | `header_action_rect`, `ID_SAVE_YOUTUBE_PREVIEW` | tested `ux:A.yt_playlist_search_unsaved_preview` (label/rect), click save = **pending** (unit save_youtube_preview) |
 | `Clear` button (and 32px reserve in Player mode for the gear) | `clear_rect`, `ID_CLEAR_PLAYLIST` | tested `ux:E.clear_queue_resets_origin`, `ux:B.gear_player_queue_header_far_right`, `B.gear_player_min_size`, `clicks:step12_queue_clear` |
 | Queue rows click / double-click jump / drag reorder | `PlaylistHit::Row`, `DRAG_PLAYLIST_ROW` | tested `clicks:step12_queue_*`, `ux:D.queue_row_*` |
@@ -160,7 +160,7 @@ possible but not written yet).
 | Now-playing radio | same | tested `ux:D.now_playing_radio_menu`, `D.go_origin_radio_search_single`, `D.go_origin_radio_group`, `D.go_origin_liked_radios`, `D.go_origin_radio_search_stale_query_hidden` |
 | Queue row local / YouTube / radio | `show_playlist_menu` | tested `ux:D.queue_row_local_menu`, `D.queue_row_local_liked_label_dynamic`, `D.queue_row_youtube_menu`, `D.queue_row_radio_menu`, `D.go_origin_queue_row_menu` |
 | Radio row / station | `show_radio_row_menu` | tested `ux:A.radio_sidebar_station_rclick_menu`, `A.radio_group_station_rclick_menu`, `A.radio_search_rclick_menu`, `D.radio_row_menu_liked_dynamic` |
-| Sidebar saved playlist / Liked system row | `show_saved_playlist_row_menu` | tested `ux:A.sidebar_liked_rclick_menu`, `A.sidebar_playlist_rclick_no_nav_menu`, `D.sidebar_*` |
+| Sidebar saved playlist / Liked system row | `show_saved_playlist_row_menu` | tested `ux:A.sidebar_liked_rclick_menu`, `A.sidebar_playlist_rclick_no_nav_menu`, `D.saved_playlist_duplicate_copies_tracks`, `D.sidebar_*` |
 | Sidebar YouTube playlist | `show_youtube_playlist_menu` | tested `ux:A.yt_sidebar_saved/local/liked_rclick_menu` |
 | Sidebar folder root | `show_sidebar_menu` | tested `ux:A.sidebar_folder_rclick_no_nav_menu`, `D.sidebar_folder_root_menu` |
 | Sidebar All Tracks | `show_sidebar_menu` | tested `ux:A.sidebar_all_tracks_rclick_menu_no_nav`, `A.sidebar_all_tracks_context_play_whole_library_origin` |
@@ -176,7 +176,7 @@ possible but not written yet).
 | Dialog | Code | Status |
 |---|---|---|
 | Options dialog (Appearance/theme, playback, autoplay, fade, columns, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, zoom-min; text guard + dependent edit asserts); interactive clicks = **NC** (modal window loop) |
-| Playlist prompt (New/Rename text entry, long-name fit) | `playlist_prompt.cpp` | **NC** (modal EDIT window; `layout_prompt` long-name rule covered by unit/greppable code? pending render) |
+| Playlist prompt (New/Rename text entry, long-name fit, empty/duplicate validation) | `playlist_prompt.cpp`, `saved_playlist_rename_error` | modal window **NC**; validation tested `ux:D.saved_playlist_rename_f2_dblclick_validates` (prompt hook + unit error paths) |
 | Confirm dialog (delete playlist/track) | `playlist_prompt.cpp` confirm | **NC** (modal) |
 | Playlist picker popover (multi-select, New playlist, Cancel/Done) | `playlist_picker.cpp` | **NC** (modal popover window) |
 | Add Folder / Import M3U8 / Export M3U8 native dialogs | `app.cpp` IFileOpen/SaveDialog | **NC** (shell COM dialogs) |
@@ -205,9 +205,11 @@ possible but not written yet).
 | Backspace | edit search text | tested `clicks:step19_search_local` filtered |
 | Alt+Left / Alt+Right | history back/forward | tested `ux:C.history_alt_left_restores_scroll_selection`, `C.history_alt_right_forward` |
 | Ctrl+Shift+L | toggle Like/Unlike on the current local/YouTube/radio track from any view; updates row check, transport, tray and both menus without stopping playback | tested `ux:D.like_shortcut_local_toggles_ui_without_stopping`, `D.like_shortcut_radio_unlike_keeps_playback` |
+| F2 | rename the selected saved playlist in the sidebar (validated prompt) | tested `ux:D.saved_playlist_rename_f2_dblclick_validates` |
 | Mouse XBUTTON1/2 (side buttons) | history back/forward | tested `ux:C.history_side_button_back`, `C.history_side_button_forward` (handler-level, real WM_XBUTTON = NC) |
 | Typing characters (`WM_CHAR`) | search text | tested `clicks:step19_search_local` (synthetic on_char/edit path) |
-| Global / media hotkeys | none registered in code (app-level only) | n/a |
+| Queue Recommended section (toggle header stays for non-empty playlists, collapse/expand, counts) | `sync_rows`, `PlaylistHit::AutoplayHeader/AutoplaySwitch` | tested `ux:E.autoplay_section_rows_and_header`, `E.autoplay_collapse_header_only_persisted`, `E.autoplay_header_stays_without_recs`, `E.autoplay_collapsed_transport_controls`; renders `rmain:recommended-*` |
+| Global multimedia hotkeys (play/pause/next/prev) + Ctrl+Alt+mouse-wheel volume (PRODUCTION only; DEV wall blocks) | `RegisterHotKey`, `SetWindowsHookEx(WH_MOUSE_LL)`, `volume_after_wheel_delta` | volume math `unit:`; real global mouse hook = **NC** (not live-injected) |
 | Real OS keyboard delivery / IME / focus | - | **NC** (synthetic input forbidden windowless) |
 
 ## 6. Setup / uninstaller (`src\setup\setup.cpp`, `LightMusicSetup.exe`)

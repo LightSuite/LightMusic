@@ -223,6 +223,7 @@ struct ModalState {
     std::wstring action_label;
     std::wstring error_text;
     std::wstring* out = nullptr;
+    DialogPromptValidator validator;
     bool destructive = false;
     bool label_as_placeholder = false;
     std::vector<std::wstring> message_lines;
@@ -411,6 +412,17 @@ void modal_try_confirm(ModalState* s)
             s->focus_id = FocusEdit;
             InvalidateRect(s->hwnd, nullptr, FALSE);
             return;
+        }
+        if (s->validator) {
+            const std::wstring error = s->validator(value);
+            if (!error.empty()) {
+                modal_set_error(s, error);
+                if (s->edit)
+                    SetFocus(s->edit);
+                s->focus_id = FocusEdit;
+                InvalidateRect(s->hwnd, nullptr, FALSE);
+                return;
+            }
         }
         if (s->out)
             *s->out = value;
@@ -797,7 +809,7 @@ bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
                    const std::wstring& label, const std::wstring& placeholder,
                    const std::wstring& initial, const std::wstring& action_label,
                    bool destructive, bool label_as_placeholder, std::wstring& out_text,
-                   size_t max_chars)
+                   size_t max_chars, const DialogPromptValidator& validate)
 {
     (void)max_chars;
     ModalState state;
@@ -812,6 +824,7 @@ bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
     state.initial = initial;
     state.action_label = action_label.empty() ? L"Save" : action_label;
     state.destructive = destructive;
+    state.validator = validate;
     std::wstring value;
     state.out = &value;
     if (!run_modal(state))

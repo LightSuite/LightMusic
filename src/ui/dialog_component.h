@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -61,11 +62,12 @@ void restore_owner_focus(HWND owner, HWND prev_focus);
 } // namespace dialogui
 
 // Full shared modal dialogs (owner-modal popup, centered on owner).
+using DialogPromptValidator = std::function<std::wstring(const std::wstring& value)>;
 bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
                    const std::wstring& label, const std::wstring& placeholder,
                    const std::wstring& initial, const std::wstring& action_label,
                    bool destructive, bool label_as_placeholder, std::wstring& out_text,
-                   size_t max_chars = 80);
+                   size_t max_chars = 80, const DialogPromptValidator& validate = {});
 bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title,
                     const std::wstring& message, const std::wstring& action_label,
                     bool destructive = true);

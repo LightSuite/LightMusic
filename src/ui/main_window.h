@@ -107,6 +107,7 @@ public:
     void on_player_mode_changed();
     void invalidate_all();
     void invalidate_transport();
+    void show_volume_indicator();
     void invalidate_transport_progress();
     void invalidate_toolbar(bool relayout = true);
     void invalidate_caption();
@@ -297,6 +298,7 @@ private:
     void open_playlist_picker(const Track& track, POINT screen_anchor,
                               bool open_above_right = false);
     void prompt_new_saved_playlist();
+    void prompt_rename_saved_playlist(int index);
     void prompt_add_user_radio();
     void prompt_add_youtube_playlist();
     void show_youtube_add_menu(POINT screen_pt);

@@ -42,6 +42,7 @@
 #undef private
 
 #include "platform/util.h"
+#include "playlist_prompt.h"
 #include "render_guard.h"
 #include "themed_menu.h"
 #include "tray_panel.h"
@@ -285,9 +286,10 @@ QaRectStats qa_rect_stats(MainWindow& mw, const RECT& area, COLORREF accent_colo
             const uint8_t* px = row + static_cast<size_t>(x) * 4;
             if (std::abs(px[2] - br) + std::abs(px[1] - bg_g) + std::abs(px[0] - bg_b) > 24)
                 ++ink;
-            // Strict accent match (solid EQ-bars pixels): loose tolerance picks
-            // up anti-aliased label/count text blends in the light theme.
-            if (std::abs(px[2] - ar) + std::abs(px[1] - ag) + std::abs(px[0] - ab) <= 16)
+            // Strict accent match (solid EQ-bars pixels): the threshold must
+            // stay well below anti-aliased label/count text blends, whose
+            // distance to the accent depends on the live Windows accent hue.
+            if (std::abs(px[2] - ar) + std::abs(px[1] - ag) + std::abs(px[0] - ab) <= 8)
                 ++accent;
         }
     }
@@ -485,6 +487,29 @@ void ensure_all_fake_youtube_cached()
 std::vector<ThemedMenuSpec> g_menu;
 std::wstring g_pick_text;
 bool g_pick_active = false;
+
+std::wstring g_prompt_title;
+std::wstring g_prompt_initial;
+std::wstring g_prompt_result;
+std::wstring g_prompt_empty_error;
+std::wstring g_prompt_duplicate_error;
+bool g_prompt_accept = false;
+
+bool prompt_text_test_hook(const std::wstring& title, const std::wstring& label,
+                           const std::wstring& initial, std::wstring& out_text,
+                           const PromptTextValidator& validate)
+{
+    (void)label;
+    g_prompt_title = title;
+    g_prompt_initial = initial;
+    g_prompt_empty_error = validate ? validate(L"   ") : std::wstring();
+    g_prompt_duplicate_error = validate ? validate(L"Temp Mix") : std::wstring();
+    if (g_prompt_accept) {
+        out_text = g_prompt_result;
+        return true;
+    }
+    return false;
+}
 
 int menu_test_hook(const std::vector<ThemedMenuSpec>& specs)
 {
@@ -981,7 +1006,7 @@ std::string saved_playlist_menu_expected(bool liked_system)
 {
     if (liked_system)
         return "Play | Add to Queue";
-    return "Play | Add to Queue / Share > (Reveal in Explorer, Export M3U8...) / Rename... / Delete";
+    return "Play | Add to Queue / Share > (Reveal in Explorer, Export M3U8...) / Rename... | Duplicate / Delete";
 }
 
 std::string yt_playlist_menu_expected(int kind) // 0 = non-local saved, 1 = local, 2 = liked
@@ -1927,9 +1952,11 @@ void test_area_a()
            "queue=" + std::to_string(app.queue_.size()) + " origin=" +
                to_utf8(app.queue_origin_title()) + " expected=" + to_utf8(folder_leaf));
 
-        // Sidebar saved playlist double-click: opens + plays whole playlist.
+        // Sidebar saved playlist double-click outside the name label: opens
+        // + plays whole playlist (double-click on the name renames it).
         const POINT rp3 = find_sidebar(mw, [&](const SidebarHit& h) {
-            return h.kind == SidebarHit::Playlist && static_cast<int>(h.playlist) == road;
+            return h.kind == SidebarHit::Playlist && static_cast<int>(h.playlist) == road &&
+                   !h.on_name;
         });
         if (rp3.x >= 0) {
             mw.mouse_button_state_ = MK_LBUTTON;
@@ -4646,6 +4673,170 @@ void test_area_d()
                "/" + std::to_string(radio_now_add) + "/" +
                std::to_string(radio_row_add));
     }
+
+    // ---- D5: saved playlist rename/duplicate/header/sort/delete ------------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        mw.layout();
+        const int road = f.playlist_index(L"Road Trip 2025");
+        const int temp = f.playlist_index(L"Temp Mix");
+        const std::wstring empty_err = app.saved_playlist_rename_error(road, L"   ");
+        const std::wstring dup_err = app.saved_playlist_rename_error(road, L"temp mix");
+        const bool dup_rejected = !app.rename_saved_playlist(road, L"Temp Mix") &&
+                                  f.playlist_index(L"Temp Mix") == temp &&
+                                  f.playlist_index(L"Road Trip 2025") == road;
+        app.open_saved_playlist(road);
+        mw.layout();
+        set_prompt_text_test_hook(&prompt_text_test_hook);
+        g_prompt_title.clear();
+        g_prompt_initial.clear();
+        g_prompt_empty_error.clear();
+        g_prompt_duplicate_error.clear();
+        g_prompt_accept = true;
+        g_prompt_result = L"Road Trip 2026";
+        mw.on_key_down(VK_F2);
+        const int renamed = f.playlist_index(L"Road Trip 2026");
+        const bool f2_ok = renamed >= 0 && f.playlist_index(L"Road Trip 2025") < 0 &&
+                           g_prompt_title == L"Rename Playlist" &&
+                           g_prompt_initial == L"Road Trip 2025" && !empty_err.empty() &&
+                           !dup_err.empty() &&
+                           g_prompt_duplicate_error.find(L"already exists") !=
+                               std::wstring::npos &&
+                           dup_rejected && app.view_mode() == ViewMode::SavedPlaylist &&
+                           app.active_saved_playlist() == renamed;
+        // Double-click on the sidebar name opens the same validated rename.
+        mw.layout();
+        mw.sync_sidebar();
+        const POINT name_pt = find_sidebar(mw, [&](const SidebarHit& h) {
+            return h.kind == SidebarHit::Playlist && static_cast<int>(h.playlist) == renamed &&
+                   h.on_name;
+        });
+        g_prompt_result = L"Road Trip 2025";
+        if (name_pt.x >= 0) {
+            mw.mouse_button_state_ = MK_LBUTTON;
+            mw.on_mouse_down(name_pt);
+            mw.on_mouse_up(name_pt);
+            mw.mouse_button_state_ = 0;
+            mw.mouse_button_state_ = MK_LBUTTON;
+            mw.on_mouse_dblclk(name_pt);
+            mw.mouse_button_state_ = 0;
+        }
+        set_prompt_text_test_hook(nullptr);
+        const bool dbl_ok = name_pt.x >= 0 && f.playlist_index(L"Road Trip 2025") >= 0 &&
+                            g_prompt_initial == L"Road Trip 2026";
+        qc("D.saved_playlist_rename_f2_dblclick_validates",
+           f2_ok && dbl_ok && !empty_err.empty() && !dup_err.empty() && dup_rejected,
+           "f2=" + std::to_string(f2_ok) + " dbl=" + std::to_string(dbl_ok) +
+               " empty=" + to_utf8(empty_err) + " dup=" + to_utf8(dup_err));
+
+        // Context menu Duplicate copies tracks into "Copy of <name>".
+        mw.layout();
+        mw.sync_sidebar();
+        const int road_now = f.playlist_index(L"Road Trip 2025");
+        const std::vector<Track> source_tracks =
+            app.saved_playlists()[static_cast<size_t>(road_now)].tracks;
+        const POINT road_pt = find_sidebar(mw, [&](const SidebarHit& h) {
+            return h.kind == SidebarHit::Playlist &&
+                   static_cast<int>(h.playlist) == road_now;
+        });
+        qa_rclick(mw, road_pt, L"Duplicate");
+        const int copy_idx = f.playlist_index(L"Copy of Road Trip 2025");
+        bool copy_tracks_equal = copy_idx >= 0;
+        if (copy_idx >= 0) {
+            const std::vector<Track>& copied = app.saved_playlists()[copy_idx].tracks;
+            copy_tracks_equal = copied.size() == source_tracks.size();
+            for (size_t i = 0; copy_tracks_equal && i < copied.size(); ++i)
+                copy_tracks_equal = copied[i].path == source_tracks[i].path;
+        }
+        qc("D.saved_playlist_duplicate_copies_tracks",
+           copy_idx >= 0 && copy_tracks_equal &&
+               app.saved_playlists()[copy_idx].name == L"Copy of Road Trip 2025",
+           "copy=" + std::to_string(copy_idx) + " road=" + std::to_string(road_now) +
+               " equal=" + std::to_string(copy_tracks_equal) + " tracks=" +
+               std::to_string(copy_idx >= 0
+                                  ? app.saved_playlists()[copy_idx].tracks.size()
+                                  : 0) +
+               " name=" + (copy_idx >= 0 ? to_utf8(app.saved_playlists()[copy_idx].name)
+                                         : std::string()));
+
+        // Header subtitle: main pane count + total duration, and the queue
+        // header (saved-playlist view) count + total duration.
+        const int road_after_copy = f.playlist_index(L"Road Trip 2025");
+        app.open_saved_playlist(road_after_copy);
+        mw.layout();
+        app.play_saved_playlist(road_after_copy);
+        mw.layout();
+        f.paint("D.saved_playlist_header_subtitle_png", L"d_playlist_header.png");
+        const std::wstring expected_meta = L"3 tracks \u00B7 9m 23s";
+        qc("D.saved_playlist_header_subtitle_count_duration",
+           mw.header_count_text_ == expected_meta &&
+               mw.playlist_.subtitle_text() == expected_meta &&
+               mw.playlist_.queue_title_ == L"Queue \u00B7 Road Trip 2025",
+           "main=" + to_utf8(mw.header_count_text_) + " queue=" +
+               to_utf8(mw.playlist_.subtitle_text()));
+
+        // Sort column/direction is stored per saved playlist, not shared.
+        const int liked_idx = f.playlist_index(kLikedSongsName);
+        const int global_col_before = app.settings_.sort_column;
+        app.open_saved_playlist(road_after_copy);
+        mw.layout();
+        app.toggle_sort(COL_ARTIST);
+        const bool road_sorted = app.active_saved_playlist_sort_column() == 1 &&
+                                 !app.active_saved_playlist_sort_descending() &&
+                                 app.settings_.sort_column == global_col_before;
+        app.open_saved_playlist(liked_idx);
+        mw.layout();
+        const bool liked_independent = app.active_saved_playlist_sort_column() == 0 &&
+                                       !app.active_saved_playlist_sort_descending();
+        app.toggle_sort(COL_TITLE);
+        const bool liked_desc = app.active_saved_playlist_sort_column() == 0 &&
+                                app.active_saved_playlist_sort_descending() &&
+                                app.saved_playlist_sort_column(road_after_copy) == 1 &&
+                                !app.saved_playlist_sort_descending(road_after_copy);
+        app.open_saved_playlist(road_after_copy);
+        mw.layout();
+        const bool road_persisted = app.active_saved_playlist_sort_column() == 1 &&
+                                    !app.active_saved_playlist_sort_descending() &&
+                                    app.settings_.sort_column == global_col_before;
+        qc("D.saved_playlist_sort_per_playlist",
+           road_sorted && liked_independent && liked_desc && road_persisted,
+           "road=" + std::to_string(road_sorted) + " liked=" +
+               std::to_string(liked_independent) + " desc=" +
+               std::to_string(liked_desc) + " reopen=" + std::to_string(road_persisted));
+
+        // Deleting the saved playlist that plays/originates the queue keeps
+        // the queue and playback, and updates the header title.
+        Fixture fd;
+        App& appd = fd.app;
+        MainWindow& mwd = fd.mw;
+        const int droad = fd.playlist_index(L"Road Trip 2025");
+        appd.open_saved_playlist(droad);
+        mwd.layout();
+        fd.set_player_state(PlayerState::Playing, 10.0, 214.0);
+        qa_dblclick(mwd, row_point(mwd, 0));
+        fd.set_player_state(PlayerState::Playing, 42.0, 199.0);
+        const auto qpaths = fd.queue_paths();
+        const int qcur = appd.queue_.current_index();
+        const bool origin_before =
+            appd.queue_header_title() == L"Queue \u00B7 Road Trip 2025";
+        const bool deleted = appd.delete_saved_playlist(droad) > 0;
+        mwd.layout();
+        mwd.sync_sidebar();
+        qc("D.saved_playlist_delete_origin_keeps_playback_queue",
+           origin_before && deleted && appd.queue_.size() == 3 &&
+               fd.queue_paths() == qpaths && appd.queue_.current_index() == qcur &&
+               appd.queue_.current() && appd.queue_.current()->path == qpaths[qcur] &&
+               appd.player_state() == PlayerState::Playing && !appd.radio_active() &&
+               !appd.has_queue_origin() && appd.queue_header_title() == L"Queue" &&
+               mwd.playlist_.queue_title_ == L"Queue",
+           "deleted=" + std::to_string(deleted) + " queue=" +
+               std::to_string(appd.queue_.size()) + " cur=" +
+               std::to_string(appd.queue_.current_index()) + " state=" +
+               std::to_string(static_cast<int>(appd.player_state())) + " title=" +
+               to_utf8(appd.queue_header_title()));
+    }
 }
 
 // ===========================================================================
@@ -5239,16 +5430,22 @@ void test_area_e()
         for (const auto& dr : mw.playlist_.display_rows_)
             if (dr.autoplay_header)
                 ++auto_headers_off;
+        const POINT off_hdr = find_playlist_point(app, mw, PlaylistHit::AutoplayHeader, -1);
         qc("E.autoplay_off_drops_pending_keeps_playback",
            !app.settings_.autoplay_youtube && app.autoplay_size() == 0 &&
-               app.recommended_.empty() && auto_headers_off == 0 &&
+               app.recommended_.empty() && auto_headers_off == 1 &&
                f.queue_paths() == q_before && app.queue_.current_index() == cur_before &&
                player_state_is(app, PlayerState::Playing) &&
                app.transport_state().up_next.empty() && app.youtube_imports_.empty() &&
                app.youtube_downloads_.empty() && app.youtube_streams_.empty(),
            "auto=" + std::to_string(app.autoplay_size()) + " headers=" +
                std::to_string(auto_headers_off) + " state=" +
-               std::to_string(static_cast<int>(app.player_state())));
+               std::to_string(static_cast<int>(app.player_state())) +
+               " hdr_pt=" + std::to_string(off_hdr.x));
+        qc("E.autoplay_header_stays_without_recs",
+           auto_headers_off == 1 && off_hdr.x >= 0 && app.queue_.size() > 0,
+           "headers=" + std::to_string(auto_headers_off) + " hdr_pt=" +
+               std::to_string(off_hdr.x));
         // Natural end with autoplay ON and recommendations promotes first.
         app.settings_.autoplay_youtube = true;
         app.autoplay_failed_for_.clear();
@@ -5454,6 +5651,61 @@ void test_area_e()
            app2.queue_.size() == 1 && app2.queue_.current_index() == first_cur &&
                app2.radio_active(),
            "queue=" + std::to_string(app2.queue_.size()));
+    }
+
+    // ---- E7: clicking the last visible sidebar row must not scroll -------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        click_tab(f, 2);
+        for (int i = 0; i < 18; ++i) {
+            YouTubePlaylist extra;
+            extra.id = L"PLextra" + std::to_wstring(i);
+            extra.url = L"https://www.youtube.com/playlist?list=PLextra";
+            extra.title = L"Extra Playlist " + std::to_wstring(i);
+            app.youtube_playlists_.push_back(std::move(extra));
+        }
+        bool found = false;
+        int first_before = -1;
+        POINT last_pt{ -1, -1 };
+        int slack = -1;
+        for (int h = 460; h <= 900 && !found; h += 4) {
+            mw.client_h_ = h;
+            mw.layout();
+            mw.sync_sidebar();
+            mw.sidebar_.scroll_rows(-10000);
+            for (int step = 0; step < 200; ++step) {
+                mw.sidebar_.scroll_rows(0);
+                if (!mw.sidebar_.visible_rows_.empty()) {
+                    const auto& last = mw.sidebar_.visible_rows_.back();
+                    if (static_cast<int>(last.type) == SR_YouTubePlaylistRow) {
+                        const int row_slack = static_cast<int>(mw.sidebar_.bounds_.bottom) -
+                                              static_cast<int>(last.rect.bottom);
+                        if (row_slack >= 0 && row_slack < 6) {
+                            first_before = mw.sidebar_.first_row_;
+                            last_pt = rect_center(last.rect);
+                            slack = row_slack;
+                            found = mw.sidebar_.hit_test(last_pt).kind ==
+                                        SidebarHit::YouTubePlaylist;
+                            break;
+                        }
+                    }
+                }
+                const int before = mw.sidebar_.first_row_;
+                mw.sidebar_.scroll_rows(1);
+                if (mw.sidebar_.first_row_ == before)
+                    break;
+            }
+        }
+        if (found)
+            qa_click(mw, last_pt, false, false);
+        qc("E.sidebar_last_visible_click_keeps_scroll",
+           found && mw.sidebar_.first_row_ == first_before,
+           "found=" + std::to_string(found) + " before=" + std::to_string(first_before) +
+               " after=" + std::to_string(mw.sidebar_.first_row_) + " slack=" +
+               std::to_string(slack) + " pt=" + std::to_string(last_pt.x) + "," +
+               std::to_string(last_pt.y));
     }
 }
 

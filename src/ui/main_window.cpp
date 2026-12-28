@@ -187,22 +187,6 @@ constexpr unsigned kResetHoverAll = kResetHoverId | kResetTransportHover |
                                     kResetSidebarRowHover | kResetPlaylistRowHover |
                                     kResetCrumbAndScrollHot;
 
-std::wstring format_total_duration(double seconds)
-{
-    long total = static_cast<long>(std::llround(seconds > 0.0 ? seconds : 0.0));
-    const long h = total / 3600;
-    const long m = (total % 3600) / 60;
-    const long s = total % 60;
-    wchar_t buf[64];
-    if (h > 0)
-        swprintf(buf, 64, L"%ldh %ldm", h, m);
-    else if (m > 0)
-        swprintf(buf, 64, L"%ldm %lds", m, s);
-    else
-        swprintf(buf, 64, L"%lds", s);
-    return std::wstring(buf);
-}
-
 std::wstring prefixed_dir(const std::wstring& dir)
 {
     if (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/'))
@@ -2611,6 +2595,13 @@ void MainWindow::invalidate_transport()
         InvalidateRect(hwnd_, &rc_transport_, FALSE);
 }
 
+void MainWindow::show_volume_indicator()
+{
+    volume_indicator_until_ms_ = GetTickCount64() + kVolumeIndicatorMs;
+    sync_timer_interval();
+    invalidate_transport();
+}
+
 void MainWindow::invalidate_transport_progress()
 {
     if (!hwnd_)
@@ -3559,6 +3550,8 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const bool youtube = app_->view_mode() == ViewMode::YouTubePlaylist;
             const bool youtube_search = app_->view_mode() == ViewMode::YouTubeSearch;
             const bool recommended_view = app_->view_mode() == ViewMode::Recommended;
+            const bool saved_playlist_view =
+                app_->view_mode() == ViewMode::SavedPlaylist && !exp;
             const int sort_column =
                 radio ? app_->radio_sort_column()
                       : (radio_search || recommended_view
@@ -3568,7 +3561,9 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                                     : (youtube_search
                                            ? -1
                                            : (exp ? app_->explorer_sort_column()
-                                                  : app_->settings().sort_column))));
+                                                  : (saved_playlist_view
+                                                         ? app_->active_saved_playlist_sort_column()
+                                                         : app_->settings().sort_column)))));
             const bool sort_desc =
                 radio ? app_->radio_sort_desc()
                       : (radio_search || recommended_view
@@ -3578,7 +3573,9 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                                     : (youtube_search
                                            ? false
                                            : (exp ? app_->explorer_sort_desc()
-                                                  : app_->settings().sort_descending))));
+                                                  : (saved_playlist_view
+                                                         ? app_->active_saved_playlist_sort_descending()
+                                                         : app_->settings().sort_descending)))));
             track_list_.set_playing_phase(playing_phase_);
             track_list_.paint(canvas, theme, fonts_, *app_, sort_column, sort_desc,
                               hover_header_col_, player_state == PlayerState::Playing, empty,
@@ -5131,10 +5128,14 @@ void MainWindow::on_mouse_dblclk(POINT pt)
             app_->play_liked_radios();
             return;
         }
-        // Local rows: double-click plays whatever the row is (playlist,
-        // smart group, All Tracks from its first row; folder recursively).
-        // The chevron zone keeps its toggle-expand meaning.
+        // Local rows: double-click on a saved playlist name renames it;
+        // elsewhere in the row it plays the playlist. Other rows keep their
+        // double-click play meaning (the chevron zone toggles expansion).
         if (hit.kind == SidebarHit::Playlist) {
+            if (hit.on_name && !sidebar_playlist_protected(false, hit.playlist)) {
+                prompt_rename_saved_playlist(static_cast<int>(hit.playlist));
+                return;
+            }
             playlist_active_ = false;
             app_->open_saved_playlist(static_cast<int>(hit.playlist));
             if (app_->row_count() > 0)
@@ -5962,6 +5963,16 @@ void MainWindow::on_key_down(WPARAM vk)
         return;
     }
 
+    if (vk == VK_F2 && !search_focused_ && sidebar_.tab() == SidebarTab::Local) {
+        const SidebarSelection sel = current_sidebar_selection();
+        if (sel.kind == SidebarSelection::Playlist &&
+            sel.playlist < app_->saved_playlists().size() &&
+            !sidebar_playlist_protected(false, sel.playlist)) {
+            prompt_rename_saved_playlist(static_cast<int>(sel.playlist));
+        }
+        return;
+    }
+
     if (app_->player_mode() && playlist_visible())
         playlist_active_ = true;
 
@@ -6264,10 +6275,10 @@ void MainWindow::on_wheel(POINT screen_pt, int delta)
     }
     if (point_in(rc_transport_, pt) && transport_.in_volume_hit(pt)) {
         const int old = app_->settings().volume;
-        const int next = std::clamp(old + steps * kVolumeStep, 0, 100);
+        const int next = volume_after_wheel_delta(old, delta);
         if (next != old) {
             app_->set_volume(next, true);
-            volume_indicator_until_ms_ = GetTickCount64() + kVolumeIndicatorMs;
+            show_volume_indicator();
         }
         hover_transport_ = transport_.hit_test(pt, app_->transport_state());
         invalidate_transport();
@@ -7580,6 +7591,25 @@ void MainWindow::prompt_new_saved_playlist()
         app_->open_saved_playlist(index);
 }
 
+void MainWindow::prompt_rename_saved_playlist(int index)
+{
+    if (!app_)
+        return;
+    if (index < 0 || index >= static_cast<int>(app_->saved_playlists().size()))
+        return;
+    if (sidebar_playlist_protected(false, static_cast<size_t>(index)))
+        return;
+    const std::wstring name = app_->saved_playlists()[static_cast<size_t>(index)].name;
+    std::wstring value;
+    if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name", name,
+                    L"Rename", value, 80, false,
+                    [this, index](const std::wstring& candidate) {
+                        return app_->saved_playlist_rename_error(index, candidate);
+                    })) {
+        app_->rename_saved_playlist(index, value);
+    }
+}
+
 const Track* MainWindow::current_playback_track() const
 {
     if (!app_)
@@ -7655,7 +7685,7 @@ void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
     const std::wstring name = app_->saved_playlists()[static_cast<size_t>(index)].name;
     const bool liked = text_fold_equals(name, kLikedSongsName);
 
-    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_RENAME, CMD_EXPORT, CMD_DELETE, CMD_REVEAL };
+    enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_RENAME, CMD_DUPLICATE, CMD_EXPORT, CMD_DELETE, CMD_REVEAL };
     std::vector<ThemedMenuSpec> specs;
     append_menu_group(specs,
                       { { L"Play", CMD_PLAY }, { L"Add to Queue", CMD_ADD_QUEUE } });
@@ -7665,7 +7695,7 @@ void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
                           { make_submenu_spec(L"Share",
                                               { { L"Reveal in Explorer", CMD_REVEAL },
                                                 { L"Export M3U8...", CMD_EXPORT } }) });
-        append_menu_group(specs, { { L"Rename...", CMD_RENAME } });
+        append_menu_group(specs, { { L"Rename...", CMD_RENAME }, { L"Duplicate", CMD_DUPLICATE } });
         append_menu_group(specs, { { L"Delete", CMD_DELETE } });
     }
     const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
@@ -7678,14 +7708,12 @@ void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
         if (index >= 0 && index < static_cast<int>(app_->saved_playlists().size()))
             app_->add_to_queue_tracks(app_->saved_playlists()[static_cast<size_t>(index)].tracks);
         break;
-    case CMD_RENAME: {
-        std::wstring value;
-        if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name", name,
-                        L"Rename", value)) {
-            app_->rename_saved_playlist(index, value);
-        }
+    case CMD_RENAME:
+        prompt_rename_saved_playlist(index);
         break;
-    }
+    case CMD_DUPLICATE:
+        app_->duplicate_saved_playlist(index);
+        break;
     case CMD_EXPORT:
         app_->export_saved_playlist_dialog(index);
         break;

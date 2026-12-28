@@ -12,6 +12,18 @@ inline constexpr int kZoomDefaultPercent = 100;
 inline constexpr int kZoomStepPercent = 5;
 inline constexpr int kVolumeDefault = 80;
 inline constexpr int kVolumeStep = 5;
+inline constexpr int kWheelDelta = 120;
+
+inline int volume_after_wheel_delta(int volume, int wheel_delta)
+{
+    if (wheel_delta == 0)
+        return volume;
+    int steps = wheel_delta / kWheelDelta;
+    if (steps == 0)
+        steps = wheel_delta > 0 ? 1 : -1;
+    const int next = volume + steps * kVolumeStep;
+    return next < 0 ? 0 : (next > 100 ? 100 : next);
+}
 inline constexpr int kWindowDefaultWidth = 1120;
 inline constexpr int kWindowDefaultHeight = 720;
 inline constexpr int kSortColumnMin = 0;
@@ -37,6 +49,13 @@ struct UserRadio {
     std::wstring name;
     std::wstring url;
     std::wstring format; // mp3, aac, aacp
+};
+
+// Persisted sort state of one saved playlist view, keyed by playlist name.
+struct SavedPlaylistSort {
+    std::wstring name;
+    int column = 0;
+    bool descending = false;
 };
 
 struct AppSettings {
@@ -94,6 +113,7 @@ struct AppSettings {
     std::vector<std::wstring> library_roots;
     std::vector<std::wstring> imported_files; // loose files added to the library via drag-drop
     std::vector<std::wstring> saved_playlist_order; // user drag order of local saved playlists
+    std::vector<SavedPlaylistSort> saved_playlist_sorts; // per-playlist view sort
     std::vector<UserRadio> user_radios;       // stations added from the Radio section
     // Search history, most recent first, capped at kLastSearchLimit each.
     // YouTube keeps one list per search kind (songs/playlists are separate

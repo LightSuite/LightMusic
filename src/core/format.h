@@ -7,6 +7,9 @@
 // "0:00", "3:42", "1:02:03".
 std::wstring format_duration(double seconds);
 
+// Human-readable total for headers: "42s", "5m 12s", "1h 2m".
+std::wstring format_total_duration(double seconds);
+
 // Canonical buffer/into forms of the formatting rules above. The *_into
 // variants replace the contents of out; the *_buf variants always write a
 // NUL-terminated string when out is non-null and size > 0.
