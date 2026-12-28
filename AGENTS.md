@@ -33,8 +33,9 @@ on conflict fix the lower copy in the same task.
 - **Verification by phase:** iterating = compile only
   (`scripts\build.bat skip-tests`) + pure test exe when pure logic
   changed. Full gate (complete build, full tests, installer/sandbox,
-  visual) at phase-2 delivery/pre-release/release only. Report actual
-  output; say plainly what was not run.
+  full visual matrix) at pre-release/release only; delivery = build/tests
+  + running copy/hash verification. Report actual output; say plainly
+  what was not run.
 - **Shell:** invoke `scripts\build.bat` / `scripts\release-local.ps1`
   directly (no buffering cmdlets/quoted `cmd /c`); long runs detached
   with redirected logs; kill hung trees wholesale
