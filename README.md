@@ -9,6 +9,9 @@
   <a href="#building"><img src="https://img.shields.io/badge/C%2B%2B-17-00599C?style=for-the-badge&logo=c%2B%2B&logoColor=white" alt="C++17"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/LightSuite/LightMusic?style=for-the-badge&color=blue" alt="MIT License"></a>
 </p>
+<p align="center">
+  <img src="docs/screenshots/demo.gif" alt="LightMusic library, radio, YouTube and player workspace" width="640">
+</p>
 
 ## What it is
 
@@ -21,6 +24,19 @@ A daily driver should play your files and your playlists without an Electron/Web
 ## Inspiration
 
 Spotify and AIMP, rebuilt native: the library/queue ergonomics of the former, the local-file lightness of the latter.
+
+## Screenshots
+
+<p align="center">
+  <img src="docs/screenshots/main-window.png" alt="LightMusic main window" width="900">
+</p>
+<p align="center">
+  <img src="docs/screenshots/minimal.png" alt="LightMusic Player workspace" width="900">
+  <img src="docs/screenshots/quick-panel.png" alt="LightMusic tray quick panel" width="300">
+</p>
+<p align="center">
+  <img src="docs/screenshots/collage.png" alt="LightMusic library, player workspace and tray quick panel" width="950">
+</p>
 
 ## Features
 
@@ -39,19 +55,6 @@ Get `LightMusic-v*-win64-setup.exe` (recommended, all-users install) or the port
 ## Usage
 
 **Add Folder** builds the library; double-click/Enter plays, Ctrl/Shift-click or drag selects. Media keys and (in the main window) `Space`, `←/→` seek 5 s, `Ctrl+F` search, `Ctrl+O` add folder, `Ctrl+M` Player, `Ctrl+Q` quit. Close hides to the tray; single-click opens the quick panel.
-
-## Screenshots
-
-<p align="center">
-  <img src="docs/screenshots/demo.gif" alt="LightMusic library, radio, YouTube and player workspace" width="820">
-</p>
-<p align="center">
-  <img src="docs/screenshots/main-window.png" alt="LightMusic main window" width="900">
-</p>
-<p align="center">
-  <img src="docs/screenshots/minimal.png" alt="LightMusic Player workspace" width="900">
-  <img src="docs/screenshots/quick-panel.png" alt="LightMusic tray quick panel" width="300">
-</p>
 
 ## Compatibility
 
