@@ -1500,7 +1500,7 @@ namespace {
         if (crumb_at_point(pt) >= 0) { return IDC_HAND; }
         if (point_in(rc_search_, pt)) { return IDC_IBEAM; }
         if (point_in(rc_sidebar_, pt)) {
-            if (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt)) { return IDC_HAND; }
+            if (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt)) { return IDC_ARROW; }
             return sidebar_.hit_test(pt).kind != SidebarHit::None ? IDC_HAND : IDC_ARROW;
     }
         if (playlist_visible() && point_in(rc_playlist_, pt)) {
@@ -1510,7 +1510,7 @@ namespace {
             if (playlist_.autoplay_like_button_at(pt, *app_) >= 0 || playlist_.autoplay_add_button_at(pt, *app_) >= 0) { return IDC_HAND; }
             const PlaylistHit hit = playlist_.hit_test(pt, qcount);
             if (hit.kind == PlaylistHit::AutoplaySwitch || hit.kind == PlaylistHit::AutoplayHeader) { return IDC_HAND; }
-            if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack) { return IDC_HAND; }
+            if (hit.kind == PlaylistHit::Scrollbar || hit.kind == PlaylistHit::ScrollTrack) { return IDC_ARROW; }
             return IDC_ARROW;
     }
         if (point_in(rc_transport_, pt)) { return transport_.hit_test(pt, app_->transport_state()) != TransportControl::None ? IDC_HAND : IDC_ARROW; }
@@ -1520,7 +1520,8 @@ namespace {
                 IDC_HAND;
         }
             const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
-            if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack) { return IDC_HAND; }
+            if (hit.kind == TrackListHit::Header) { return IDC_HAND; }
+            if (hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack || hit.kind == TrackListHit::HScrollbar || hit.kind == TrackListHit::HScrollTrack) { return IDC_ARROW; }
             return IDC_ARROW;
     }
         return IDC_ARROW;
