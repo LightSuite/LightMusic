@@ -230,7 +230,8 @@ struct ProcessResult {
 };
 
 ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstring>& args,
-                          int timeout_ms, JobKind kind)
+                          int timeout_ms, JobKind kind,
+                          const std::wstring* cwd = nullptr)
 {
     ProcessResult result;
     lm_log(L"ytdlp", std::wstring(L"start ") + job_kind_name(kind) + L" timeout=" +
@@ -315,8 +316,9 @@ ProcessResult run_capture(const std::wstring& exe, const std::vector<std::wstrin
     }
     const DWORD create_flags =
         CREATE_NO_WINDOW | CREATE_SUSPENDED | (attr_ok ? EXTENDED_STARTUPINFO_PRESENT : 0u);
+    const wchar_t* work_dir = cwd && !cwd->empty() ? cwd->c_str() : nullptr;
     const BOOL ok = CreateProcessW(exe.c_str(), cmd_buf.data(), nullptr, nullptr, TRUE,
-                                   create_flags, nullptr, nullptr, &si.StartupInfo, &pi);
+                                   create_flags, nullptr, work_dir, &si.StartupInfo, &pi);
     if (attr_init)
         DeleteProcThreadAttributeList(attr_list);
     CloseHandle(h_in);
@@ -626,6 +628,9 @@ std::vector<EgressEndpoint> load_endpoints()
             }
         }
     }
+    // System default route first: it follows VPN/WARP tunnels transparently
+    // (binding a physical source address would bypass an active tunnel).
+    endpoints.push_back(EgressEndpoint{ false, std::wstring() });
     auto push_addr = [&endpoints](const std::wstring& ip) {
         for (const auto& e : endpoints)
             if (!e.is_proxy && e.value == ip)
@@ -633,8 +638,6 @@ std::vector<EgressEndpoint> load_endpoints()
         endpoints.push_back(EgressEndpoint{ false, ip });
     };
     for (const auto& ip : v4)
-        push_addr(ip);
-    for (const auto& ip : v6)
         push_addr(ip);
 
     const std::wstring local = local_app_data_dir();
@@ -654,6 +657,8 @@ std::vector<EgressEndpoint> load_endpoints()
             }
         }
     }
+    for (const auto& ip : v6)
+        push_addr(ip);
     return endpoints;
 }
 
@@ -1424,7 +1429,13 @@ bool ensure_sabr_stack(std::wstring& error_out)
             error_out = L"YouTube SABR fallback: could not download POT provider.";
             return false;
         }
-        ProcessResult r = run_shell(L"tar -xf \"" + zip + L"\" -C \"" + extract + L"\"", 120000);
+        // Run tar directly (no cmd.exe quoting): cmd /c double-quoted paths
+        // made bsdtar open the literal quote characters.
+        std::wstring tar_exe = find_in_path(L"tar.exe");
+        if (tar_exe.empty())
+            tar_exe = L"C:\\Windows\\System32\\tar.exe";
+        ProcessResult r = run_capture(tar_exe, { L"-xf", zip, L"-C", extract }, 120000,
+                                      JobKind::Download);
         const std::wstring src_server =
             join_path(join_path(extract, L"yt-dlp-bgptp-refactor"), L"server");
         if (!r.started || r.exit_code != 0 || !file_exists(src_server)) {
@@ -1437,13 +1448,35 @@ bool ensure_sabr_stack(std::wstring& error_out)
             error_out = L"YouTube SABR fallback: could not install POT provider.";
             return false;
         }
-        r = run_shell(L"cd /d \"" + server +
-                          L"\" && npm ci --no-audit --no-fund && npm run build && npm prune "
-                          L"--omit=dev",
-                      900000);
+        const std::wstring node_exe = find_in_path(L"node.exe");
+        std::wstring npm_cli;
+        if (!node_exe.empty()) {
+            const size_t slash = node_exe.find_last_of(L"\\\\");
+            if (slash != std::wstring::npos) {
+                const std::wstring node_dir = node_exe.substr(0, slash);
+                npm_cli = join_path(join_path(join_path(node_dir, L"node_modules"),
+                                              L"npm\\bin"),
+                                    L"npm-cli.js");
+            }
+        }
+        bool built = !node_exe.empty() && file_exists(npm_cli);
+        if (built) {
+            auto run_npm = [&](const std::vector<std::wstring>& npm_args) {
+                std::vector<std::wstring> args;
+                args.reserve(npm_args.size() + 1);
+                args.push_back(npm_cli);
+                args.insert(args.end(), npm_args.begin(), npm_args.end());
+                const ProcessResult nr =
+                    run_capture(node_exe, args, 900000, JobKind::Download, &server);
+                return nr.started && nr.exit_code == 0;
+            };
+            built = run_npm({ L"ci", L"--no-audit", L"--no-fund" }) &&
+                    run_npm({ L"run", L"build" }) &&
+                    run_npm({ L"prune", L"--omit=dev" });
+        }
         std::filesystem::remove_all(extract, ec);
         DeleteFileW(zip.c_str());
-        if (!r.started || r.exit_code != 0 || !file_exists(cli_js)) {
+        if (!built || !file_exists(cli_js)) {
             error_out = L"YouTube SABR fallback: POT provider build failed.";
             return false;
         }
@@ -1463,8 +1496,10 @@ std::vector<std::wstring> sabr_base_args()
             c = L'/';
     args.push_back(L"--extractor-args");
     args.push_back(L"youtubepot-bgscript:server_home=" + server_home);
+    // SABR + GVS PO token (bind to video id) is the no-cookie path through
+    // botgated egress: mweb first, then the web clients as fallbacks.
     args.push_back(L"--extractor-args");
-    args.push_back(L"youtube:player-client=web,web_creator,mweb");
+    args.push_back(L"youtube:player-client=mweb,web;fetch_pot=always");
     return args;
 }
 
@@ -1777,10 +1812,10 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
         error_out = youtube_error_from(res);
         if (file_out.empty() && res.exit_code == 0)
             error_out = L"YouTube: audio stream unavailable.";
-        // SABR fallback for botgated egress / SABR-only media (403).
-        const bool sabr_worthy = res.err.find(L"Sign in") != std::wstring::npos ||
-                                 res.err.find(L"not a bot") != std::wstring::npos ||
-                                 res.err.find(L"403") != std::wstring::npos;
+        // SABR fallback for SABR-only media (403). A botgated player response
+        // (LOGIN_REQUIRED / "Sign in") is not lifted by a PO token, so fail
+        // fast there instead of spending ~12s on the SABR attempt.
+        const bool sabr_worthy = res.err.find(L"403") != std::wstring::npos;
         if (sabr_worthy) {
             std::wstring sabr_error;
             if (download_youtube_audio_sabr(video_id, file_out, sabr_error))
