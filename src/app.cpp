@@ -801,6 +801,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     ensure_youtube_liked_playlist();
     ensure_youtube_home_playlist();
     restore_play_history_from_settings();
+    youtube_egress_restore_state(settings_.youtube_egress_state);
     std::unordered_map<std::wstring, Track> youtube_tracks;
     for (const YouTubePlaylist& playlist : youtube_playlists_) {
         for (const YouTubeEntry& entry : playlist.entries) {
@@ -10234,6 +10235,13 @@ void App::on_timer()
 
     drain_replaygain_results();
     drain_playlist_load();
+    {
+        std::vector<std::wstring> egress_state;
+        if (youtube_egress_take_state_changes(egress_state)) {
+            settings_.youtube_egress_state = std::move(egress_state);
+            save_settings_now();
+        }
+    }
     drain_pending_imports();
     drain_youtube_imports();
     drain_youtube_home();

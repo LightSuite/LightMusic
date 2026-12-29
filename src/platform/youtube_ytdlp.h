@@ -16,6 +16,10 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id);
 
 // Stops any running yt-dlp processes (kills the whole child tree) on quit and
 // removes leftover temp capture files from previous runs.
+// Persistent egress-router health (routes cooling down across sessions).
+void youtube_egress_restore_state(const std::vector<std::wstring>& entries);
+// Returns true and fills `entries` when route health changed since last call.
+bool youtube_egress_take_state_changes(std::vector<std::wstring>& entries);
 void youtube_cancel_active_processes();
 void youtube_cancel_download();
 void youtube_cancel_resolve();

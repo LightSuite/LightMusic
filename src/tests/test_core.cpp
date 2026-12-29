@@ -1231,6 +1231,10 @@ void test_settings()
             const AppSettings history_round =
                 settings_from_ini(settings_to_ini(with_history));
             CHECK(history_round.playback_history == with_history.playback_history);
+            with_history.youtube_egress_state = { L"s:\t1799999999\t1\t1" };
+            const AppSettings egress_round =
+                settings_from_ini(settings_to_ini(with_history));
+            CHECK(egress_round.youtube_egress_state == with_history.youtube_egress_state);
         }
         AppSettings with_radio;
         with_radio.user_radios = {

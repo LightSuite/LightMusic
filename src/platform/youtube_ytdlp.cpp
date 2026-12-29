@@ -13,6 +13,7 @@
 #include <bcrypt.h>
 #include <filesystem>
 
+#include <ctime>
 #include <cwchar>
 #include <limits>
 #include <condition_variable>
@@ -681,8 +682,15 @@ struct EgressHealth {
 };
 std::mutex g_egress_health_mutex;
 std::unordered_map<std::wstring, EgressHealth> g_egress_health;
-constexpr uint64_t kBotgateCooldownMs = 5u * 60u * 1000u;
-constexpr uint64_t kConnectCooldownMs = 2u * 60u * 1000u;
+bool g_egress_health_dirty = false;
+constexpr uint64_t kBotgateCooldownSec = 5u * 60u;
+constexpr uint64_t kConnectCooldownSec = 2u * 60u;
+
+uint64_t egress_now_sec()
+{
+    const std::time_t now = std::time(nullptr);
+    return now > 0 ? static_cast<uint64_t>(now) : 0;
+}
 
 std::wstring egress_key(const EgressEndpoint& ep)
 {
@@ -731,7 +739,8 @@ void egress_mark_success(const EgressEndpoint& ep)
     EgressHealth& health = g_egress_health[egress_key(ep)];
     health.failures = 0;
     health.cooldown_until = 0;
-    health.last_ok = GetTickCount64();
+    health.last_ok = egress_now_sec();
+    g_egress_health_dirty = true;
 }
 
 uint64_t egress_mark_failure(const EgressEndpoint& ep, bool botgate)
@@ -741,9 +750,10 @@ uint64_t egress_mark_failure(const EgressEndpoint& ep, bool botgate)
     ++health.failures;
     if (botgate)
         ++health.botgates;
-    const uint64_t base = botgate ? kBotgateCooldownMs : kConnectCooldownMs;
+    const uint64_t base = botgate ? kBotgateCooldownSec : kConnectCooldownSec;
     const uint64_t factor = static_cast<uint64_t>(std::min(health.failures, 4));
-    health.cooldown_until = GetTickCount64() + base * factor;
+    health.cooldown_until = egress_now_sec() + base * factor;
+    g_egress_health_dirty = true;
     return base * factor;
 }
 
@@ -756,7 +766,7 @@ size_t egress_select(const std::vector<EgressEndpoint>& endpoints, size_t start,
     remaining_ms = 0;
     if (n == 0)
         return 0;
-    const uint64_t now = GetTickCount64();
+    const uint64_t now = egress_now_sec();
     uint64_t soonest = UINT64_MAX;
     std::lock_guard<std::mutex> lock(g_egress_health_mutex);
     for (size_t i = 0; i < n; ++i) {
@@ -767,7 +777,7 @@ size_t egress_select(const std::vector<EgressEndpoint>& endpoints, size_t start,
         if (it->second.cooldown_until - now < soonest)
             soonest = it->second.cooldown_until - now;
     }
-    remaining_ms = soonest == UINT64_MAX ? 0 : soonest;
+    remaining_ms = soonest == UINT64_MAX ? 0 : soonest * 1000u;
     return n;
 }
 
@@ -838,12 +848,11 @@ ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& bui
         const bool botgate = egress_is_botgate(res);
         const bool connect_fail = egress_is_connection_failure(res);
         if (botgate || connect_fail) {
-            const uint64_t cooldown_ms = egress_mark_failure(ep, botgate);
+            const uint64_t cooldown_s = egress_mark_failure(ep, botgate);
             lm_log(L"egress", L"degraded " + egress_label(ep) + L" kind=" +
                                   job_kind_name(kind) +
                                   (botgate ? L" reason=botgate" : L" reason=connect") +
-                                  L" cooldown_s=" +
-                                  std::to_wstring(cooldown_ms / 1000));
+                                  L" cooldown_s=" + std::to_wstring(cooldown_s));
             cursor = (idx + 1) % n;
             continue;
         }
@@ -1309,6 +1318,77 @@ std::vector<std::wstring> base_args()
 }
 
 } // namespace
+
+bool youtube_egress_take_state_changes(std::vector<std::wstring>& entries)
+{
+    entries.clear();
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    if (!g_egress_health_dirty)
+        return false;
+    g_egress_health_dirty = false;
+    const uint64_t now = egress_now_sec();
+    for (const auto& item : g_egress_health) {
+        const EgressHealth& health = item.second;
+        if (health.cooldown_until <= now)
+            continue;
+        entries.push_back(item.first + L"\t" + std::to_wstring(health.cooldown_until) + L"\t" +
+                          std::to_wstring(health.failures) + L"\t" +
+                          std::to_wstring(health.botgates));
+        if (entries.size() >= 32)
+            break;
+    }
+    return true;
+}
+
+void youtube_egress_restore_state(const std::vector<std::wstring>& entries)
+{
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    g_egress_health.clear();
+    g_egress_health_dirty = false;
+    const uint64_t now = egress_now_sec();
+    for (const std::wstring& entry : entries) {
+        if (g_egress_health.size() >= 32)
+            break;
+        std::vector<std::wstring> parts;
+        size_t begin = 0;
+        while (parts.size() < 4) {
+            const size_t tab = entry.find(L'\t', begin);
+            if (tab == std::wstring::npos) {
+                parts.push_back(entry.substr(begin));
+                break;
+            }
+            parts.push_back(entry.substr(begin, tab - begin));
+            begin = tab + 1;
+        }
+        if (parts.size() < 3 || parts[0].empty())
+            continue;
+        auto parse_u64 = [](const std::wstring& text, uint64_t& out) {
+            if (text.empty())
+                return false;
+            uint64_t value = 0;
+            for (wchar_t ch : text) {
+                if (ch < L'0' || ch > L'9')
+                    return false;
+                value = value * 10 + static_cast<uint64_t>(ch - L'0');
+            }
+            out = value;
+            return true;
+        };
+        uint64_t cooldown = 0;
+        uint64_t failures = 0;
+        uint64_t botgates = 0;
+        if (!parse_u64(parts[1], cooldown) || cooldown <= now)
+            continue;
+        parse_u64(parts[2], failures);
+        if (parts.size() > 3)
+            parse_u64(parts[3], botgates);
+        EgressHealth health;
+        health.cooldown_until = cooldown;
+        health.failures = static_cast<int>(std::min<uint64_t>(failures, 4));
+        health.botgates = static_cast<int>(std::min<uint64_t>(botgates, 100000));
+        g_egress_health[parts[0]] = health;
+    }
+}
 
 void youtube_cancel_active_processes()
 {

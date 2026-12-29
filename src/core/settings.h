@@ -134,6 +134,8 @@ struct AppSettings {
     // Last played tracks (oldest first, encoded by app.cpp) for the media
     // player's source-independent Prev history across sessions.
     std::vector<std::wstring> playback_history;
+    // Persisted YouTube egress route cooldowns (platform/youtube_ytdlp).
+    std::vector<std::wstring> youtube_egress_state;
     // Cue sheet import during scan: 0 = ignore, 1 = replace covered files
     // with virtual segments (default), 2 = keep files and add segments.
     int cue_import_mode = 1;

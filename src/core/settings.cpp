@@ -273,6 +273,8 @@ std::wstring settings_to_ini(const AppSettings& settings)
         line(L"youtube_home_seed", settings.youtube_home_seed);
     for (const std::wstring& entry : settings.playback_history)
         line(L"play_history", entry);
+    for (const std::wstring& entry : settings.youtube_egress_state)
+        line(L"youtube_egress_state", entry);
     return out;
 }
 
@@ -555,6 +557,9 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"play_history") {
             if (!value.empty() && settings.playback_history.size() < 100)
                 settings.playback_history.push_back(value);
+        } else if (key == L"youtube_egress_state") {
+            if (!value.empty() && settings.youtube_egress_state.size() < 32)
+                settings.youtube_egress_state.push_back(value);
         }
     }
 
