@@ -60,7 +60,7 @@ possible but not written yet).
 | Control | Code | Status |
 |---|---|---|
 | Back / Forward history buttons | `ID_BACK`/`ID_FORWARD`, `go_history` | tested `ux:C.history_back_button_restores_selection`, `C.history_forward_button`, dead-view skip |
-| `Library \| Explorer` segmented switch (radius 8/6) | `ID_TOGGLE_LIBRARY`/`ID_TOGGLE_EXPLORER`, `paint_segmented_control` | tested `ux:B.segment_view_toggle_standard_radius`, `B.segment_hit_rects_unchanged`; view switch actions `ux:A.sidebar_folder_*`, unit explorer |
+| `Library \| Explorer` segmented switch (radius 4/4) | `ID_TOGGLE_LIBRARY`/`ID_TOGGLE_EXPLORER`, `paint_segmented_control` | tested `ux:B.segment_view_toggle_standard_radius`, `B.segment_hit_rects_unchanged`; view switch actions `ux:A.sidebar_folder_*`, unit explorer |
 | Breadcrumbs (segments, ellipsis, click → children list) | `crumb_at_point`, `layout_pane_header`, `click_crumb` | tested `ux:C.crumb_*` (17 cases) |
 | Count / scanning texts | `pane_header_meta_texts` | tested renders + `rmain:library-scanning` |
 | View actions `Rename...` / `Delete` (Liked Radios only) | `ID_HEADER_ACTION1/2` | tested layout/paint; prompts = **NC** (modal text/confirm dialogs) |
@@ -77,7 +77,7 @@ possible but not written yet).
 | Column border drag resize | `DRAG_LIST_COLUMN`, `resize_column_to_px` | tested unit (`test_track_list` 6 DPI/zoom variants) + layout; real mouse drag = **NC** |
 | Column right-click visibility menu | `show_column_menu` | tested user paths via `ux`? column menu not asserted = **pending** (menu model not in `--qa-ux`; visibility mask unit-tested) |
 | Auto-fit / default widths / default sort menu items | `show_column_menu` | **pending** (same menu builder; pure width logic in unit) |
-| Row hover / selected / playing / paused states (accent title, rail, 3-bar EQ, bold) | `paint()` | tested `ux:B.local_playing_row_model`, `ux:E.long_*`, renders `main_library-*` (text guard) |
+| Row hover / selected / playing / paused states (accent title, rail, 3-bar EQ, bold; hover radius 2) | `paint()` | tested `ux:B.local_playing_row_model`, `ux:E.long_*`, renders `main_library-*` (text guard) |
 | Playing-row bars beside `#` (animated/frozen) | `COL_NUMBER` paint | tested `ux:B.local_playing_row_model` (model) + renders; phase animation timing = **NC** (WM_TIMER) |
 | Marquee rubber-band selection | `set_marquee`, `paint` | **pending** (paint-only border; drag injection covered by `clicks` row drag only) |
 | Empty states (no folders / empty playlist / search empty / searching) | `compute_empty_state` | tested `ux:E.empty_*`, `ux:E.radio_search_*`, `ux:E.youtube_*`, `rmain:library-empty` |
@@ -88,7 +88,7 @@ possible but not written yet).
 
 | Control | Code | Status |
 |---|---|---|
-| `Local \| Radio \| YouTube` segmented tabs (radius 8/6, 32px) | `rc_tabs_`, `paint()` | tested `ux:B.segment_tabs_standard_radius`, `B.segment_hit_rects_unchanged`, `ux:C.tab_*`, `clicks:step11_tab_*`; renders `rmain:*` |
+| `Local \| Radio \| YouTube` segmented tabs (radius 4/4, 32px) | `rc_tabs_`, `paint()` | tested `ux:B.segment_tabs_standard_radius`, `B.segment_hit_rects_unchanged`, `ux:C.tab_*`, `clicks:step11_tab_*`; renders `rmain:*` |
 | Tab switch / tab view memory / default views | `TabRestoreAction`, `restore_tab_view` | tested `ux:C.tab_*` (9), `ux:B.tab_switch_keeps_origin_queue_paused_state` |
 | Section headers (LIBRARY, PLAYLISTS, MUSIC FOLDERS, MY RADIOS, RECENT, COUNTRIES, CATEGORIES, MY YOUTUBE, LIGHTMUSIC FAVS, FAVS groups) | `paint_section`, `SectionRadioGroup`, `SectionFavsGroup`, `toggle_sidebar_group` | tested paint renders `rmain:*`; collapsed-header bars `ux:B.origin_left_bars_collapsed_section_header`, `B.yt_origin_collapsed_my_youtube_header`, `B.yt_favs_origin_collapsed_section_header`; type-C click singles `ux:A.sidebar_section_click_main_unchanged`, `B.sidebar_chevron_dblclick_toggles_once` |
 | Unified sidebar row dispatch (A/B/C/D, click/double-click/chevron/Enter/arrows) | `classify_sidebar_row`, `activate_sidebar_row` | tested `ux:A.sidebar_*`, `A.radio_sidebar_*`, `A.yt_sidebar_*`, `E.stale_search_response_discarded` |
@@ -117,7 +117,7 @@ possible but not written yet).
 | Queue rows click / double-click jump / drag reorder | `PlaylistHit::Row`, `DRAG_PLAYLIST_ROW` | tested `clicks:step12_queue_*`, `ux:D.queue_row_*` |
 | Queue row right-click + Play action | `show_playlist_menu` | tested `ux:D.queue_row_local/youtube/radio_menu`, `D.queue_row_rclick_play_action`, `D.go_origin_queue_row_menu` |
 | Queue row Delete key | `on_key_down VK_DELETE` | tested `clicks:step18_queue_delete_key` |
-| Queue/recommended row action column (88px fixed before Duration; 32×32 buttons, 20px icons, 8px gap; rest/hover/button-hover/saved; radius-6 button hover + tooltip; add-to-queue Fluent `AddTo` glyph ECC8; click does not select/play) | `display_action_column_rect`, `display_action_button_rect`, `paint_action_button`, `hover_action_*` | tested `ux:E.queue_action_buttons_geometry`, `E.queue_action_buttons_click_and_tooltips`; renders `rmain:queue-actions-rest/myqueue-hover/recommended-hover/button-hover` all 4 variants; picker = **NC** (popover) |
+| Queue/recommended row action column (88px fixed before Duration; 32×32 buttons, 20px icons, 8px gap; rest/hover/button-hover/saved; radius-2 hover contour + tooltip; add-to-queue Fluent `AddTo` glyph ECC8; click does not select/play) | `display_action_column_rect`, `display_action_button_rect`, `paint_action_button`, `hover_action_*` | tested `ux:E.queue_action_buttons_geometry`, `E.queue_action_buttons_click_and_tooltips`; renders `rmain:queue-actions-rest/myqueue-hover/recommended-hover/button-hover` all 4 variants; picker = **NC** (popover) |
 | Queue columns header sort + resize + visibility menu | `show_playlist_column_menu`, `sort_playlist_by_column` | **pending** (drag-resize/resort logic unit-tested; header menu model not asserted) |
 | Autoplay section header + collapse/expand + ON/OFF switch + rows + add/like buttons + delete key | `AutoplayHeader`, `AutoplayRow`, `AutoplaySwitch`, `sync_rows` | tested `ux:E.autoplay_separate_from_user_queue`, `E.autoplay_section_rows_and_header`, `E.autoplay_header_hit`, `E.autoplay_collapse_header_only_persisted`, `E.autoplay_collapsed_switch_toggles`, `E.autoplay_collapsed_transport_controls`, `E.autoplay_row_hit`, `E.autoplay_dblclick_promotes_and_plays`, `E.autoplay_promote_to_queue`, `E.autoplay_discard_row`, `E.autoplay_off_drops_pending_keeps_playback`, `E.autoplay_natural_end_promotes_first`, `E.autoplay_off_natural_end_stops_no_fetch`, `E.autoplay_hidden_during_radio`; persistence unit `test_core` `autoplay_collapsed` |
 | Recommended main-pane view (`Go to song` on promoted recommendation: current + following recs, play next row; stays in YouTube tab/search context) | `open_recommended_view`, `ViewMode::Recommended`, `go_to_playing_origin` fallback | tested `ux:E.go_to_song_recommended_opens_main_view`, `E.recommended_view_plays_next_recommendation`; capture `qa:e_recommended_main_view.png` |
