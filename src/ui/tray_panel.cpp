@@ -539,16 +539,15 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
         const bool on = st.snap.shuffle;
         const bool hot = st.hover == kHitShuffle && st.pressed != kHitShuffle;
         const bool down = st.pressed == kHitShuffle;
+        const int toggle_r = compact_toggle_radius(r);
         if (on) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r,
                          down ? style_accent_pressed(theme)
                               : hot ? style_accent_hover(theme) : theme.accent);
         } else if (hot) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
-                         style_hover_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r, style_hover_fill(theme));
         } else if (down) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
-                         style_press_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r, style_press_fill(theme));
         }
         c.text(fonts.icons, glyph::kShuffle, r, DT_CENTER, on ? theme.on_accent : theme.text2);
     }
@@ -559,17 +558,16 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
         const bool hot = st.hover == kHitVolumeButton && st.pressed != kHitVolumeButton;
         const bool down = st.pressed == kHitVolumeButton;
         const bool open = st.volume_popover_open;
+        const int toggle_r = compact_toggle_radius(r);
         if (open) {
             // Active while its popover is open, like a toggled transport button.
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r,
                          down ? style_accent_pressed(theme)
                               : hot ? style_accent_hover(theme) : theme.accent);
         } else if (hot) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
-                         style_hover_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r, style_hover_fill(theme));
         } else if (down) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
-                         style_press_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, toggle_r, style_press_fill(theme));
         }
         const COLORREF glyph_color =
             (open || down) ? theme.on_accent : (muted ? theme.text2 : theme.text);

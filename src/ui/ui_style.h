@@ -277,6 +277,16 @@ inline int segmented_control_width(const ScaleFn& s, int text_width, int min_log
     return std::max(text_width + s(ui_metrics::kSegmentTextPad), s(min_logical_width));
 }
 
+// Compact icon toggles (transport/tray shuffle, repeat, queue, speaker) use a
+// circular fill so their active/hover/pressed state matches the round
+// play/pause and pill prev/next controls they sit beside.
+inline int compact_toggle_radius(const RECT& r)
+{
+    const int w = static_cast<int>(r.right - r.left);
+    const int h = static_cast<int>(r.bottom - r.top);
+    return std::max(0, std::min(w, h) / 2);
+}
+
 // Horizontal slider helpers: fraction (0..1) from a client x over `track`, and
 // the matching x position for a fraction.
 inline double slider_fraction_at(int x, const RECT& track)

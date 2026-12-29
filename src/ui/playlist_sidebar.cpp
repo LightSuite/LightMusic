@@ -1443,7 +1443,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (b.right <= b.left || b.bottom <= b.top)
             return;
         if (hovered)
-            canvas.round_fill(b.left, b.top, b.right, b.bottom, S(ui_metrics::kRadiusHover),
+            canvas.round_fill(b.left, b.top, b.right, b.bottom, S(ui_metrics::kRadiusControl),
                               style_selected_focus_card(theme));
         // Same 20px circular mark style/size as the main track list's Liked
         // widget (accent circle + check; ring circle + plus/queue-add).

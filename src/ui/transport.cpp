@@ -287,7 +287,7 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         }
         if (has_fill)
             canvas.round_fill(r.left, r.top, r.right, r.bottom,
-                              S(ui_metrics::kRadiusHover), fill);
+                              compact_toggle_radius(r), fill);
         canvas.text(fonts.icons_large, glyph_text, r, DT_CENTER, fg);
     };
 
@@ -514,10 +514,11 @@ void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     {
         if (pressed == TransportControl::VolumeIcon) {
             canvas.round_fill(rc_volume_icon_.left, rc_volume_icon_.top, rc_volume_icon_.right,
-                              rc_volume_icon_.bottom, S(8), style_press_fill(theme));
+                              rc_volume_icon_.bottom, compact_toggle_radius(rc_volume_icon_),
+                              style_press_fill(theme));
         } else if (hover == TransportControl::VolumeIcon) {
             canvas.round_fill(rc_volume_icon_.left, rc_volume_icon_.top, rc_volume_icon_.right,
-                              rc_volume_icon_.bottom, S(ui_metrics::kRadiusHover),
+                              rc_volume_icon_.bottom, compact_toggle_radius(rc_volume_icon_),
                               style_hover_fill(theme));
         }
         const COLORREF speaker = vol == 0 ? theme.text2 : theme.text;

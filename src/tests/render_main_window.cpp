@@ -117,6 +117,10 @@ struct FakeCase {
     bool youtube_home = false;
     bool home_loading = false;
     bool shuffle_queue = false;
+    bool shuffle = false;
+    int repeat_mode = 0;
+    int hover_transport = 0;   // TransportControl enum value
+    int pressed_transport = 0; // TransportControl enum value
     std::wstring youtube_query;
     int recommended = 0;
     bool recommended_enabled = true;
@@ -233,6 +237,19 @@ std::vector<FakeCase> fake_cases()
         c.shuffle_queue = true;
         c.recommended = 2;
         c.recommended_enabled = true;
+        cases.push_back(c);
+    }
+    {
+        // Transport toggle states: shuffle active+hover, repeat active+pressed,
+        // queue active at rest (compact circular contours).
+        FakeCase c{ L"transport-toggles-active" };
+        c.library = lib;
+        c.queue.assign(lib.begin(), lib.begin() + 6);
+        c.queue_current = 1;
+        c.shuffle = true;
+        c.repeat_mode = 1;
+        c.hover_transport = static_cast<int>(TransportControl::Shuffle);
+        c.pressed_transport = static_cast<int>(TransportControl::Repeat);
         cases.push_back(c);
     }
     {
@@ -449,9 +466,13 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
 
     app.library_.set_tracks(std::vector<Track>(fc.library));
     app.queue_.set_items(fc.queue, fc.queue_current);
-    if (fc.shuffle_queue) {
+    if (fc.shuffle_queue || fc.shuffle) {
         app.settings_.shuffle = true;
         app.queue_.set_shuffle(true);
+    }
+    if (fc.repeat_mode != 0) {
+        app.settings_.repeat_mode = fc.repeat_mode;
+        app.queue_.set_repeat(static_cast<RepeatMode>(fc.repeat_mode));
     }
     if (fc.recommended > 0) {
         app.recommended_.clear();
@@ -528,6 +549,8 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     if (fc.home_loading)
         mw.scan_tick_ = 20; // mid-travel frame of the indeterminate bar
     mw.layout();
+    mw.hover_transport_ = static_cast<TransportControl>(fc.hover_transport);
+    mw.pressed_transport_ = static_cast<TransportControl>(fc.pressed_transport);
     if (fc.select_row >= 0 &&
         fc.select_row < static_cast<int>(app.row_count()))
         mw.track_list_.select_single(fc.select_row, app.row_count(), false);
