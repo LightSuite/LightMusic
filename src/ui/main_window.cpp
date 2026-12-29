@@ -8729,6 +8729,11 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             app_->on_scan_done();
         return 0;
     }
+    if (msg == WM_APP_VOLUME_WHEEL) {
+        if (app_)
+            app_->adjust_volume_by_wheel_delta(static_cast<int>(static_cast<short>(static_cast<INT_PTR>(wparam))));
+        return 0;
+    }
     if (msg == WM_APP_ARTWORK_READY) {
         if (hwnd_ && rc_sidebar_.right > rc_sidebar_.left)
             InvalidateRect(hwnd_, &rc_sidebar_, FALSE);

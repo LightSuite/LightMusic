@@ -42,6 +42,7 @@
 constexpr UINT WM_APP_SCAN_DONE = WM_APP + 2;
 constexpr UINT WM_APP_ARTWORK_READY = WM_APP + 3;
 constexpr UINT WM_APP_THEME_RECHECK = WM_APP + 4;
+constexpr UINT WM_APP_VOLUME_WHEEL = WM_APP + 5;
 
 // Global multimedia-key hotkeys (RegisterHotKey on the main window, work while
 // the app is unfocused or hidden in the tray).

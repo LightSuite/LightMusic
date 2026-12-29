@@ -7,6 +7,7 @@
 #include "session_store.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <ctime>
 #include <filesystem>
@@ -688,28 +689,110 @@ int App::find_visible_row_by_path(const std::wstring& path) const
 
 namespace {
 HHOOK g_volume_wheel_hook = nullptr;
-App* g_volume_wheel_owner = nullptr;
+std::atomic<HWND> g_volume_wheel_target{ nullptr };
+HANDLE g_volume_wheel_thread = nullptr;
+std::atomic<DWORD> g_volume_wheel_thread_id{ 0 };
+HANDLE g_volume_wheel_ready = nullptr;
+std::atomic<bool> g_volume_wheel_ok{ false };
 
-// Global Ctrl+Alt+mouse-wheel volume shortcut. Low-level mouse hooks are
-// dispatched on the installing UI thread; normal wheel events pass through
-// untouched and only the consumed shortcut combo changes volume.
+// Global Ctrl+Alt+mouse-wheel volume shortcut. The low-level mouse hook runs on its own
+// message-pumped thread: installing it on the UI thread made every physical wheel event in
+// every app wait for LightMusic's UI queue (heavy scans/repaints stalled scrolling in Edge,
+// OpenCode, etc.). Normal wheel events pass straight through; only Ctrl+Alt is consumed and
+// forwarded asynchronously to the UI window.
 LRESULT CALLBACK volume_wheel_hook_proc(int code, WPARAM wparam, LPARAM lparam)
 {
-    if (code == HC_ACTION && wparam == WM_MOUSEWHEEL && g_volume_wheel_owner) {
-        const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
-        if (info) {
-            const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
-            const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
-            if (ctrl && alt) {
-                const int delta = static_cast<short>(HIWORD(info->mouseData));
-                if (delta != 0) {
-                    g_volume_wheel_owner->adjust_volume_by_wheel_delta(delta);
-                    return 1;
+    if (code == HC_ACTION && wparam == WM_MOUSEWHEEL) {
+        const HWND target = g_volume_wheel_target.load(std::memory_order_acquire);
+        if (target) {
+            const auto* info = reinterpret_cast<const MSLLHOOKSTRUCT*>(lparam);
+            if (info) {
+                const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+                const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+                if (ctrl && alt) {
+                    const int delta = static_cast<short>(HIWORD(info->mouseData));
+                    if (delta != 0) {
+                        PostMessageW(target, WM_APP_VOLUME_WHEEL,
+                                     static_cast<WPARAM>(static_cast<short>(delta)), 0);
+                        return 1;
+                    }
                 }
             }
         }
     }
-    return CallNextHookEx(g_volume_wheel_hook, code, wparam, lparam);
+    return CallNextHookEx(nullptr, code, wparam, lparam);
+}
+
+DWORD WINAPI volume_wheel_thread_proc(LPVOID)
+{
+    MSG msg{};
+    PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    g_volume_wheel_thread_id.store(GetCurrentThreadId(), std::memory_order_release);
+    g_volume_wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, volume_wheel_hook_proc,
+                                            GetModuleHandleW(nullptr), 0);
+    g_volume_wheel_ok.store(g_volume_wheel_hook != nullptr, std::memory_order_release);
+    if (g_volume_wheel_ready)
+        SetEvent(g_volume_wheel_ready);
+    if (!g_volume_wheel_hook)
+        return 0;
+    while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
+    }
+    UnhookWindowsHookEx(g_volume_wheel_hook);
+    g_volume_wheel_hook = nullptr;
+    return 0;
+}
+
+void start_volume_wheel_hook(HWND target)
+{
+    if (g_volume_wheel_thread || !target)
+        return;
+    g_volume_wheel_target.store(target, std::memory_order_release);
+    g_volume_wheel_thread_id.store(0, std::memory_order_relaxed);
+    g_volume_wheel_ok.store(false, std::memory_order_release);
+    g_volume_wheel_ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (!g_volume_wheel_ready) {
+        g_volume_wheel_target.store(nullptr, std::memory_order_release);
+        return;
+    }
+    g_volume_wheel_thread = CreateThread(nullptr, 0, volume_wheel_thread_proc, nullptr, 0, nullptr);
+    if (!g_volume_wheel_thread) {
+        CloseHandle(g_volume_wheel_ready);
+        g_volume_wheel_ready = nullptr;
+        g_volume_wheel_target.store(nullptr, std::memory_order_release);
+        return;
+    }
+    WaitForSingleObject(g_volume_wheel_ready, 2000);
+    CloseHandle(g_volume_wheel_ready);
+    g_volume_wheel_ready = nullptr;
+    if (!g_volume_wheel_ok.load(std::memory_order_acquire)) {
+        const DWORD tid = g_volume_wheel_thread_id.load(std::memory_order_acquire);
+        if (tid)
+            PostThreadMessageW(tid, WM_QUIT, 0, 0);
+        WaitForSingleObject(g_volume_wheel_thread, 1000);
+        CloseHandle(g_volume_wheel_thread);
+        g_volume_wheel_thread = nullptr;
+        g_volume_wheel_thread_id.store(0, std::memory_order_release);
+        g_volume_wheel_target.store(nullptr, std::memory_order_release);
+    }
+}
+
+void stop_volume_wheel_hook()
+{
+    g_volume_wheel_target.store(nullptr, std::memory_order_release);
+    if (!g_volume_wheel_thread)
+        return;
+    const DWORD tid = g_volume_wheel_thread_id.load(std::memory_order_acquire);
+    if (tid)
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    if (WaitForSingleObject(g_volume_wheel_thread, 1500) == WAIT_TIMEOUT)
+        TerminateThread(g_volume_wheel_thread, 0);
+    CloseHandle(g_volume_wheel_thread);
+    g_volume_wheel_thread = nullptr;
+    g_volume_wheel_thread_id.store(0, std::memory_order_release);
+    g_volume_wheel_hook = nullptr;
+    g_volume_wheel_ok.store(false, std::memory_order_release);
 }
 } // namespace
 
@@ -1054,11 +1137,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
             RegisterHotKey(hwnd, kHotkeyNext, MOD_NOREPEAT, VK_MEDIA_NEXT_TRACK);
             RegisterHotKey(hwnd, kHotkeyPrev, MOD_NOREPEAT, VK_MEDIA_PREV_TRACK);
         }
-        g_volume_wheel_owner = this;
-        g_volume_wheel_hook = SetWindowsHookExW(WH_MOUSE_LL, volume_wheel_hook_proc,
-                                                GetModuleHandleW(nullptr), 0);
-        if (!g_volume_wheel_hook)
-            g_volume_wheel_owner = nullptr;
+        start_volume_wheel_hook(main_window_.hwnd());
     }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
@@ -1088,11 +1167,7 @@ void App::shutdown()
             UnregisterHotKey(main_window_.hwnd(), kHotkeyPlayPause);
             UnregisterHotKey(main_window_.hwnd(), kHotkeyNext);
             UnregisterHotKey(main_window_.hwnd(), kHotkeyPrev);
-            if (g_volume_wheel_hook) {
-                UnhookWindowsHookEx(g_volume_wheel_hook);
-                g_volume_wheel_hook = nullptr;
-            }
-            g_volume_wheel_owner = nullptr;
+            stop_volume_wheel_hook();
             KillTimer(main_window_.hwnd(), kTickTimerId);
             if (tray_.added())
                 tray_.remove();
