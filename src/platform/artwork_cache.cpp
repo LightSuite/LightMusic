@@ -21,6 +21,18 @@ namespace {
 
 constexpr uint64_t kMaxSidecarBytes = 24ull * 1024ull * 1024ull;
 
+size_t bitmap_bytes(HBITMAP bitmap)
+{
+    if (!bitmap)
+        return 0;
+    BITMAP bm{};
+    if (GetObjectW(bitmap, sizeof(bm), &bm) == 0 || bm.bmWidth <= 0 || bm.bmHeight <= 0)
+        return 0;
+    const size_t bpp = bm.bmBitsPixel > 0 ? bm.bmBitsPixel : 32;
+    return static_cast<size_t>(bm.bmWidth) * static_cast<size_t>(bm.bmHeight) *
+           ((bpp + 7u) / 8u);
+}
+
 template <typename T>
 class ComPtr {
 public:
@@ -165,8 +177,9 @@ size_t ArtworkCache::KeyHash::operator()(const Key& key) const
     return h;
 }
 
-ArtworkCache::ArtworkCache(size_t max_entries)
-    : max_entries_(max_entries == 0 ? 1 : max_entries)
+ArtworkCache::ArtworkCache(size_t max_entries, size_t max_bytes)
+    : max_entries_(max_entries == 0 ? 1 : max_entries),
+      max_bytes_(max_bytes == 0 ? 1 : max_bytes)
 {
 }
 
@@ -208,6 +221,7 @@ void ArtworkCache::clear()
 {
     entries_.clear();
     map_.clear();
+    total_bytes_ = 0;
     last_path_.clear();
     last_edge_ = 0;
     last_valid_ = false;
@@ -239,8 +253,23 @@ bool ArtworkCache::lookup_touch(const Key& key, HBITMAP& out_bitmap, BitmapPtr* 
     return true;
 }
 
+bool ArtworkCache::owner_in_entries(const BitmapHandle* owner) const
+{
+    if (!owner)
+        return false;
+    for (const Entry& entry : entries_) {
+        if (entry.bitmap.get() == owner)
+            return true;
+    }
+    return false;
+}
+
 HBITMAP ArtworkCache::insert_entry(Key key, BitmapPtr bitmap)
 {
+    if (bitmap && bitmap->bitmap && bitmap->bytes == 0)
+        bitmap->bytes = bitmap_bytes(bitmap->bitmap);
+    const bool new_owner = bitmap && !owner_in_entries(bitmap.get());
+    const size_t added_bytes = new_owner ? bitmap->bytes : 0;
     HBITMAP result = bitmap ? bitmap->bitmap : nullptr;
     Entry entry;
     entry.path = key.path;
@@ -255,16 +284,22 @@ HBITMAP ArtworkCache::insert_entry(Key key, BitmapPtr bitmap)
         entries_.pop_front();
         return nullptr;
     }
+    total_bytes_ += added_bytes;
     evict_over_limit();
     return result;
 }
 
 void ArtworkCache::evict_over_limit()
 {
-    while (entries_.size() > max_entries_) {
+    while ((entries_.size() > max_entries_ || total_bytes_ > max_bytes_) &&
+           entries_.size() > 1) {
         Entry& last = entries_.back();
+        BitmapHandle* owner = last.bitmap.get();
+        size_t bytes = owner ? owner->bytes : 0;
         map_.erase(Key{last.path, last.file_size, last.mtime_unix, last.max_edge_px});
         entries_.pop_back();
+        if (owner && !owner_in_entries(owner))
+            total_bytes_ = total_bytes_ > bytes ? total_bytes_ - bytes : 0;
     }
 }
 
@@ -319,12 +354,18 @@ HBITMAP ArtworkCache::take_thumbnail_for_path(const std::wstring& raw_path, int 
         return nullptr;
     EntryList::iterator list_it = it->second;
     HBITMAP bitmap = nullptr;
+    BitmapHandle* owner = nullptr;
+    size_t bytes = 0;
     if (list_it->bitmap) {
-        bitmap = list_it->bitmap->bitmap;
-        list_it->bitmap->bitmap = nullptr; // ownership transferred to caller
+        owner = list_it->bitmap.get();
+        bytes = owner->bytes;
+        bitmap = owner->bitmap;
+        owner->bitmap = nullptr; // ownership transferred to caller
     }
     map_.erase(it);
     entries_.erase(list_it);
+    if (owner && !owner_in_entries(owner))
+        total_bytes_ = total_bytes_ > bytes ? total_bytes_ - bytes : 0;
     last_path_.clear();
     last_edge_ = 0;
     last_valid_ = false;
@@ -348,8 +389,12 @@ void ArtworkCache::adopt_thumbnail_for_path(const std::wstring& raw_path, int ma
     Key key{path, file_size, mtime_unix, edge};
     auto existing = map_.find(key);
     if (existing != map_.end()) {
+        BitmapHandle* owner = existing->second->bitmap.get();
+        size_t bytes = owner ? owner->bytes : 0;
         entries_.erase(existing->second);
         map_.erase(existing);
+        if (owner && !owner_in_entries(owner))
+            total_bytes_ = total_bytes_ > bytes ? total_bytes_ - bytes : 0;
     }
     if (last_valid_ && last_edge_ == edge && last_path_ == path) {
         last_valid_ = false;

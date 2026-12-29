@@ -76,7 +76,6 @@ private:
     HBITMAP bitmap_ = nullptr;
     HGDIOBJ old_bitmap_ = nullptr;
     uint32_t* pixels_ = nullptr;
-    IDWriteBitmapRenderTarget* text_target_ = nullptr;
     int w_ = 0;
     int h_ = 0;
     int stride_ = 0;

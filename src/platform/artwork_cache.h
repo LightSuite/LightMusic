@@ -64,9 +64,13 @@ inline int artwork_bucket_edge(int edge_px)
 // return nullptr gracefully.
 class ArtworkCache {
 public:
-    // max_entries bounds the LRU (0 is clamped to 1). Single-track surfaces
-    // construct with a small cap; the row cache keeps the 256 default.
-    explicit ArtworkCache(size_t max_entries = 256);
+    // max_entries and max_bytes bound the LRU (0 is clamped to 1). The newest
+    // entry is always retained so returned bitmaps stay valid; older entries
+    // are evicted by count or decoded-bitmap bytes, whichever comes first.
+    // Single-track surfaces construct with a small cap/budget; the row cache
+    // keeps the 256-entry default with a 16 MiB bitmap budget.
+    explicit ArtworkCache(size_t max_entries = 256,
+                          size_t max_bytes = 16ull * 1024ull * 1024ull);
     ~ArtworkCache();
     ArtworkCache(const ArtworkCache&) = delete;
     ArtworkCache& operator=(const ArtworkCache&) = delete;
@@ -102,6 +106,7 @@ public:
 private:
     struct BitmapHandle {
         HBITMAP bitmap = nullptr;
+        size_t bytes = 0;
         ~BitmapHandle();
     };
     using BitmapPtr = std::shared_ptr<BitmapHandle>;
@@ -135,6 +140,7 @@ private:
     bool lookup_touch(const Key& key, HBITMAP& out_bitmap, BitmapPtr* out_owner);
     HBITMAP insert_entry(Key key, BitmapPtr bitmap);
     void evict_over_limit();
+    bool owner_in_entries(const BitmapHandle* owner) const;
 
     // One-entry memo for the currently displayed track: skips the per-repaint
     // file stat and LRU lookup (transport repaints 10x/s while playing).
@@ -147,5 +153,7 @@ private:
     EntryList entries_; // most recently used first
     EntryMap map_;
     size_t max_entries_ = 256;
+    size_t max_bytes_ = 16ull * 1024ull * 1024ull;
+    size_t total_bytes_ = 0; // unique decoded bitmap bytes held by entries_
     IWICImagingFactory* factory_ = nullptr;
 };

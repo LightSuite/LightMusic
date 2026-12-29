@@ -70,8 +70,8 @@ struct FormatEntry {
 std::vector<FormatEntry> g_formats;
 size_t g_last_format_index = static_cast<size_t>(-1);
 
-constexpr size_t kMaxMeasureCache = 8192;
-constexpr size_t kMaxLayoutCache = 2048;
+constexpr size_t kMaxMeasureCache = 4096;
+constexpr size_t kMaxLayoutCache = 1024;
 
 struct MeasureKey {
     std::wstring face;
@@ -174,10 +174,10 @@ struct GlyphBox {
     std::vector<uint8_t> cov; // w*h*3, RGB coverage bytes
     std::vector<GlyphRun> runs;
 };
-constexpr size_t kMaxGlyphCache = 1024;
+constexpr size_t kMaxGlyphCache = 512;
 // Byte budget for the coverage payloads (w*h*3 each): the entry cap alone
-// allowed ~1024 large boxes, so eviction tracks the retained bytes too.
-constexpr size_t kMaxGlyphCacheBytes = 4u * 1024u * 1024u;
+// allowed large boxes, so eviction tracks the retained bytes too.
+constexpr size_t kMaxGlyphCacheBytes = 2u * 1024u * 1024u;
 std::unordered_map<LayoutKey, GlyphBox, LayoutKeyHash> g_glyph_cache;
 size_t g_glyph_cache_bytes = 0;
 
@@ -211,7 +211,7 @@ struct TrimKeyHash {
         return h;
     }
 };
-constexpr size_t kMaxTrimCache = 2048;
+constexpr size_t kMaxTrimCache = 1024;
 std::unordered_map<TrimKey, std::wstring, TrimKeyHash> g_trim_cache;
 
 void clear_layout_cache()
@@ -595,6 +595,52 @@ void text_release_render_target(IDWriteBitmapRenderTarget* target)
 
 namespace {
 
+// Small lazy per-thread DirectWrite capture surface. Glyphs are rendered at
+// (0,0) into a box-sized target and copied to the canvas; this replaces the
+// old full-window DirectWrite bitmap target (a second window-sized DIB).
+struct ScratchTargetState {
+    IDWriteBitmapRenderTarget* target = nullptr;
+    int width = 0;
+    int height = 0;
+};
+thread_local ScratchTargetState g_scratch_target;
+
+int scratch_bucket(int value, int first, int limit)
+{
+    int bucket = first;
+    while (bucket < value && bucket < limit)
+        bucket <<= 1;
+    return bucket >= value && bucket <= limit ? bucket : 0;
+}
+
+IDWriteBitmapRenderTarget* ensure_scratch_target(HDC reference_dc, int need_w, int need_h)
+{
+    if (!g_gdi_interop || !reference_dc || need_w <= 0 || need_h <= 0)
+        return nullptr;
+    if (g_scratch_target.target && g_scratch_target.width >= need_w &&
+        g_scratch_target.height >= need_h)
+        return g_scratch_target.target;
+    const int bucket_w = scratch_bucket(need_w, 256, 8192);
+    const int bucket_h = scratch_bucket(need_h, 64, 1024);
+    if (bucket_w <= 0 || bucket_h <= 0)
+        return nullptr;
+    const int new_w = std::max(g_scratch_target.width, bucket_w);
+    const int new_h = std::max(g_scratch_target.height, bucket_h);
+    if (g_scratch_target.target) {
+        text_release_render_target(g_scratch_target.target);
+        g_scratch_target.target = nullptr;
+    }
+    g_scratch_target.width = 0;
+    g_scratch_target.height = 0;
+    IDWriteBitmapRenderTarget* target = text_create_render_target(reference_dc, new_w, new_h);
+    if (!target)
+        return nullptr;
+    g_scratch_target.target = target;
+    g_scratch_target.width = new_w;
+    g_scratch_target.height = new_h;
+    return target;
+}
+
 bool resolve_target_dib(IDWriteBitmapRenderTarget* target, HDC memory_dc, TargetDib& out)
 {
     if (g_dib_cache.target == target) {
@@ -625,11 +671,19 @@ bool resolve_target_dib(IDWriteBitmapRenderTarget* target, HDC memory_dc, Target
 
 } // namespace
 
+void text_release_thread_target()
+{
+    if (g_scratch_target.target) {
+        text_release_render_target(g_scratch_target.target);
+        g_scratch_target.target = nullptr;
+    }
+    g_scratch_target.width = 0;
+    g_scratch_target.height = 0;
+}
 
-void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_width,
-               int canvas_height, uint32_t* canvas_pixels, int canvas_stride,
-               const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
-               COLORREF color, const RECT* clip)
+void text_draw(HDC canvas_dc, int canvas_width, int canvas_height, uint32_t* canvas_pixels,
+               int canvas_stride, const UiFont& font, const std::wstring& value, const RECT& rect,
+               UINT format, COLORREF color, const RECT* clip)
 {
     RECT clip_rect{ 0, 0, canvas_width, canvas_height };
     if (clip) {
@@ -640,7 +694,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     }
     if (clip_rect.right <= clip_rect.left || clip_rect.bottom <= clip_rect.top)
         return;
-    if (!target || !g_factory || !g_rendering_params || !canvas_dc || value.empty()) {
+    if (!g_factory || !g_rendering_params || !canvas_dc || value.empty()) {
         if (!value.empty())
             stat_rejected();
         return;
@@ -870,21 +924,12 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
     if (box_right <= box_left || box_bottom <= box_top)
         return;
 
-    HDC target_dc = target->GetMemoryDC();
-
-    /* Seed the render target with the pixels already on the canvas so
-       anti-aliased glyphs blend over existing text and shapes instead of
-       erasing them, then copy the glyph box back. Prefer direct memory copies
-       between the two DIBs; fall back to BitBlt when the render target does
-       not expose its DIB section. */
     const int box_width = box_right - box_left;
     const int box_height = box_bottom - box_top;
+    IDWriteBitmapRenderTarget* target = nullptr;
+    HDC target_dc = nullptr;
     TargetDib dib;
-    const bool dib_ok = canvas_pixels && canvas_stride != 0 &&
-                        resolve_target_dib(target, target_dc, dib);
-    const bool direct = dib_ok && box_left >= 0 && box_top >= 0 &&
-                        box_right <= canvas_width && box_bottom <= canvas_height &&
-                        box_right <= dib.width && box_bottom <= dib.height;
+    bool dib_ok = false;
 
     /* Glyph capture: render white-on-black once, store per-channel coverage,
        then composite onto the canvas. Subsequent paints (every drag step,
@@ -895,22 +940,34 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
         const int gbh = layout_entry.rel_bottom - layout_entry.rel_top;
         const int gbx = draw_left + layout_entry.rel_left;
         const int gby = draw_top + layout_entry.rel_top;
-        const bool glyph_ok = dib_ok && gbw > 0 && gbh > 0 && gbw <= 8192 && gbh <= 1024 &&
-                              gbx >= 0 && gby >= 0 && gbx + gbw <= dib.width &&
-                              gby + gbh <= dib.height;
+        const bool can_capture = canvas_pixels && canvas_stride != 0 && gbw > 0 && gbh > 0 &&
+                                 gbw <= 8192 && gbh <= 1024 && gbx >= 0 && gby >= 0 &&
+                                 gbx + gbw <= canvas_width && gby + gbh <= canvas_height;
+        if (can_capture) {
+            target = ensure_scratch_target(canvas_dc, gbw, gbh);
+            if (target) {
+                target_dc = target->GetMemoryDC();
+                dib_ok = resolve_target_dib(target, target_dc, dib);
+            }
+        }
+        const bool glyph_ok = dib_ok && gbw > 0 && gbh > 0 && dib.width >= gbw &&
+                              dib.height >= gbh;
         if (glyph_ok) {
             // Capture black-on-white: coverage is recovered in the composite
             // as 1 - decode_srgb(px), which reproduces DirectWrite's own
             // linear-light ClearType blending (white-on-black extraction
             // does not: it produced rainbow fringes).
-            for (int y = gby; y < gby + gbh; ++y)
-                memset(dib.bits + static_cast<size_t>(y * dib.stride + gbx), 0xFF,
+            for (int y = 0; y < gbh; ++y)
+                memset(dib.bits + static_cast<size_t>(y * dib.stride), 0xFF,
                        static_cast<size_t>(gbw) * sizeof(uint32_t));
             unsigned int missing_glyphs = 0;
             BitmapTextRenderer white(target, g_rendering_params, RGB(0, 0, 0),
                                      &missing_glyphs);
-            layout_entry.layout->Draw(nullptr, &white, static_cast<FLOAT>(draw_left),
-                                      static_cast<FLOAT>(draw_top));
+            // Draw the ink box at the scratch target's origin; integer shift
+            // preserves the subpixel phase ClearType needs.
+            layout_entry.layout->Draw(nullptr, &white,
+                                      static_cast<FLOAT>(-layout_entry.rel_left),
+                                      static_cast<FLOAT>(-layout_entry.rel_top));
             GdiFlush();
             GlyphBox box;
             box.w = gbw;
@@ -921,8 +978,7 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             box.missing_glyphs = missing_glyphs;
             box.cov.resize(static_cast<size_t>(gbw) * static_cast<size_t>(gbh) * 3);
             for (int yy = 0; yy < gbh; ++yy) {
-                const uint32_t* srow =
-                    dib.bits + static_cast<size_t>((gby + yy) * dib.stride + gbx);
+                const uint32_t* srow = dib.bits + static_cast<size_t>(yy) * static_cast<size_t>(dib.stride);
                 uint8_t* crow = &box.cov[static_cast<size_t>(yy) * static_cast<size_t>(gbw) * 3];
                 int run_start = -1;
                 for (int xx = 0; xx < gbw; ++xx) {
@@ -971,30 +1027,44 @@ void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_widt
             return;
         }
     }
+
+    /* Fallback: seed a box-sized scratch target with the canvas pixels so
+       anti-aliased glyphs blend over existing text and shapes, then copy the
+       box back. Prefer direct memory copies between DIBs; fall back to
+       BitBlt when the render target has no accessible DIB section. */
+    target = ensure_scratch_target(canvas_dc, box_width, box_height);
+    if (!target)
+        return;
+    target_dc = target->GetMemoryDC();
+    dib = TargetDib{};
+    dib_ok = canvas_pixels && canvas_stride != 0 &&
+             resolve_target_dib(target, target_dc, dib);
+    const bool direct = dib_ok && box_left >= 0 && box_top >= 0 &&
+                        box_right <= canvas_width && box_bottom <= canvas_height &&
+                        box_width <= dib.width && box_height <= dib.height;
     if (direct) {
         /* No flush needed before seeding: every GDI write to the canvas DC
            (cover/row artwork AlphaBlend/StretchBlt) already calls
            Canvas::sync_gdi() right after itself, and all other canvas
            drawing is direct pixel writes. */
-        for (int y = box_top; y < box_bottom; ++y) {
-            memcpy(dib.bits + static_cast<size_t>(y * dib.stride + box_left),
-                   canvas_pixels + static_cast<size_t>(y * canvas_stride + box_left),
+        for (int y = 0; y < box_height; ++y) {
+            memcpy(dib.bits + static_cast<size_t>(y * dib.stride),
+                   canvas_pixels +
+                       static_cast<size_t>((box_top + y) * canvas_stride + box_left),
                    static_cast<size_t>(box_width) * sizeof(uint32_t));
         }
     } else {
-        BitBlt(target_dc, box_left, box_top, box_width, box_height, canvas_dc, box_left,
-               box_top, SRCCOPY);
+        BitBlt(target_dc, 0, 0, box_width, box_height, canvas_dc, box_left, box_top, SRCCOPY);
     }
 
     unsigned int missing_glyphs = 0;
     BitmapTextRenderer renderer(target, g_rendering_params, color, &missing_glyphs);
-    layout_entry.layout->Draw(nullptr, &renderer, static_cast<FLOAT>(draw_left),
-                              static_cast<FLOAT>(draw_top));
+    layout_entry.layout->Draw(nullptr, &renderer, static_cast<FLOAT>(draw_left - box_left),
+                              static_cast<FLOAT>(draw_top - box_top));
     /* Copy back with BitBlt instead of a flushed memcpy: GDI orders the
        BitBlt after the glyph draws submitted to the same memory DC, so no
        per-cell GdiFlush is needed on the hot path. */
-    BitBlt(canvas_dc, box_left, box_top, box_width, box_height, target_dc, box_left, box_top,
-           SRCCOPY);
+    BitBlt(canvas_dc, box_left, box_top, box_width, box_height, target_dc, 0, 0, SRCCOPY);
     stat_record(visible_text, visible_text ? 1u : 0u, missing_glyphs);
 }
 

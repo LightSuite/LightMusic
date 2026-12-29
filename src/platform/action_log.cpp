@@ -82,6 +82,48 @@ void lm_startup_trace_enable(bool enabled)
     g_startup_trace.store(true);
 }
 
+namespace {
+
+struct ProcessMemoryCountersEx {
+    DWORD cb;
+    DWORD PageFaultCount;
+    SIZE_T PeakWorkingSetSize;
+    SIZE_T WorkingSetSize;
+    SIZE_T QuotaPeakPagedPoolUsage;
+    SIZE_T QuotaPagedPoolUsage;
+    SIZE_T QuotaPeakNonPagedPoolUsage;
+    SIZE_T QuotaNonPagedPoolUsage;
+    SIZE_T PagefileUsage;
+    SIZE_T PeakPagefileUsage;
+    SIZE_T PrivateUsage;
+};
+
+using GetProcessMemoryInfoFn = BOOL(WINAPI*)(HANDLE, ProcessMemoryCountersEx*, DWORD);
+
+void append_process_stats(std::wstring& line)
+{
+    HMODULE psapi = GetModuleHandleW(L"psapi.dll");
+    if (!psapi)
+        psapi = LoadLibraryW(L"psapi.dll");
+    const auto get_info = psapi
+        ? reinterpret_cast<GetProcessMemoryInfoFn>(
+              reinterpret_cast<void*>(GetProcAddress(psapi, "GetProcessMemoryInfo")))
+        : nullptr;
+    ProcessMemoryCountersEx counters{};
+    counters.cb = sizeof(counters);
+    wchar_t stats[96];
+    if (get_info && get_info(GetCurrentProcess(), &counters, sizeof(counters))) {
+        DWORD handles = 0;
+        GetProcessHandleCount(GetCurrentProcess(), &handles);
+        swprintf(stats, 96, L" priv=%lluKB ws=%lluKB h=%lu",
+                 static_cast<unsigned long long>(counters.PrivateUsage / 1024),
+                 static_cast<unsigned long long>(counters.WorkingSetSize / 1024), handles);
+        line += stats;
+    }
+}
+
+} // namespace
+
 void lm_startup_mark(const wchar_t* stage)
 {
     if (!g_startup_trace.load())
@@ -94,6 +136,10 @@ void lm_startup_mark(const wchar_t* stage)
              static_cast<double>(g_startup_freq.QuadPart);
     }
     wchar_t buf[64];
-    swprintf(buf, 64, L"+%.1fms ", ms);
-    lm_log(L"startup", std::wstring(buf) + (stage ? stage : L""));
+    swprintf(buf, 64, L"+%.1fms", ms);
+    std::wstring line = buf;
+    append_process_stats(line);
+    line += L" ";
+    line += (stage ? stage : L"");
+    lm_log(L"startup", line);
 }

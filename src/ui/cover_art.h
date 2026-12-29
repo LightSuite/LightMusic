@@ -63,6 +63,7 @@ private:
     HBITMAP lookup_or_schedule(const std::wstring& path, int edge_px);
     void drain_results();
     void worker_main();
+    void ensure_worker_locked();
 
     ArtworkCache cache_;
     std::wstring last_scheduled_path_;
@@ -73,6 +74,7 @@ private:
     Request pending_;
     bool has_request_ = false;
     bool quit_ = false;
+    bool worker_done_ = false;
     std::thread worker_;
 
     std::mutex result_mutex_;

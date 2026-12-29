@@ -1,8 +1,10 @@
 #pragma once
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -45,7 +47,14 @@ private:
     };
 
     HBITMAP lookup_or_schedule(const std::wstring& path, int edge_px);
-    void worker_main();
+    void worker_main(std::shared_ptr<std::atomic<bool>> done);
+    void reap_finished_locked();
+    void ensure_workers_locked();
+
+    struct Worker {
+        std::thread thread;
+        std::shared_ptr<std::atomic<bool>> done;
+    };
 
     ArtworkCache cache_;
     std::unordered_set<std::wstring> queued_;
@@ -53,7 +62,8 @@ private:
     std::condition_variable request_cv_;
     std::deque<Request> pending_;
     bool quit_ = false;
-    std::vector<std::thread> workers_;
+    std::vector<Worker> workers_;
+    static constexpr size_t kMaxWorkers = 2;
 
     std::mutex result_mutex_;
     std::vector<Result> results_;

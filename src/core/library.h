@@ -89,9 +89,17 @@ public:
     LibraryStats stats() const;
 
 private:
+    // Compact folded search/sort fields (no duplicate name/exact-path copies;
+    // tie-breaks read the immutable source track directly).
     struct FoldedTrack {
-        std::wstring album; // folded raw album tag for filtering
-        TrackSortFields sort;
+        std::wstring title;
+        std::wstring artist;
+        std::wstring album;
+        std::wstring path;
+        std::wstring format_ext;
+        double duration_sec = 0.0;
+        uint32_t bitrate_kbps = 0;
+        uint64_t file_size = 0;
     };
     void ensure_folded_cache() const;
 

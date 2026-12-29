@@ -8,6 +8,7 @@
 #endif
 #include <windows.h>
 
+#include "core/profile.h"
 #include "settings.h"
 #include "theme.h"
 #include "ui_style.h"
@@ -20,4 +21,5 @@
 // persists and applies the supplied settings on each callback.
 void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi,
                          const AppSettings& current,
-                         const std::function<void(const AppSettings&)>& on_change);
+                         const std::function<void(const AppSettings&)>& on_change,
+                         ProfileImportRequest* import_out);

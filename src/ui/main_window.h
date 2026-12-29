@@ -119,6 +119,7 @@ public:
     const UiFonts& fonts() const { return fonts_; }
     int dpi() const { return ui_dpi(); }
     void on_font_scale_changed();
+    void reload_settings_layout();
     void sync_timer_interval();
 
 private:

@@ -26,6 +26,7 @@
 #include "playlist_store.h"
 #include "radio_catalog.h"
 #include "player.h"
+#include "platform/profile_store.h"
 #include "platform/session_store.h"
 #include "settings.h"
 #include "smart_views.h"
@@ -639,6 +640,11 @@ public:
     void on_system_theme_changed();
     void on_taskbar_created();
     void show_options_dialog();
+    void apply_staged_profile(const ProfileImportRequest& request);
+    void lose_library_after_profile_import();
+    void restore_profile_session_after_import();
+    void finish_profile_import_summary();
+    void start_playlist_load_thread();
     // Pushes volume curve/fade/ReplayGain settings into the player.
     void apply_audio_settings();
     void update_tray_icon();
@@ -683,7 +689,7 @@ private:
     std::wstring folder_view_root_path() const;
     std::wstring folder_breadcrumb_target(size_t index) const;
     void invalidate_smart_groups();
-    void ensure_smart_groups();
+    void ensure_smart_groups(SmartGroupKind kind);
     void rebuild_smart_library();
     std::wstring smart_view_title() const;
     void update_current_row();
@@ -963,7 +969,9 @@ private:
     std::vector<SmartGroup> smart_artists_;
     std::vector<SmartGroup> smart_albums_;
     std::vector<SmartGroup> smart_genres_;
-    bool smart_groups_dirty_ = true;
+    bool smart_artists_dirty_ = true;
+    bool smart_albums_dirty_ = true;
+    bool smart_genres_dirty_ = true;
     std::vector<uint32_t> visible_;
     uint64_t view_revision_ = 0; // bumped by recompute_view on every visible rebuild
     int current_row_ = -1;
@@ -1029,10 +1037,6 @@ private:
     void drain_pending_imports();
     void start_track_import(int action, int saved_playlist,
                             const std::vector<std::wstring>& paths);
-    // Smart groups built on the scan worker and adopted on scan completion.
-    std::vector<SmartGroup> scan_smart_artists_;
-    std::vector<SmartGroup> scan_smart_albums_;
-    std::vector<SmartGroup> scan_smart_genres_;
     std::wstring restore_position_path_;
     double restore_position_sec_ = 0.0;
     // The one in-flight play request and, once opened, the stream it plays.
@@ -1077,6 +1081,15 @@ private:
     mutable uint64_t cached_transport_media_seq_ = 0;
 
     uint64_t last_tray_dblclick_tick_ = 0;
+    bool profile_import_summary_pending_ = false;
+    bool profile_import_session_pending_ = false;
+    bool profile_reload_playlists_on_scan_ = false;
+    ProfileApplyResult profile_import_result_;
+    int last_scan_ms_ = 0;
+    int last_scan_tracks_ = 0;
+    uint64_t heap_trim_due_ms_ = 0;
+    uint64_t last_seen_media_seq_ = 0;
+    PlayerState last_seen_player_state_ = PlayerState::Stopped;
     bool was_active_ = false;
     bool quitting_ = false;
     bool window_destroyed_ = false;

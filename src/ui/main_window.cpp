@@ -417,6 +417,21 @@ void MainWindow::on_font_scale_changed()
         UpdateWindow(hwnd_);
 }
 
+void MainWindow::reload_settings_layout()
+{
+    if (!app_)
+        return;
+    const AppSettings& st = app_->settings();
+    sidebar_w_logical_ =
+        std::clamp(st.sidebar_width, kSidebarMinLogical, kSidebarMaxLogical);
+    playlist_w_logical_ =
+        std::clamp(st.playlist_sidebar_width, kPlaylistMinLogical, kPlaylistMaxLogical);
+    layout();
+    invalidate_all();
+    if (hwnd_ && IsWindowVisible(hwnd_))
+        UpdateWindow(hwnd_);
+}
+
 void MainWindow::destroy_fonts()
 {
     fonts_ = UiFonts{};
@@ -8822,8 +8837,12 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return TRUE;
 
     case WM_ACTIVATE:
-        if (LOWORD(wparam) == WA_INACTIVE)
+        if (LOWORD(wparam) == WA_INACTIVE) {
             cancel_list_press();
+            // Hidden/background windows stop animating the progress strip:
+            // drop the full-window paint DIB instead of keeping ~6 MB alive.
+            Canvas::release_thread_cache();
+        }
         if (hwnd_)
             InvalidateRect(hwnd_, &rc_caption_, FALSE);
         break;
@@ -8859,8 +8878,15 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         RECT dirty = ps.rcPaint;
         if (dirty.right <= dirty.left || dirty.bottom <= dirty.top)
             dirty = rect;
+        const bool full_paint = dirty.left <= rect.left && dirty.top <= rect.top &&
+                                dirty.right >= rect.right && dirty.bottom >= rect.bottom;
         paint(dc, rect.right - rect.left, rect.bottom - rect.top, dirty);
         EndPaint(hwnd_, &ps);
+        // Full-window repaints (startup/view change/resize) would otherwise
+        // keep a window-sized DIB in the thread cache forever while steady
+        // playback only repaints the transport strip.
+        if (full_paint)
+            Canvas::release_thread_cache();
         if (first_paint) {
             first_paint = false;
             lm_startup_mark(L"WM_PAINT first done");

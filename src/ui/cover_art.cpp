@@ -1,6 +1,7 @@
 #include "cover_art.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -43,10 +44,22 @@ int rect_height(const RECT& r)
 
 CoverArt::CoverArt()
     // Single-track surface (transport, Player cover, tray tile): a handful of
-    // recent tracks is plenty, unlike the 256-entry row cache.
-    : cache_(16)
+    // recent tracks is plenty; large covers stay bounded to a few MB.
+    : cache_(8, 4ull * 1024ull * 1024ull)
 {
-    worker_ = std::thread([this]() { worker_main(); });
+}
+
+void CoverArt::ensure_worker_locked()
+{
+    if (worker_.joinable() && worker_done_) {
+        worker_.join();
+        worker_ = std::thread();
+        worker_done_ = false;
+    }
+    if (!worker_.joinable()) {
+        worker_done_ = false;
+        worker_ = std::thread([this]() { worker_main(); });
+    }
 }
 
 CoverArt::~CoverArt()
@@ -79,14 +92,19 @@ void CoverArt::worker_main()
 {
     const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     {
-        ArtworkCache worker_cache;
+        ArtworkCache worker_cache(4, 512ull * 1024ull);
         for (;;) {
             Request request;
             {
                 std::unique_lock<std::mutex> lock(request_mutex_);
-                request_cv_.wait(lock, [this]() { return quit_ || has_request_; });
-                if (quit_)
+                const bool has_work = request_cv_.wait_for(
+                    lock, std::chrono::seconds(3),
+                    [this]() { return quit_ || has_request_; });
+                if (!has_work || quit_) {
+                    if (!quit_)
+                        worker_done_ = true;
                     break;
+                }
                 request = std::move(pending_);
                 pending_ = Request{};
                 has_request_ = false;
@@ -131,6 +149,12 @@ void CoverArt::drain_results()
             last_scheduled_edge_ = 0;
         }
     }
+    std::lock_guard<std::mutex> lock(request_mutex_);
+    if (worker_.joinable() && worker_done_) {
+        worker_.join();
+        worker_ = std::thread();
+        worker_done_ = false;
+    }
 }
 
 HBITMAP CoverArt::lookup_or_schedule(const std::wstring& path, int edge_px)
@@ -152,6 +176,7 @@ HBITMAP CoverArt::lookup_or_schedule(const std::wstring& path, int edge_px)
         pending_.path = path;
         pending_.edge = edge_px;
         has_request_ = true;
+        ensure_worker_locked();
     }
     request_cv_.notify_one();
     return nullptr;
@@ -167,6 +192,12 @@ void CoverArt::clear()
     cache_.clear();
     last_scheduled_path_.clear();
     last_scheduled_edge_ = 0;
+    std::lock_guard<std::mutex> lock(request_mutex_);
+    if (worker_.joinable() && worker_done_) {
+        worker_.join();
+        worker_ = std::thread();
+        worker_done_ = false;
+    }
 }
 
 bool CoverArt::paint(Canvas& canvas, const Theme& theme, const std::wstring& path, const RECT& rect,

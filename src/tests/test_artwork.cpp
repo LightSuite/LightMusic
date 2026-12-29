@@ -944,7 +944,9 @@ void test_cache(const fs::path& dir, bool com_owned)
 
     const fs::path missing = dir / L"does_not_exist.mp3";
 
-    ArtworkCache cache;
+    // Explicit large byte budget here so the count-only LRU bound is isolated;
+    // the byte-budget eviction is checked separately below.
+    ArtworkCache cache(256, 256ull * 1024ull * 1024ull);
     CHECK_EQ(cache.size(), static_cast<size_t>(0));
 
     // Opaque 8x8 PNG -> 64x64 top-down 32bpp DIB.
@@ -1096,6 +1098,21 @@ void test_cache(const fs::path& dir, bool com_owned)
         CHECK(cache.get_thumbnail_for_path(mp3_front.wstring(), edge) != nullptr);
     }
     CHECK_EQ(cache.size(), static_cast<size_t>(256));
+
+    // Byte budget evicts older bitmaps even under the entry cap, while always
+    // keeping the newest entry valid for the caller.
+    {
+        ArtworkCache limited(16, 128ull * 1024ull);
+        CHECK(limited.get_thumbnail_for_path(mp3_front.wstring(), 128) != nullptr);
+        CHECK(limited.get_thumbnail_for_path(mp3_front.wstring(), 192) != nullptr);
+        HBITMAP newest = limited.get_thumbnail_for_path(mp3_front.wstring(), 256);
+        CHECK(newest != nullptr);
+        CHECK_EQ(limited.size(), static_cast<size_t>(1));
+        bool negative = false;
+        CHECK(limited.lookup_cached_for_path(mp3_front.wstring(), 256, negative) == newest);
+        CHECK(!negative);
+        CHECK(limited.lookup_cached_for_path(mp3_front.wstring(), 128, negative) == nullptr);
+    }
 
     cache.clear();
     CHECK_EQ(cache.size(), static_cast<size_t>(0));

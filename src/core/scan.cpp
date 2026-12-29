@@ -94,19 +94,17 @@ bool is_supported_audio_ext(const std::wstring& ext_lower_no_dot)
 
 namespace {
 
-std::vector<std::wstring> list_files_matching(const std::wstring& root, bool cue_only)
+void walk_audio_and_cues(const std::wstring& root, std::vector<std::wstring>* audio,
+                         std::vector<std::wstring>* cues)
 {
-    std::vector<std::wstring> result;
     try {
-        if (root.empty()) {
-            return result;
-        }
+        if (root.empty())
+            return;
         std::error_code ec;
         fs::path root_path(root);
         fs::file_status root_status = fs::symlink_status(root_path, ec);
-        if (ec || !fs::is_directory(root_status)) {
-            return result;
-        }
+        if (ec || !fs::is_directory(root_status))
+            return;
 
         struct DirItem {
             fs::path path;
@@ -121,57 +119,71 @@ std::vector<std::wstring> list_files_matching(const std::wstring& root, bool cue
 
             ec.clear();
             fs::directory_iterator it(current.path, fs::directory_options::skip_permission_denied, ec);
-            if (ec) {
+            if (ec)
                 continue;
-            }
             const fs::directory_iterator end;
 
             while (it != end) {
                 fs::directory_entry entry = *it;
                 ec.clear();
                 it.increment(ec);
-                if (ec) {
+                if (ec)
                     break;
-                }
 
                 const fs::path entry_path = entry.path();
                 ec.clear();
                 fs::file_status status = entry.symlink_status(ec);
-                if (ec || fs::is_symlink(status)) {
+                if (ec || fs::is_symlink(status))
                     continue;
-                }
                 if (fs::is_directory(status)) {
                     if (current.depth < kMaxScanDepth) {
                         const std::wstring wide = entry_path.wstring();
-                        if (!is_reparse_point(wide)) {
+                        if (!is_reparse_point(wide))
                             stack.push_back(DirItem{entry_path, current.depth + 1});
-                        }
                     }
                 } else if (fs::is_regular_file(status)) {
                     const std::wstring wide = entry_path.wstring();
                     const std::wstring ext = extension_of(wide);
-                    if (cue_only ? ext == L"cue" : is_supported_audio_ext(ext)) {
-                        result.push_back(wide);
+                    if (ext == L"cue") {
+                        if (cues)
+                            cues->push_back(wide);
+                    } else if (is_supported_audio_ext(ext)) {
+                        if (audio)
+                            audio->push_back(wide);
                     }
                 }
             }
         }
 
-        std::sort(result.begin(), result.end(), path_less);
+        if (audio)
+            std::sort(audio->begin(), audio->end(), path_less);
+        if (cues)
+            std::sort(cues->begin(), cues->end(), path_less);
     } catch (...) {
         // Never throw from the folder walk.
     }
-    return result;
 }
 
 } // namespace
 
 std::vector<std::wstring> list_audio_files(const std::wstring& root)
 {
-    return list_files_matching(root, false);
+    std::vector<std::wstring> result;
+    walk_audio_and_cues(root, &result, nullptr);
+    return result;
 }
 
 std::vector<std::wstring> list_cue_files(const std::wstring& root)
 {
-    return list_files_matching(root, true);
+    std::vector<std::wstring> result;
+    walk_audio_and_cues(root, nullptr, &result);
+    return result;
+}
+
+void list_audio_and_cue_files(const std::wstring& root, std::vector<std::wstring>& audio,
+                              std::vector<std::wstring>& cues)
+{
+    audio.clear();
+    cues.clear();
+    walk_audio_and_cues(root, &audio, &cues);
 }

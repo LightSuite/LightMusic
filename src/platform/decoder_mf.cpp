@@ -23,6 +23,7 @@
 namespace {
 
 using MFStartupFn = HRESULT(STDAPICALLTYPE*)(ULONG, DWORD);
+using MFShutdownFn = HRESULT(STDAPICALLTYPE*)();
 using MFCreateMediaTypeFn = HRESULT(STDAPICALLTYPE*)(IMFMediaType**);
 using MFCreateSourceReaderFromByteStreamFn =
     HRESULT(STDAPICALLTYPE*)(IMFByteStream*, IMFAttributes*, IMFSourceReader**);
@@ -30,11 +31,15 @@ using MFCreateSourceReaderFromURLFn = HRESULT(STDAPICALLTYPE*)(LPCWSTR, IMFAttri
                                                               IMFSourceReader**);
 
 // Media Foundation is loaded at runtime so the app launches on Windows N/KN
-// editions without the optional Media Feature Pack.
+// editions without the optional Media Feature Pack. It is also unloaded as
+// soon as the last decoder closes: the full platform starts work-queue worker
+// threads, ~150 handles and ~6 MB of private pages that an idle/stopped player
+// should not keep alive between tracks.
 struct MfApi {
     HMODULE plat = nullptr;
     HMODULE readwrite = nullptr;
     MFStartupFn startup = nullptr;
+    MFShutdownFn shutdown = nullptr;
     MFCreateMediaTypeFn create_media_type = nullptr;
     MFCreateSourceReaderFromURLFn create_source_reader_from_url = nullptr;
     MFCreateSourceReaderFromByteStreamFn create_source_reader_from_byte_stream = nullptr;
@@ -46,34 +51,84 @@ MfApi& mf_api()
     return api;
 }
 
-HRESULT ensure_mf_started()
+std::mutex g_mf_life_mutex;
+int g_mf_refs = 0;
+bool g_mf_started = false;
+
+void unload_mf_locked()
 {
-    static std::once_flag once;
-    static HRESULT hr = E_FAIL;
-    std::call_once(once, []() {
-        MfApi& api = mf_api();
-        api.plat = LoadLibraryW(L"MFPlat.dll");
-        if (!api.plat)
-            return;
-        api.startup = reinterpret_cast<MFStartupFn>(
-            reinterpret_cast<void*>(GetProcAddress(api.plat, "MFStartup")));
-        api.create_media_type = reinterpret_cast<MFCreateMediaTypeFn>(
-            reinterpret_cast<void*>(GetProcAddress(api.plat, "MFCreateMediaType")));
-        if (!api.startup || !api.create_media_type)
-            return;
-        api.readwrite = LoadLibraryW(L"MFReadWrite.dll");
-        if (!api.readwrite)
-            return;
-        api.create_source_reader_from_url = reinterpret_cast<MFCreateSourceReaderFromURLFn>(
-            reinterpret_cast<void*>(GetProcAddress(api.readwrite, "MFCreateSourceReaderFromURL")));
-        api.create_source_reader_from_byte_stream =
-            reinterpret_cast<MFCreateSourceReaderFromByteStreamFn>(reinterpret_cast<void*>(
-                GetProcAddress(api.readwrite, "MFCreateSourceReaderFromByteStream")));
-        if (!api.create_source_reader_from_url)
-            return;
-        hr = api.startup(MF_VERSION, MFSTARTUP_FULL);
-    });
-    return hr;
+    MfApi& api = mf_api();
+    if (api.readwrite) {
+        FreeLibrary(api.readwrite);
+        api.readwrite = nullptr;
+    }
+    if (api.plat) {
+        FreeLibrary(api.plat);
+        api.plat = nullptr;
+    }
+    api.startup = nullptr;
+    api.shutdown = nullptr;
+    api.create_media_type = nullptr;
+    api.create_source_reader_from_url = nullptr;
+    api.create_source_reader_from_byte_stream = nullptr;
+}
+
+HRESULT mf_acquire()
+{
+    std::lock_guard<std::mutex> lock(g_mf_life_mutex);
+    if (g_mf_refs > 0) {
+        ++g_mf_refs;
+        return S_OK;
+    }
+    MfApi& api = mf_api();
+    api.plat = LoadLibraryW(L"MFPlat.dll");
+    if (!api.plat)
+        return E_FAIL;
+    api.startup = reinterpret_cast<MFStartupFn>(
+        reinterpret_cast<void*>(GetProcAddress(api.plat, "MFStartup")));
+    api.shutdown = reinterpret_cast<MFShutdownFn>(
+        reinterpret_cast<void*>(GetProcAddress(api.plat, "MFShutdown")));
+    api.create_media_type = reinterpret_cast<MFCreateMediaTypeFn>(
+        reinterpret_cast<void*>(GetProcAddress(api.plat, "MFCreateMediaType")));
+    if (!api.startup || !api.shutdown || !api.create_media_type) {
+        unload_mf_locked();
+        return E_FAIL;
+    }
+    api.readwrite = LoadLibraryW(L"MFReadWrite.dll");
+    if (!api.readwrite) {
+        unload_mf_locked();
+        return E_FAIL;
+    }
+    api.create_source_reader_from_url = reinterpret_cast<MFCreateSourceReaderFromURLFn>(
+        reinterpret_cast<void*>(GetProcAddress(api.readwrite, "MFCreateSourceReaderFromURL")));
+    api.create_source_reader_from_byte_stream =
+        reinterpret_cast<MFCreateSourceReaderFromByteStreamFn>(reinterpret_cast<void*>(
+            GetProcAddress(api.readwrite, "MFCreateSourceReaderFromByteStream")));
+    if (!api.create_source_reader_from_url) {
+        unload_mf_locked();
+        return E_FAIL;
+    }
+    const HRESULT hr = api.startup(MF_VERSION, MFSTARTUP_FULL);
+    if (FAILED(hr)) {
+        unload_mf_locked();
+        return hr;
+    }
+    g_mf_refs = 1;
+    g_mf_started = true;
+    return S_OK;
+}
+
+void mf_release()
+{
+    std::lock_guard<std::mutex> lock(g_mf_life_mutex);
+    if (g_mf_refs <= 0)
+        return;
+    if (--g_mf_refs == 0) {
+        if (g_mf_started && mf_api().shutdown)
+            mf_api().shutdown();
+        g_mf_started = false;
+        unload_mf_locked();
+    }
 }
 
 // Cooperative abort for in-flight audio opens: when a new play request
@@ -95,10 +150,12 @@ public:
     bool open(const std::wstring& path, std::wstring& error, const DecoderOpenInfo&) override
     {
         error.clear();
-        if (FAILED(ensure_mf_started())) {
+        close();
+        if (FAILED(mf_acquire())) {
             error = L"Media Foundation unavailable";
             return false;
         }
+        mf_ref_ = true;
         IMFSourceReader* reader = nullptr;
         HRESULT hr = mf_api().create_source_reader_from_url(path.c_str(), nullptr, &reader);
         if (FAILED(hr) || !reader) {
@@ -263,6 +320,10 @@ public:
         bits_ = 32;
         frame_bytes_ = 0;
         eof_ = false;
+        if (mf_ref_) {
+            mf_ref_ = false;
+            mf_release();
+        }
     }
 
 private:
@@ -417,6 +478,7 @@ private:
     }
 
     IMFSourceReader* reader_ = nullptr;
+    bool mf_ref_ = false;
     DecodedFormat fmt_;
     bool is_float_ = true;
     uint32_t bits_ = 32;

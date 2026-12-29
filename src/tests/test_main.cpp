@@ -60,6 +60,7 @@ int main(int argc, char** argv)
     run_track_list_tests();
     run_playlist_scroll_tests();
     run_update_tests();
+    run_profile_tests();
 
     if (g_test_failures != 0) {
         std::printf("TEST_FAILED %d/%d checks failed\n", g_test_failures, g_test_checks);

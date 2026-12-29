@@ -168,10 +168,16 @@ void Library::ensure_folded_cache() const
     folded_.reserve(source.size());
     for (const Track& track : source) {
         FoldedTrack keys;
-        keys.album = text_fold_key(track.album);
+        keys.title = text_fold_key(track.title.empty() ? track_display_title(track) : track.title);
+        keys.artist = text_fold_key(track.artist.empty() ? track_display_artist(track) : track.artist);
+        keys.album = text_fold_key(track.album.empty() ? track_display_album(track) : track.album);
+        keys.path = text_fold_key(track.path);
         // Keep the historical Library behavior: do not derive a missing
         // format_ext from the path here.
-        keys.sort = make_track_sort_fields(track, false);
+        keys.format_ext = text_fold_key(track.format_ext);
+        keys.duration_sec = track.duration_sec;
+        keys.bitrate_kbps = track.bitrate_kbps;
+        keys.file_size = track.file_size;
         folded_.push_back(std::move(keys));
     }
     folded_source_ = tracks_;
@@ -205,14 +211,14 @@ void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices)
             continue;
         }
         const FoldedTrack& folded = folded_[i];
-        if (has_prefix && !path_is_within_folder(folded.sort.path, prefix_key)) {
+        if (has_prefix && !path_is_within_folder(folded.path, prefix_key)) {
             continue;
         }
         if (!needle.empty()) {
-            const bool match = contains(folded.sort.title, needle) ||
-                               contains(folded.sort.artist, needle) ||
-                               contains(folded.album, needle) ||
-                               contains(folded.sort.path, needle);
+            const bool match = contains(folded.title, needle) ||
+                               contains(folded.artist, needle) ||
+                               (!track.album.empty() && contains(folded.album, needle)) ||
+                               contains(folded.path, needle);
             if (!match) {
                 continue;
             }
@@ -221,9 +227,54 @@ void Library::query(const TrackQuery& query, std::vector<uint32_t>& out_indices)
     }
 
     const bool descending = query.sort_descending;
-    std::stable_sort(out_indices.begin(), out_indices.end(), [&](uint32_t a, uint32_t b) {
-        return compare_track_sort_fields(folded_[a].sort, folded_[b].sort, key, descending) < 0;
-    });
+    const auto folded_less = [&](uint32_t ia, uint32_t ib) {
+        const FoldedTrack& a = folded_[ia];
+        const FoldedTrack& b = folded_[ib];
+        int c = 0;
+        switch (key) {
+        case TrackSortKey::Title:
+            c = compare_wstring(a.title, b.title);
+            break;
+        case TrackSortKey::Artist:
+            c = compare_wstring(a.artist, b.artist);
+            break;
+        case TrackSortKey::Album:
+            c = compare_wstring(a.album, b.album);
+            break;
+        case TrackSortKey::Duration:
+            c = a.duration_sec < b.duration_sec ? -1 : (a.duration_sec > b.duration_sec ? 1 : 0);
+            break;
+        case TrackSortKey::Format:
+            c = compare_wstring(a.format_ext, b.format_ext);
+            break;
+        case TrackSortKey::Path:
+            c = text_path_compare(a.path, b.path);
+            break;
+        case TrackSortKey::Name:
+            c = text_name_compare(path_display_name(source[ia].path),
+                                  path_display_name(source[ib].path));
+            break;
+        case TrackSortKey::Bitrate:
+            c = a.bitrate_kbps < b.bitrate_kbps ? -1 : (a.bitrate_kbps > b.bitrate_kbps ? 1 : 0);
+            break;
+        case TrackSortKey::Size:
+            c = a.file_size < b.file_size ? -1 : (a.file_size > b.file_size ? 1 : 0);
+            break;
+        }
+        if (descending)
+            c = -c;
+        if (c != 0)
+            return c < 0;
+        c = compare_wstring(a.title, b.title);
+        if (c != 0)
+            return c < 0;
+        c = text_path_compare(a.path, b.path);
+        if (c != 0)
+            return c < 0;
+        c = compare_wstring(source[ia].path, source[ib].path);
+        return c < 0;
+    };
+    std::stable_sort(out_indices.begin(), out_indices.end(), folded_less);
 }
 
 LibraryStats Library::stats() const

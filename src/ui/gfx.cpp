@@ -71,13 +71,8 @@ inline uint32_t pixel_value(COLORREF color)
            static_cast<uint32_t>(GetBValue(color));
 }
 
-void release_gdi(HDC& dc, HBITMAP& bitmap, HGDIOBJ& old_bitmap, uint32_t*& pixels,
-                 IDWriteBitmapRenderTarget*& target)
+void release_gdi(HDC& dc, HBITMAP& bitmap, HGDIOBJ& old_bitmap, uint32_t*& pixels)
 {
-    if (target) {
-        text_release_render_target(target);
-        target = nullptr;
-    }
     if (dc) {
         if (old_bitmap)
             SelectObject(dc, old_bitmap);
@@ -98,13 +93,12 @@ struct Surface {
     HBITMAP bitmap = nullptr;
     HGDIOBJ old_bitmap = nullptr;
     uint32_t* pixels = nullptr;
-    IDWriteBitmapRenderTarget* target = nullptr;
     int width = 0;
     int height = 0;
 
     void release()
     {
-        release_gdi(dc, bitmap, old_bitmap, pixels, target);
+        release_gdi(dc, bitmap, old_bitmap, pixels);
         width = 0;
         height = 0;
     }
@@ -136,7 +130,6 @@ struct Surface {
         bitmap = new_bitmap;
         pixels = static_cast<uint32_t*>(bits);
         old_bitmap = SelectObject(dc, bitmap);
-        target = text_create_render_target(dc, w, h);
         width = w;
         height = h;
         return true;
@@ -160,8 +153,6 @@ struct Surface {
                 return create(reference, w, h);
         }
         if (dc && width >= w && height >= h) {
-            if (!target && pixels)
-                target = text_create_render_target(dc, width, height);
             return true;
         }
         return create(reference, std::max(w, width), std::max(h, height));
@@ -190,6 +181,7 @@ Canvas::~Canvas()
 
 void Canvas::release_thread_cache()
 {
+    text_release_thread_target();
     ThreadSurfaceCache& cache = thread_cache();
     if (!cache.in_use)
         cache.surface.release();
@@ -202,7 +194,7 @@ void Canvas::cleanup()
         using_cache_ = false;
     }
     if (owns_surface_) {
-        release_gdi(dc_, bitmap_, old_bitmap_, pixels_, text_target_);
+        release_gdi(dc_, bitmap_, old_bitmap_, pixels_);
         owns_surface_ = false;
     }
     target_ = nullptr;
@@ -210,7 +202,6 @@ void Canvas::cleanup()
     bitmap_ = nullptr;
     old_bitmap_ = nullptr;
     pixels_ = nullptr;
-    text_target_ = nullptr;
     w_ = 0;
     h_ = 0;
     stride_ = 0;
@@ -244,7 +235,6 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
         bitmap_ = cache.surface.bitmap;
         old_bitmap_ = cache.surface.old_bitmap;
         pixels_ = cache.surface.pixels;
-        text_target_ = cache.surface.target;
         stride_ = cache.surface.width;
     } else {
         // Nested begin on the same thread: keep a private surface so the
@@ -258,13 +248,11 @@ bool Canvas::begin(HDC target, int width, int height, COLORREF background, int d
         bitmap_ = surface.bitmap;
         old_bitmap_ = surface.old_bitmap;
         pixels_ = surface.pixels;
-        text_target_ = surface.target;
         stride_ = surface.width;
         surface.dc = nullptr;
         surface.bitmap = nullptr;
         surface.old_bitmap = nullptr;
         surface.pixels = nullptr;
-        surface.target = nullptr;
         owns_surface_ = true;
     }
 
@@ -505,7 +493,7 @@ void Canvas::blend_premultiplied(const uint32_t* src, int src_stride, int src_w,
 void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT format,
                   COLORREF color)
 {
-    if (!dc_ || !pixels_ || !text_target_)
+    if (!dc_ || !pixels_)
         return;
     RECT clip_local{};
     const RECT* clip_ptr = nullptr;
@@ -528,7 +516,7 @@ void Canvas::text(const UiFont& font, const std::wstring& value, RECT rect, UINT
     rect.top -= oy_;
     rect.right -= ox_;
     rect.bottom -= oy_;
-    text_draw(text_target_, dc_, w_, h_, pixels_, stride_, font, value, rect,
+    text_draw(dc_, w_, h_, pixels_, stride_, font, value, rect,
               format | DT_VCENTER | DT_SINGLELINE, color, clip_ptr);
 }
 

@@ -1,6 +1,7 @@
 #include "row_artwork.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -27,12 +28,9 @@ AlphaBlendFn alpha_blend_fn()
 } // namespace
 
 RowArtwork::RowArtwork()
+    : cache_(96, 6ull * 1024ull * 1024ull)
 {
-    const unsigned hw = std::thread::hardware_concurrency();
-    const unsigned count = std::clamp(hw == 0 ? 4u : hw, 4u, 8u);
-    workers_.reserve(count);
-    for (unsigned i = 0; i < count; ++i)
-        workers_.emplace_back([this]() { worker_main(); });
+    workers_.reserve(kMaxWorkers);
 }
 
 RowArtwork::~RowArtwork()
@@ -42,10 +40,11 @@ RowArtwork::~RowArtwork()
         quit_ = true;
     }
     request_cv_.notify_all();
-    for (std::thread& worker : workers_) {
-        if (worker.joinable())
-            worker.join();
+    for (Worker& worker : workers_) {
+        if (worker.thread.joinable())
+            worker.thread.join();
     }
+    workers_.clear();
     std::vector<Result> leftovers;
     {
         std::lock_guard<std::mutex> lock(result_mutex_);
@@ -57,29 +56,64 @@ RowArtwork::~RowArtwork()
     }
 }
 
+void RowArtwork::reap_finished_locked()
+{
+    for (auto it = workers_.begin(); it != workers_.end();) {
+        if (it->done && it->done->load(std::memory_order_acquire)) {
+            if (it->thread.joinable())
+                it->thread.join();
+            it = workers_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void RowArtwork::ensure_workers_locked()
+{
+    reap_finished_locked();
+    // Workers decode thumbnails in parallel but exit after a short idle wait,
+    // so idle windows keep no dedicated artwork threads (and no per-thread
+    // COM/WIC caches or handles) alive.
+    const size_t target = std::min<size_t>(kMaxWorkers, pending_.size());
+    while (workers_.size() < target) {
+        auto done = std::make_shared<std::atomic<bool>>(false);
+        std::thread thread([this, done]() { worker_main(done); });
+        workers_.push_back(Worker{ std::move(thread), std::move(done) });
+    }
+}
+
 void RowArtwork::set_on_ready(std::function<void()> callback)
 {
     std::lock_guard<std::mutex> lock(callback_mutex_);
     on_ready_ = std::move(callback);
 }
 
-void RowArtwork::worker_main()
+void RowArtwork::worker_main(std::shared_ptr<std::atomic<bool>> done)
 {
     const HRESULT co_hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-    ArtworkCache worker_cache;
+    ArtworkCache worker_cache(4, 512ull * 1024ull);
     for (;;) {
         Request request;
         {
             std::unique_lock<std::mutex> lock(request_mutex_);
-            request_cv_.wait(lock, [this]() { return quit_ || !pending_.empty(); });
-            if (quit_)
+            const bool has_work = request_cv_.wait_for(
+                lock, std::chrono::seconds(2),
+                [this]() { return quit_ || !pending_.empty(); });
+            if (!has_work || quit_) {
+                // Publish exit while still holding the queue lock so a request
+                // arriving right after cannot miss the worker count.
+                if (done)
+                    done->store(true, std::memory_order_release);
                 break;
+            }
             request = std::move(pending_.front());
             pending_.pop_front();
         }
         HBITMAP preview = worker_cache.get_thumbnail_for_path(request.path, request.edge);
         HBITMAP transferred =
             preview ? worker_cache.take_thumbnail_for_path(request.path, request.edge) : nullptr;
+        worker_cache.clear();
         {
             std::lock_guard<std::mutex> lock(result_mutex_);
             results_.push_back(Result{ request.path, request.edge, transferred });
@@ -107,6 +141,8 @@ void RowArtwork::drain_results()
         cache_.adopt_thumbnail_for_path(result.path, result.edge, result.bitmap);
         queued_.erase(result.path);
     }
+    std::lock_guard<std::mutex> lock(request_mutex_);
+    reap_finished_locked();
 }
 
 void RowArtwork::begin_paint()
@@ -115,6 +151,7 @@ void RowArtwork::begin_paint()
     for (const Request& request : pending_)
         queued_.erase(request.path);
     pending_.clear();
+    reap_finished_locked();
 }
 
 HBITMAP RowArtwork::lookup_or_schedule(const std::wstring& path, int edge_px)
@@ -134,8 +171,9 @@ HBITMAP RowArtwork::lookup_or_schedule(const std::wstring& path, int edge_px)
         if (quit_)
             return nullptr;
         pending_.push_back(Request{ path, edge_px });
+        ensure_workers_locked();
     }
-    request_cv_.notify_one();
+    request_cv_.notify_all();
     return nullptr;
 }
 
@@ -144,6 +182,7 @@ void RowArtwork::clear()
     {
         std::lock_guard<std::mutex> lock(request_mutex_);
         pending_.clear();
+        reap_finished_locked();
     }
     queued_.clear();
     cache_.clear();

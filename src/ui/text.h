@@ -29,15 +29,18 @@ UiFont make_icon_font(int logical_px, int dpi);
 
 IDWriteBitmapRenderTarget* text_create_render_target(HDC reference_dc, int width, int height);
 void text_release_render_target(IDWriteBitmapRenderTarget* target);
+// Releases the calling thread's small lazy DirectWrite glyph-capture target.
+void text_release_thread_target();
 
 // Draws a single-line string. DT_END_ELLIPSIS trims long text with an ellipsis;
 // DT_LEFT / DT_CENTER / DT_RIGHT pick horizontal alignment, vertical is centered.
 // canvas_pixels/canvas_stride expose the canvas DIB so the seed/copy-back can
 // use direct memory copies instead of two GDI BitBlt calls per text cell.
-void text_draw(IDWriteBitmapRenderTarget* target, HDC canvas_dc, int canvas_width,
-               int canvas_height, uint32_t* canvas_pixels, int canvas_stride,
-               const UiFont& font, const std::wstring& value, const RECT& rect, UINT format,
-               COLORREF color, const RECT* clip = nullptr);
+// The DirectWrite capture target is a small per-thread scratch surface sized to
+// the glyph box, not a full-window bitmap.
+void text_draw(HDC canvas_dc, int canvas_width, int canvas_height, uint32_t* canvas_pixels,
+               int canvas_stride, const UiFont& font, const std::wstring& value, const RECT& rect,
+               UINT format, COLORREF color, const RECT* clip = nullptr);
 SIZE text_measure(const UiFont& font, const std::wstring& value);
 
 // Rasterization diagnostics (render test harness only): counts text draw calls

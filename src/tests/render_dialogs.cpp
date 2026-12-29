@@ -25,6 +25,10 @@ struct FakeCase {
     std::array<bool, kAssocCount> assoc{};
     bool shortcut_start = false;
     bool shortcut_desktop = false;
+    ProfilePhase profile_phase = ProfilePhase::Idle;
+    const wchar_t* profile_status = L"";
+    const wchar_t* profile_detail = L"";
+    int profile_spin = 0;
 };
 
 AppSettings base_settings()
@@ -97,6 +101,22 @@ std::vector<FakeCase> fake_cases()
         c.settings.fade_seconds = 0;
         c.settings.cue_import_mode = 0;
         c.assoc = { false, false, true, true, false, false, false, true, true, false };
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"profile-pending", base_settings(), {}, true, true };
+        c.profile_phase = ProfilePhase::Pending;
+        c.profile_status =
+            L"Pending: v1.5.20 · 34 plists · 12 roots · 4 radio · 73 YT (7215 items)";
+        c.profile_detail = L"Close applies · Discard cancels · 2 missing, 1 remapped";
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"profile-importing", base_settings(), {}, true, true };
+        c.profile_phase = ProfilePhase::Busy;
+        c.profile_status = L"Reading profile...";
+        c.profile_detail = L"C:\\Users\\Danie\\Documents\\LightMusic-profile.lmprofile";
+        c.profile_spin = 7;
         cases.push_back(c);
     }
     return cases;
@@ -221,6 +241,10 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     st.assoc = fc.assoc;
     st.shortcut_start = fc.shortcut_start;
     st.shortcut_desktop = fc.shortcut_desktop;
+    st.profile_phase = fc.profile_phase;
+    st.profile_status = fc.profile_status;
+    st.profile_detail = fc.profile_detail;
+    st.profile_spin = fc.profile_spin;
     sync_shortcut_settings(&st);
     st.render_w = S_of(&st, kWinW);
     st.render_h = S_of(&st, kWinH) + D_of(&st, kCaptionH);

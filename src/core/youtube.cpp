@@ -958,6 +958,9 @@ bool parse_youtube_playlists(const std::string& utf8, std::vector<YouTubePlaylis
             current.entries.push_back(std::move(entry));
     }
     flush();
+    for (YouTubePlaylist& playlist : out)
+        playlist.entries.shrink_to_fit();
+    out.shrink_to_fit();
     return !first_line;
 }
 

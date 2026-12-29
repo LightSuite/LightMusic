@@ -326,6 +326,20 @@ void run_audio_tests()
         }
     }
 
+    // Media Foundation is released when the last decoder closes and must
+    // start cleanly again on the next open (pause-suspend / next track).
+    {
+        std::wstring err;
+        std::unique_ptr<AudioDecoder> dec = open_audio_decoder(wav_path, err);
+        CHECK(dec != nullptr);
+        if (dec) {
+            std::vector<float> buf(2 * 1024);
+            CHECK_EQ(dec->read(buf.data(), 1024), 1024);
+            CHECK(std::fabs(buf[0] - static_cast<float>(pcm[0]) / 32768.0f) < 2e-3f);
+            dec->close();
+        }
+    }
+
     // --- WAV fallback decoder directly ---
     {
         std::wstring err;

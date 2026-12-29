@@ -16,6 +16,7 @@
 #include <cstring>
 #include <cwctype>
 #include <limits>
+#include <malloc.h>
 #include <random>
 #include <unordered_map>
 #include <unordered_set>
@@ -26,11 +27,14 @@
 #include <shobjidl.h>
 
 #include "cache.h"
+#include "core/profile.h"
 #include "cue.h"
 #include "decoder.h"
 #include "decoder_internal.h"
+#include "dialog_component.h"
 #include "format.h"
 #include "options_dialog.h"
+#include "platform/profile_store.h"
 #include "playlist_prompt.h"
 #include "radio_browser.h"
 #include "shell_integration.h"
@@ -866,16 +870,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
         library_.set_tracks(std::move(remapped));
         invalidate_smart_groups();
     }
-    {
-        auto state = std::make_shared<PlaylistLoadState>();
-        playlist_load_state_ = state;
-        std::thread([state]() {
-            std::vector<SavedPlaylist> loaded = load_all_playlists();
-            std::lock_guard<std::mutex> lock(state->mutex);
-            state->playlists = std::move(loaded);
-            state->done = true;
-        }).detach();
-    }
+    start_playlist_load_thread();
     lm_startup_mark(L"init: library cache loaded");
 
     // Fresh profile (no store file yet): seed the curated default playlists
@@ -889,13 +884,6 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     ensure_youtube_home_playlist();
     restore_play_history_from_settings();
     youtube_egress_restore_state(settings_.youtube_egress_state);
-    std::unordered_map<std::wstring, Track> youtube_tracks;
-    for (const YouTubePlaylist& playlist : youtube_playlists_) {
-        for (const YouTubeEntry& entry : playlist.entries) {
-            youtube_tracks.emplace(youtube_track_path(entry.id),
-                                   youtube_entry_to_track(entry, playlist.title));
-        }
-    }
 
     queue_.set_shuffle(settings_.shuffle);
     queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
@@ -940,6 +928,30 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
                 auto state = std::make_shared<SessionRestoreState>();
                 const double restore_sec = session.position_sec;
                 std::vector<std::wstring> paths = std::move(session.paths);
+                // Only YouTube queue entries that actually need restoring are
+                // materialized from the playlist store (not the whole library).
+                std::unordered_map<std::wstring, Track> youtube_tracks;
+                {
+                    std::unordered_set<std::wstring> needed;
+                    for (const std::wstring& path : paths) {
+                        if (is_youtube_track_path(path))
+                            needed.insert(path);
+                    }
+                    if (!needed.empty()) {
+                        for (const YouTubePlaylist& playlist : youtube_playlists_) {
+                            for (const YouTubeEntry& entry : playlist.entries) {
+                                std::wstring path = youtube_track_path(entry.id);
+                                if (needed.erase(path) > 0)
+                                    youtube_tracks.emplace(std::move(path),
+                                                           youtube_entry_to_track(entry, playlist.title));
+                                if (needed.empty())
+                                    break;
+                            }
+                            if (needed.empty())
+                                break;
+                        }
+                    }
+                }
                 std::unordered_map<std::wstring, uint32_t> path_index =
                     std::move(index_by_path);
                 session_restore_state_ = state;
@@ -1141,6 +1153,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
+    heap_trim_due_ms_ = GetTickCount64() + 3500;
 
     lm_startup_mark(L"init: tray+shell+hotkeys+timer done");
     if (!settings_.library_roots.empty() || !settings_.imported_files.empty())
@@ -1457,8 +1470,286 @@ void App::show_options_dialog()
         if (audio_changed)
             apply_audio_settings();
     };
+    ProfileImportRequest import_request;
     ::show_options_dialog(hwnd, theme_, main_window_.fonts(), main_window_.dpi(), settings_,
-                          on_change);
+                          on_change, &import_request);
+    if (import_request.has_staged)
+        apply_staged_profile(import_request);
+}
+
+void App::start_playlist_load_thread()
+{
+    auto state = std::make_shared<PlaylistLoadState>();
+    playlist_load_state_ = state;
+    std::thread([state]() {
+        std::vector<SavedPlaylist> loaded = load_all_playlists();
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->playlists = std::move(loaded);
+        state->done = true;
+    }).detach();
+}
+
+void App::apply_staged_profile(const ProfileImportRequest& request)
+{
+    HWND hwnd = main_window_.hwnd();
+    status_error_.clear();
+    status_note_ = L"Importing profile...";
+    if (hwnd) {
+        main_window_.invalidate_transport();
+        main_window_.invalidate_header();
+    }
+    const AppSettings old = settings_;
+    ProfileApplyResult result;
+    std::wstring error;
+    const KnownFolders known = current_known_folders();
+    if (!apply_profile_bundle(request.bundle, app_data_dir(), known, result, error)) {
+        status_note_.clear();
+        status_error_ = error.empty() ? L"Could not apply the profile." : error;
+        if (hwnd) {
+            main_window_.invalidate_transport();
+            dialog_alert(hwnd, theme_, L"Import profile", status_error_);
+        }
+        return;
+    }
+    // Replace live playback/queue with the imported profile's session (applied
+    // after the background rescan so local/YouTube paths resolve).
+    player_.stop();
+    cancel_pending_playback();
+    queue_.clear();
+    was_active_ = false;
+    settings_ = result.settings;
+    settings_.youtube_egress_state.clear();
+
+    theme_ = load_theme(settings_.theme_mode);
+    if (hwnd) {
+        apply_window_theme(hwnd, theme_);
+        main_window_.apply_themed_icons(theme_);
+    }
+    update_tray_icon();
+    if (taskbar_buttons_.initialized())
+        update_taskbar_buttons(true);
+    if (old.zoom_percent != settings_.zoom_percent)
+        main_window_.on_font_scale_changed();
+    text_set_numbered_first(settings_.sort_numbered_first);
+    main_window_.reload_settings_layout();
+    apply_tray_visibility();
+    apply_audio_settings();
+
+    // Radio/youtube/liked/history state from the imported profile.
+    build_radio_catalog_tracks();
+    radio_active_ = false;
+    radio_track_ = Track{};
+    radio_failed_urls_.clear();
+    radio_search_tracks_.clear();
+    radio_search_state_.reset();
+    radio_page_state_.reset();
+    radio_view_group_id_.clear();
+    radio_view_group_name_.clear();
+    radio_group_tracks_.clear();
+    youtube_playlists_ = load_youtube_playlists();
+    ensure_youtube_liked_playlist();
+    ensure_youtube_home_playlist();
+    restore_play_history_from_settings();
+    youtube_egress_restore_state(settings_.youtube_egress_state);
+    youtube_playlist_index_ = -1;
+    youtube_preview_ = false;
+    youtube_preview_playlist_ = YouTubePlaylist{};
+    youtube_library_.clear();
+    youtube_search_tracks_.clear();
+    youtube_search_state_.reset();
+    youtube_playlist_search_state_.reset();
+    youtube_page_state_.reset();
+    youtube_song_search_cache_.clear();
+    youtube_playlist_search_cache_.clear();
+    youtube_song_result_cache_.clear();
+    youtube_playlist_result_cache_.clear();
+    radio_result_cache_.clear();
+    dead_youtube_ids_.clear();
+    autoplay_played_.clear();
+    autoplay_discarded_.clear();
+    recommended_.clear();
+    recommended_view_tracks_.clear();
+    clear_autoplay_recommendations();
+    autoplay_pending_for_.clear();
+    autoplay_failed_for_.clear();
+    liked_cache_built_ = false;
+    liked_path_keys_.clear();
+    liked_radio_keys_.clear();
+    liked_youtube_ids_.clear();
+    invalidate_smart_groups();
+    saved_playlists_.clear();
+    saved_playlist_index_ = -1;
+    playlist_library_.clear();
+    smart_library_.clear();
+
+    profile_import_result_ = result;
+    profile_import_summary_pending_ = true;
+    profile_import_session_pending_ = true;
+    profile_reload_playlists_on_scan_ = true;
+
+    // Reset stale view indices, then let recompute_view/on_view_changed show
+    // the refreshed profile (theme/columns/sidebars already updated above).
+    ViewStateSpec spec;
+    spec.mode = ViewMode::AllTracks;
+    spec.title = L"All Tracks";
+    spec.reset_library_view = true;
+    spec.reset_explorer_view = true;
+    switch_view(std::move(spec));
+    filter_text_.clear();
+    if (settings_.explorer_view) {
+        reset_explorer_location();
+        recompute_explorer_entries();
+    }
+    update_current_row();
+    main_window_.on_queue_changed();
+    main_window_.on_saved_playlists_changed();
+    if (!settings_.library_roots.empty() || !settings_.imported_files.empty()) {
+        status_note_ = L"Scanning library...";
+        rescan();
+        main_window_.on_view_changed(true, true);
+        main_window_.on_saved_playlists_changed();
+    } else {
+        lose_library_after_profile_import();
+    }
+    if (hwnd) {
+        main_window_.invalidate_header();
+        main_window_.invalidate_transport();
+    }
+}
+
+void App::lose_library_after_profile_import()
+{
+    library_.clear();
+    invalidate_smart_groups();
+    save_library_cache(library_.tracks());
+    last_scan_ms_ = 0;
+    last_scan_tracks_ = 0;
+    recompute_view();
+    main_window_.on_view_changed(true, true);
+    if (profile_reload_playlists_on_scan_) {
+        profile_reload_playlists_on_scan_ = false;
+        start_playlist_load_thread();
+    }
+    restore_profile_session_after_import();
+    finish_profile_import_summary();
+}
+
+void App::restore_profile_session_after_import()
+{
+    if (!profile_import_session_pending_)
+        return;
+    profile_import_session_pending_ = false;
+    QueueSession session;
+    if (!load_queue_session(session) || session.paths.empty()) {
+        if (session.valid && !session.tracks.empty()) {
+            int current = session.current_index;
+            if (current < 0 || current >= static_cast<int>(session.tracks.size()))
+                current = 0;
+            queue_.set_items(std::move(session.tracks), current);
+            if (queue_.current()) {
+                restore_position_path_ = queue_.current()->path;
+                restore_position_sec_ = session.position_sec;
+            }
+            apply_restored_origin(session);
+        } else {
+            update_current_row();
+            main_window_.on_queue_changed();
+            return;
+        }
+    } else {
+        const std::shared_ptr<const std::vector<Track>> snapshot = library_.snapshot();
+        std::unordered_map<std::wstring, uint32_t> index_by_path;
+        if (snapshot && !snapshot->empty()) {
+            index_by_path.reserve(snapshot->size() * 2 + 8);
+            for (size_t i = 0; i < snapshot->size(); ++i)
+                index_by_path.emplace(path_fold_key((*snapshot)[i].path),
+                                      static_cast<uint32_t>(i));
+        }
+        std::unordered_map<std::wstring, Track> youtube_tracks;
+        std::unordered_set<std::wstring> needed;
+        for (const std::wstring& path : session.paths) {
+            if (is_youtube_track_path(path))
+                needed.insert(path);
+        }
+        if (!needed.empty()) {
+            for (const YouTubePlaylist& playlist : youtube_playlists_) {
+                for (const YouTubeEntry& entry : playlist.entries) {
+                    std::wstring path = youtube_track_path(entry.id);
+                    if (needed.erase(path) > 0)
+                        youtube_tracks.emplace(std::move(path),
+                                               youtube_entry_to_track(entry, playlist.title));
+                    if (needed.empty())
+                        break;
+                }
+                if (needed.empty())
+                    break;
+            }
+        }
+        std::vector<Track> items;
+        items.reserve(session.paths.size());
+        int mapped_current = -1;
+        for (size_t i = 0; i < session.paths.size(); ++i) {
+            const std::wstring& path = session.paths[i];
+            Track track;
+            bool found = false;
+            const auto it = index_by_path.find(path_fold_key(path));
+            if (it != index_by_path.end() && snapshot && it->second < snapshot->size()) {
+                track = (*snapshot)[it->second];
+                found = true;
+            } else if (is_youtube_track_path(path)) {
+                const auto yt = youtube_tracks.find(path);
+                if (yt != youtube_tracks.end()) {
+                    track = yt->second;
+                    found = true;
+                }
+            }
+            if (!found)
+                continue;
+            if (static_cast<int>(i) == session.current_index)
+                mapped_current = static_cast<int>(items.size());
+            items.push_back(std::move(track));
+        }
+        if (!items.empty()) {
+            if (mapped_current < 0)
+                mapped_current = std::min(session.current_index,
+                                          static_cast<int>(items.size()) - 1);
+            auto queue_snapshot =
+                std::make_shared<const std::vector<Track>>(std::move(items));
+            std::vector<uint32_t> indices(queue_snapshot->size());
+            for (size_t i = 0; i < indices.size(); ++i)
+                indices[i] = static_cast<uint32_t>(i);
+            queue_.set_snapshot_items(queue_snapshot, indices, mapped_current);
+            if (queue_.current()) {
+                restore_position_path_ = queue_.current()->path;
+                restore_position_sec_ = session.position_sec;
+            }
+            apply_restored_origin(session);
+        }
+    }
+    queue_.set_shuffle(settings_.shuffle);
+    queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
+    update_current_row();
+    main_window_.on_queue_changed();
+    save_session_now();
+}
+
+void App::finish_profile_import_summary()
+{
+    if (!profile_import_summary_pending_)
+        return;
+    profile_import_summary_pending_ = false;
+    status_note_.clear();
+    status_error_.clear();
+    update_current_row();
+    main_window_.on_queue_changed();
+    main_window_.invalidate_header();
+    main_window_.invalidate_transport();
+    _heapmin();
+    if (HWND hwnd = main_window_.hwnd()) {
+        dialog_alert(hwnd, theme_, L"Profile imported",
+                     format_profile_apply_summary(profile_import_result_, last_scan_tracks_,
+                                                  last_scan_ms_));
+    }
 }
 
 void App::apply_tray_visibility()
@@ -1584,80 +1875,110 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
 {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
 
+    const ULONGLONG scan_t0 = GetTickCount64();
+    IO_COUNTERS scan_io0{};
+    GetProcessIoCounters(GetCurrentProcess(), &scan_io0);
+    FILETIME scan_ct0{}, scan_et0{}, scan_kt0{}, scan_ut0{};
+    GetThreadTimes(GetCurrentThread(), &scan_ct0, &scan_et0, &scan_kt0, &scan_ut0);
     // Shared immutable snapshot: no full-library copy is kept for rescans.
     static const std::vector<Track> kEmptyTracks;
     const std::vector<Track>& cached_tracks = snapshot ? *snapshot : kEmptyTracks;
-    std::unordered_map<std::wstring, size_t> cache_index;
-    cache_index.reserve(cached_tracks.size() * 2 + 8);
-    for (size_t i = 0; i < cached_tracks.size(); ++i) {
-        // Cue virtuals from the previous scan are re-derived below; their
-        // covered physical files re-inspect instead of hitting a segment.
-        if (!is_cue_track_path(cached_tracks[i].path))
-            cache_index.emplace(path_fold_key(cached_tracks[i].path), i);
-    }
-
-    // Tracks included once by case-insensitive path, across roots and imported.
-    std::unordered_set<std::wstring> seen;
-    seen.reserve(cached_tracks.size() + imported.size() + 16);
-
-    auto try_cached = [&](const std::wstring& path, const std::wstring& key, int64_t root_id,
-                          Track& out) -> bool {
-        auto it = cache_index.find(key);
-        if (it == cache_index.end() || it->second >= cached_tracks.size())
-            return false;
-        const Track& cached = cached_tracks[it->second];
-        uint64_t size = 0;
-        int64_t mtime = 0;
-        if (!stat_file(path, size, mtime) || size != cached.file_size ||
-            std::llabs(mtime - cached.mtime_unix) > 2)
-            return false;
-        out = cached;
-        out.root_id = root_id;
-        return true;
-    };
-
     std::vector<Track> out;
-    for (size_t r = 0; r < roots.size(); ++r) {
-        if (scan_cancel_.load())
-            break;
-        std::vector<std::wstring> files = list_audio_files(roots[r]);
-        for (const std::wstring& path : files) {
+    size_t cached_index_count = 0;
+    size_t inspected_count = 0;
+    size_t missing_roots = 0;
+    std::vector<std::pair<std::wstring, std::vector<std::wstring>>> root_cue_lists;
+    {
+        // Path lookup indexes live only while matching files; releasing them
+        // before cue expansion / smart views keeps scan peak memory bounded.
+        std::unordered_map<std::wstring, size_t> cache_index;
+        cache_index.reserve(cached_tracks.size() * 2 + 8);
+        for (size_t i = 0; i < cached_tracks.size(); ++i) {
+            // Cue virtuals from the previous scan are re-derived below; their
+            // covered physical files re-inspect instead of hitting a segment.
+            if (!is_cue_track_path(cached_tracks[i].path))
+                cache_index.emplace(path_fold_key(cached_tracks[i].path), i);
+        }
+        cached_index_count = cache_index.size();
+
+        // Tracks included once by case-insensitive path, across roots and imported.
+        std::unordered_set<std::wstring> seen;
+        seen.reserve(cached_tracks.size() + imported.size() + 16);
+
+        auto try_cached = [&](const std::wstring& path, const std::wstring& key, int64_t root_id,
+                              Track& out_track) -> bool {
+            auto it = cache_index.find(key);
+            if (it == cache_index.end() || it->second >= cached_tracks.size())
+                return false;
+            const Track& cached = cached_tracks[it->second];
+            uint64_t size = 0;
+            int64_t mtime = 0;
+            if (!stat_file(path, size, mtime) || size != cached.file_size ||
+                std::llabs(mtime - cached.mtime_unix) > 2)
+                return false;
+            out_track = cached;
+            out_track.root_id = root_id;
+            return true;
+        };
+
+        out.reserve(cached_tracks.size() + imported.size());
+        for (size_t r = 0; r < roots.size(); ++r) {
             if (scan_cancel_.load())
                 break;
+            if (roots[r].empty()) {
+                ++missing_roots;
+                continue;
+            }
+            const DWORD root_attrs = GetFileAttributesW(roots[r].c_str());
+            if (root_attrs == INVALID_FILE_ATTRIBUTES ||
+                (root_attrs & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                ++missing_roots;
+                continue;
+            }
+            std::vector<std::wstring> files;
+            std::vector<std::wstring> cues;
+            list_audio_and_cue_files(roots[r], files, cues);
+            root_cue_lists.emplace_back(roots[r], std::move(cues));
+            for (const std::wstring& path : files) {
+                if (scan_cancel_.load())
+                    break;
+                const std::wstring key = path_fold_key(path);
+                if (!seen.insert(key).second)
+                    continue;
+                Track cached;
+                if (try_cached(path, key, static_cast<int64_t>(r), cached)) {
+                    out.push_back(std::move(cached));
+                    continue;
+                }
+                ++inspected_count;
+                Track track;
+                if (inspect_audio_file(path, static_cast<int64_t>(r), track))
+                    out.push_back(std::move(track));
+            }
+        }
+
+        // Persisted loose files added to the library (not inside a scanned root).
+        for (const std::wstring& path : imported) {
+            if (scan_cancel_.load())
+                break;
+            if (path.empty() || !is_supported_audio_ext(extension_of(path)))
+                continue;
             const std::wstring key = path_fold_key(path);
             if (!seen.insert(key).second)
                 continue;
+            const DWORD attrs = GetFileAttributesW(path.c_str());
+            if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
+                continue;
             Track cached;
-            if (try_cached(path, key, static_cast<int64_t>(r), cached)) {
+            if (try_cached(path, key, -1, cached)) {
                 out.push_back(std::move(cached));
                 continue;
             }
+            ++inspected_count;
             Track track;
-            if (inspect_audio_file(path, static_cast<int64_t>(r), track))
+            if (inspect_audio_file(path, -1, track))
                 out.push_back(std::move(track));
         }
-    }
-
-    // Persisted loose files added to the library (not inside a scanned root).
-    for (const std::wstring& path : imported) {
-        if (scan_cancel_.load())
-            break;
-        if (path.empty() || !is_supported_audio_ext(extension_of(path)))
-            continue;
-        const std::wstring key = path_fold_key(path);
-        if (!seen.insert(key).second)
-            continue;
-        const DWORD attrs = GetFileAttributesW(path.c_str());
-        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY))
-            continue;
-        Track cached;
-        if (try_cached(path, key, -1, cached)) {
-            out.push_back(std::move(cached));
-            continue;
-        }
-        Track track;
-        if (inspect_audio_file(path, -1, track))
-            out.push_back(std::move(track));
     }
 
     if (!scan_cancel_.load()) {
@@ -1665,51 +1986,105 @@ void App::scan_worker(uint64_t generation, std::vector<std::wstring> roots,
         // physical files they cover. The cache always stores the physical
         // list; expansion is re-derived on every scan.
         std::vector<Track> physical = std::move(out);
-        std::vector<Track> expanded = physical;
+        const bool cache_unchanged = inspected_count == 0 && missing_roots == 0 &&
+                                     physical.size() == cached_index_count &&
+                                     cached_index_count > 0;
+        std::vector<Track> expanded;
         if (cue_mode != kCueModeIgnore) {
-            std::vector<std::pair<std::wstring, CueSheet>> cue_sheets;
-            std::vector<std::wstring> cue_dirs = roots;
-            for (const std::wstring& path : imported) {
-                const size_t slash = path.find_last_of(L"\\/");
-                if (slash != std::wstring::npos)
-                    cue_dirs.push_back(path.substr(0, slash));
-            }
-            std::unordered_set<std::wstring> seen_dirs;
-            for (const std::wstring& dir : cue_dirs) {
-                if (!seen_dirs.insert(path_fold_key(dir)).second)
-                    continue;
-                for (const std::wstring& cue_path : list_cue_files(dir)) {
-                    if (scan_cancel_.load())
-                        break;
-                    std::ifstream in(std::filesystem::path(cue_path), std::ios::binary);
-                    if (!in)
+            bool expanded_from_cue = false;
+            {
+                std::vector<std::pair<std::wstring, CueSheet>> cue_sheets;
+                std::vector<std::pair<std::wstring, std::vector<std::wstring>>> extra_cues;
+                std::vector<std::wstring> cue_dirs = roots;
+                for (const std::wstring& path : imported) {
+                    const size_t slash = path.find_last_of(L"\\/");
+                    if (slash != std::wstring::npos)
+                        cue_dirs.push_back(path.substr(0, slash));
+                }
+                std::unordered_set<std::wstring> seen_dirs;
+                for (const std::wstring& dir : cue_dirs) {
+                    const std::wstring dir_key = path_fold_key(dir);
+                    if (!seen_dirs.insert(dir_key).second)
                         continue;
-                    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
-                                                std::istreambuf_iterator<char>());
-                    if (bytes.empty() || bytes.size() > 4u * 1024u * 1024u)
-                        continue;
-                    CueSheet sheet;
-                    if (parse_cue_sheet(bytes, sheet))
-                        cue_sheets.emplace_back(cue_path, std::move(sheet));
+                    const std::vector<std::wstring>* cue_list = nullptr;
+                    for (const auto& item : root_cue_lists) {
+                        if (path_fold_key(item.first) == dir_key) {
+                            cue_list = &item.second;
+                            break;
+                        }
+                    }
+                    if (!cue_list) {
+                        std::vector<std::wstring> listed = list_cue_files(dir);
+                        extra_cues.emplace_back(dir, std::move(listed));
+                        cue_list = &extra_cues.back().second;
+                    }
+                    for (const std::wstring& cue_path : *cue_list) {
+                        if (scan_cancel_.load())
+                            break;
+                        std::ifstream in(std::filesystem::path(cue_path), std::ios::binary);
+                        if (!in)
+                            continue;
+                        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)),
+                                                    std::istreambuf_iterator<char>());
+                        if (bytes.empty() || bytes.size() > 4u * 1024u * 1024u)
+                            continue;
+                        CueSheet sheet;
+                        if (parse_cue_sheet(bytes, sheet))
+                            cue_sheets.emplace_back(cue_path, std::move(sheet));
+                    }
+                }
+                if (!cue_sheets.empty()) {
+                    expanded = expand_cue_tracks(physical, cue_sheets, cue_mode);
+                    lm_log(L"scan", L"cue expanded sheets=" + std::to_wstring(cue_sheets.size()) +
+                                        L" tracks=" + std::to_wstring(expanded.size()));
+                    expanded_from_cue = true;
                 }
             }
-            if (!cue_sheets.empty()) {
-                expanded = expand_cue_tracks(physical, cue_sheets, cue_mode);
-                lm_log(L"scan", L"cue expanded sheets=" + std::to_wstring(cue_sheets.size()) +
-                                    L" tracks=" + std::to_wstring(expanded.size()));
-            }
+            if (!expanded_from_cue)
+                expanded = physical;
         }
-        // Build the smart groups here (3 O(n) passes with canonical keys) so
-        // the UI thread does not repeat them right after a scan completes.
-        const SmartViewOptions options{ &roots, true };
-        scan_smart_artists_ = build_smart_groups(expanded, SmartGroupKind::Artist, options);
-        scan_smart_albums_ = build_smart_groups(expanded, SmartGroupKind::Album, options);
-        scan_smart_genres_ = build_smart_groups(expanded, SmartGroupKind::Genre, options);
-        scan_output_ = std::move(expanded);
         // Serialize and write the updated library cache on the worker thread:
         // avoids a large UI-thread stall when the scan finishes. The cache
         // holds physical tracks only (cue segments re-derive next scan).
-        save_library_cache(physical);
+        if (!cache_unchanged)
+            save_library_cache(physical);
+        if (cue_mode == kCueModeIgnore)
+            expanded = std::move(physical);
+        physical.clear();
+        physical.shrink_to_fit();
+        scan_output_ = std::move(expanded);
+        last_scan_ms_ = static_cast<int>(GetTickCount64() - scan_t0);
+        last_scan_tracks_ = static_cast<int>(scan_output_.size());
+        IO_COUNTERS scan_io1{};
+        GetProcessIoCounters(GetCurrentProcess(), &scan_io1);
+        FILETIME scan_ct1{}, scan_et1{}, scan_kt1{}, scan_ut1{};
+        GetThreadTimes(GetCurrentThread(), &scan_ct1, &scan_et1, &scan_kt1, &scan_ut1);
+        auto ft_ms = [](const FILETIME& a, const FILETIME& b) -> unsigned long long {
+            const ULARGE_INTEGER ua{ a.dwLowDateTime, a.dwHighDateTime };
+            const ULARGE_INTEGER ub{ b.dwLowDateTime, b.dwHighDateTime };
+            return ub.QuadPart >= ua.QuadPart ? (ub.QuadPart - ua.QuadPart) / 10000ull : 0ull;
+        };
+        const unsigned long long cpu_ms =
+            ft_ms(scan_kt0, scan_kt1) + ft_ms(scan_ut0, scan_ut1);
+        const unsigned long long read_kb =
+            scan_io1.ReadTransferCount >= scan_io0.ReadTransferCount
+                ? (scan_io1.ReadTransferCount - scan_io0.ReadTransferCount) / 1024ull
+                : 0ull;
+        const unsigned long long write_kb =
+            scan_io1.WriteTransferCount >= scan_io0.WriteTransferCount
+                ? (scan_io1.WriteTransferCount - scan_io0.WriteTransferCount) / 1024ull
+                : 0ull;
+        lm_log(L"scan", L"worker done tracks=" + std::to_wstring(scan_output_.size()) +
+                            L" inspected=" + std::to_wstring(inspected_count) +
+                            L" missing_roots=" + std::to_wstring(missing_roots) +
+                            L" cache_write=" + std::wstring(cache_unchanged ? L"no" : L"yes") +
+                            L" ms=" + std::to_wstring(last_scan_ms_) +
+                            L" cpu_ms=" + std::to_wstring(cpu_ms) +
+                            L" read_kb=" + std::to_wstring(read_kb) +
+                            L" write_kb=" + std::to_wstring(write_kb));
+    } else {
+        last_scan_ms_ = 0;
+        last_scan_tracks_ = 0;
     }
     scan_done_generation_.store(generation, std::memory_order_release);
     if (main_window_.hwnd())
@@ -1748,9 +2123,6 @@ void App::on_scan_done()
         lm_log(L"scan", L"superseded before adopt, restarting");
         scan_pending_ = false;
         scan_output_.clear();
-        scan_smart_artists_.clear();
-        scan_smart_albums_.clear();
-        scan_smart_genres_.clear();
         rescan();
         main_window_.invalidate_header();
         return;
@@ -1761,16 +2133,20 @@ void App::on_scan_done()
         scan_output_.clear();
         lm_log(L"scan", L"done tracks=" + std::to_wstring(snapshot->size()));
         library_.set_snapshot(snapshot);
-        smart_artists_ = std::move(scan_smart_artists_);
-        smart_albums_ = std::move(scan_smart_albums_);
-        smart_genres_ = std::move(scan_smart_genres_);
-        smart_groups_dirty_ = false;
+        // Smart groups are built lazily per kind on first use instead of
+        // keeping three full group lists alive after every scan.
+        invalidate_smart_groups();
         recompute_view();
         main_window_.on_view_changed(true, false);
-    } else {
-        scan_smart_artists_.clear();
-        scan_smart_albums_.clear();
-        scan_smart_genres_.clear();
+        _heapmin();
+        if (profile_reload_playlists_on_scan_) {
+            profile_reload_playlists_on_scan_ = false;
+            saved_playlists_.clear();
+            saved_playlist_index_ = -1;
+            start_playlist_load_thread();
+        }
+        restore_profile_session_after_import();
+        finish_profile_import_summary();
     }
     main_window_.invalidate_header();
 }
@@ -5532,24 +5908,43 @@ void App::toggle_sort(int ui_column)
 
 void App::invalidate_smart_groups()
 {
-    smart_groups_dirty_ = true;
+    smart_artists_.clear();
+    smart_albums_.clear();
+    smart_genres_.clear();
+    smart_artists_dirty_ = true;
+    smart_albums_dirty_ = true;
+    smart_genres_dirty_ = true;
 }
 
-void App::ensure_smart_groups()
+void App::ensure_smart_groups(SmartGroupKind kind)
 {
-    if (!smart_groups_dirty_)
-        return;
     const std::vector<Track>& tracks = library_.tracks();
     const SmartViewOptions options{ &settings_.library_roots, true };
-    smart_artists_ = build_smart_groups(tracks, SmartGroupKind::Artist, options);
-    smart_albums_ = build_smart_groups(tracks, SmartGroupKind::Album, options);
-    smart_genres_ = build_smart_groups(tracks, SmartGroupKind::Genre, options);
-    smart_groups_dirty_ = false;
+    switch (kind) {
+    case SmartGroupKind::Artist:
+        if (smart_artists_dirty_) {
+            smart_artists_ = build_smart_groups(tracks, SmartGroupKind::Artist, options);
+            smart_artists_dirty_ = false;
+        }
+        break;
+    case SmartGroupKind::Album:
+        if (smart_albums_dirty_) {
+            smart_albums_ = build_smart_groups(tracks, SmartGroupKind::Album, options);
+            smart_albums_dirty_ = false;
+        }
+        break;
+    case SmartGroupKind::Genre:
+        if (smart_genres_dirty_) {
+            smart_genres_ = build_smart_groups(tracks, SmartGroupKind::Genre, options);
+            smart_genres_dirty_ = false;
+        }
+        break;
+    }
 }
 
 const std::vector<SmartGroup>& App::smart_groups(SmartGroupKind kind)
 {
-    ensure_smart_groups();
+    ensure_smart_groups(kind);
     switch (kind) {
     case SmartGroupKind::Artist:
         return smart_artists_;
@@ -10315,7 +10710,10 @@ void App::on_timer()
     const uint64_t now_ms = GetTickCount64();
 
     drain_replaygain_results();
+    const bool had_playlist_load = playlist_load_state_ != nullptr;
     drain_playlist_load();
+    if (had_playlist_load && !playlist_load_state_)
+        _heapmin();
     {
         std::vector<std::wstring> egress_state;
         if (youtube_egress_take_state_changes(egress_state)) {
@@ -10325,10 +10723,17 @@ void App::on_timer()
     }
     drain_pending_imports();
     drain_youtube_imports();
+    const bool had_youtube_home_fetch = youtube_home_fetch_ != nullptr;
     drain_youtube_home();
+    if (had_youtube_home_fetch && !youtube_home_fetch_)
+        _heapmin();
     if (!youtube_home_startup_done_) {
         youtube_home_startup_done_ = true;
-        maybe_start_youtube_home_refresh(false);
+        // Do not spawn yt-dlp at startup for a local-only profile: For you
+        // refreshes lazily when its view is opened (open_youtube_playlist) or
+        // when a restored session is actually watching/extending it.
+        if (youtube_home_view() || queue_origin_is_youtube_home())
+            maybe_start_youtube_home_refresh(false);
     }
     maybe_start_autoplay_prefetch();
     drain_youtube_streams();
@@ -10603,12 +11008,27 @@ void App::on_timer()
             }
         }
     }
+    if (info.media_seq != last_seen_media_seq_ ||
+        info.state != last_seen_player_state_) {
+        last_seen_media_seq_ = info.media_seq;
+        last_seen_player_state_ = info.state;
+        // Artwork workers finish and release their transient WIC buffers a
+        // couple of seconds after a track switch/pause; trim the heap once
+        // afterwards so idle/playing memory does not retain those pages.
+        heap_trim_due_ms_ = now_ms + 3500;
+    }
+    if (heap_trim_due_ms_ != 0 && now_ms >= heap_trim_due_ms_ &&
+        !scan_active_ && !youtube_home_fetch_ && !playlist_load_state_) {
+        heap_trim_due_ms_ = 0;
+        _heapmin();
+    }
     if (info.state == PlayerState::Stopped && was_active_ && !session_.active) {
         was_active_ = false;
         player_.set_next_file(std::wstring());
         if (radio_active_)
             mark_radio_failed(radio_track_.path);
         main_window_.on_playback_changed();
+        _heapmin();
     } else if (info.state != PlayerState::Stopped && !session_.active) {
         was_active_ = true;
     }

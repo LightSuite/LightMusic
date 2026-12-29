@@ -18,9 +18,9 @@ DEV mode set first, output under gitignored `build\qa\`):
   library-vol100, player-populated, player-long, player-empty,
   library-playing-narrow, library-liked-playing-narrow,
   library-liked-paused-narrow).
-- `rdlg:<case>` - `--render-dialogs build\qa\renders` (5 cases x 4 = 20 PNG).
+- `rdlg:<case>` - `--render-dialogs build\qa\renders` (7 cases x 4 = 28 PNG; includes `profile-pending` and `profile-importing`).
 - `rtray:<case>` - `--render-tray build\qa\renders` (11 cases x 4 = 44 PNG).
-- `unit:` - pure logic tests in `LightMusic-tests.exe` (3445 checks).
+- `unit:` - pure logic tests in `LightMusic-tests.exe` (3674 checks; includes `test_profile` serialize/validate/remap/staged-close/apply-missing-roots/export-files/single-walk scan).
 
 Status values: **tested** (a harness item drives the real handler/painter
 and asserts state or pixels), **fails** (known defect), **NC** (not
@@ -176,7 +176,8 @@ possible but not written yet).
 
 | Dialog | Code | Status |
 |---|---|---|
-| Options dialog (Appearance/theme, playback, autoplay, fade, columns, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, zoom-min; text guard + dependent edit asserts); interactive clicks = **NC** (modal window loop) |
+| Options dialog (Appearance/theme, playback, autoplay, fade, columns, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, zoom-min, profile-pending, profile-importing; text guard + dependent edit asserts); interactive clicks = **NC** (modal window loop) |
+| Options Profile export / staged import (pending preview + Discard, busy/loading bar, disabled buttons, apply on close) | `RowKind::Profile`, `start_profile_export/import`, `sync_profile_from_job`, `destroy_profile_session`, `App::apply_staged_profile` | painted states tested `rdlg:profile-pending`, `rdlg:profile-importing`; staged-close/path-remap/apply/backup/missing-root/export round-trip unit `test_profile`; native save/open dialogs and live Options click-through = **NC** (shell modal dialogs) |
 | Playlist prompt (New/Rename text entry, long-name fit, empty/duplicate validation) | `playlist_prompt.cpp`, `saved_playlist_rename_error` | modal window **NC**; validation tested `ux:D.saved_playlist_rename_f2_dblclick_validates` (prompt hook + unit error paths) |
 | Confirm/error dialogs (delete playlist/track, M3U errors) | `playlist_prompt.cpp` confirm/error → native `TaskDialogIndirect` (runtime-resolved ComCtl32 v6; themed card fallback when v6 absent) | **NC** (modal); preview cards still covered by `rdlg:confirm/destructive/error` |
 | Playlist picker popover (multi-select, New playlist, Cancel/Done) | `playlist_picker.cpp` | **NC** (modal popover window) |

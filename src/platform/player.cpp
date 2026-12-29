@@ -56,6 +56,33 @@ const uint32_t kDecodeFrames = 2048;
 const int kSoftFadeOutMs = 120;
 const int kSoftFadeInMs = 180;
 
+bool path_has_http_scheme(const std::wstring& path)
+{
+    auto match = [&path](const wchar_t* prefix) {
+        const size_t n = wcslen(prefix);
+        if (path.size() < n)
+            return false;
+        for (size_t i = 0; i < n; ++i) {
+            wchar_t c = path[i];
+            if (c >= L'A' && c <= L'Z')
+                c = static_cast<wchar_t>(c - L'A' + L'a');
+            if (c != prefix[i])
+                return false;
+        }
+        return true;
+    };
+    return match(L"http://") || match(L"https://");
+}
+
+// Streams (radio/YouTube URLs) cannot be transparently reopened after a
+// pause, so only local files are suspended to free the decoder/output while
+// paused.
+bool is_local_playback_path(const std::wstring& path)
+{
+    return !path.empty() && !path_has_http_scheme(path) &&
+           path.rfind(L"youtube:", 0) != 0;
+}
+
 std::wstring extension_lower(const std::wstring& path)
 {
     std::wstring name = file_name_of(path);
@@ -191,6 +218,16 @@ struct Player::Impl {
     bool pending_seek_ = false;
     double pending_seek_sec_ = 0.0;
 
+    // Local pause-suspend: after a short paused dwell release WASAPI, the
+    // decoder (and Media Foundation when it was the last user) so a paused
+    // player keeps no audio device handles or decoder buffers; resume reopens
+    // the same file and seeks back to the paused position.
+    std::wstring current_path_;
+    DecoderOpenInfo current_info_;
+    bool suspended_ = false;
+    double suspended_position_ = 0.0;
+    uint64_t paused_since_ms_ = 0;
+
     uint64_t soft_frames_for(int ms) const
     {
         if (out_rate_ == 0)
@@ -253,7 +290,7 @@ struct Player::Impl {
         }
         lk.unlock();
         release_playback();
-        clear_source();
+        clear_source(true);
         if (com_ok)
             CoUninitialize();
     }
@@ -286,12 +323,17 @@ struct Player::Impl {
         decoder_.reset();
     }
 
-    void clear_source()
+    void clear_source(bool release_buffers = false)
     {
         src_fifo_.clear();
         src_pos_ = 0;
         decode_tmp_.clear();
         mix_scratch_.clear();
+        if (release_buffers) {
+            src_fifo_.shrink_to_fit();
+            decode_tmp_.shrink_to_fit();
+            mix_scratch_.shrink_to_fit();
+        }
         decoder_eof_ = false;
         decode_failed_ = false;
         starved_ = false;
@@ -459,7 +501,12 @@ struct Player::Impl {
     {
         err.clear();
         release_playback();
-        clear_source();
+        clear_source(true);
+        current_path_ = path;
+        current_info_ = info;
+        suspended_ = false;
+        suspended_position_ = 0.0;
+        paused_since_ms_ = 0;
         {
             std::lock_guard<std::mutex> lk(m_);
             state_ = PlayerState::Stopped;
@@ -692,7 +739,7 @@ struct Player::Impl {
     {
         lm_log(L"player", L"track finished naturally");
         release_playback();
-        clear_source();
+        clear_source(true);
         std::lock_guard<std::mutex> lk(m_);
         state_ = PlayerState::Stopped;
         if (duration_ > 0.0)
@@ -707,7 +754,7 @@ struct Player::Impl {
     {
         lm_log(L"player", L"abort: " + msg);
         release_playback();
-        clear_source();
+        clear_source(true);
         std::lock_guard<std::mutex> lk(m_);
         state_ = PlayerState::Stopped;
         error_ = msg;
@@ -756,7 +803,7 @@ struct Player::Impl {
 
             if (quit) {
                 release_playback();
-                clear_source();
+                clear_source(true);
                 return;
             }
 
@@ -784,7 +831,10 @@ struct Player::Impl {
                 } else {
                     drain_tail(120);
                     release_playback();
-                    clear_source();
+                    clear_source(true);
+                    suspended_ = false;
+                    suspended_position_ = 0.0;
+                    paused_since_ms_ = 0;
                     if (do_stop) {
                         std::lock_guard<std::mutex> lk(m_);
                         state_ = PlayerState::Stopped;
@@ -798,6 +848,61 @@ struct Player::Impl {
                     return;
                 }
             }
+
+            if (suspended_) {
+                if (do_seek) {
+                    if (seek_sec < 0.0)
+                        seek_sec = 0.0;
+                    if (duration_snap > 0.0 && seek_sec > duration_snap)
+                        seek_sec = duration_snap;
+                    suspended_position_ = seek_sec;
+                    std::lock_guard<std::mutex> lk(m_);
+                    if (state_ != PlayerState::Stopped)
+                        position_ = seek_sec;
+                    continue;
+                }
+                if (st == PlayerState::Playing) {
+                    suspended_ = false;
+                    paused_since_ms_ = 0;
+                    const double resume_sec = suspended_position_;
+                    suspended_position_ = 0.0;
+                    std::wstring reopen_err;
+                    if (!start_playback(current_path_, reopen_err, current_info_)) {
+                        std::lock_guard<std::mutex> lk(m_);
+                        state_ = PlayerState::Stopped;
+                        error_ = reopen_err.empty() ? L"Failed to reopen audio" : reopen_err;
+                        ++error_seq_;
+                        finished_pending_ = false;
+                        cv_.notify_all();
+                        return;
+                    }
+                    if (resume_sec > 0.0 && decoder_ && !decoder_->seek(resume_sec)) {
+                        abort_playback(L"Failed to seek audio");
+                        return;
+                    }
+                    clear_source();
+                    base_sec_ = resume_sec;
+                    written_frames_ = 0;
+                    fade_frames_ = 0;
+                    soft_lin_ = 0.0f;
+                    soft_target_ = 1.0f;
+                    std::lock_guard<std::mutex> lk(m_);
+                    if (state_ != PlayerState::Stopped)
+                        position_ = resume_sec;
+                    continue;
+                }
+                if (st == PlayerState::Stopped)
+                    return;
+                std::unique_lock<std::mutex> lk(m_);
+                cv_.wait_for(lk, std::chrono::milliseconds(40), [this]() {
+                    return quit_ || req_play_pending_ || req_stop_ || req_seek_ ||
+                           state_ == PlayerState::Playing;
+                });
+                continue;
+            }
+
+            if (st != PlayerState::Paused)
+                paused_since_ms_ = 0;
 
             if (!exit_pending && pending_seek_ && soft_settled() && soft_lin_ <= 0.001f) {
                 pending_seek_ = false;
@@ -875,6 +980,25 @@ struct Player::Impl {
 
             const bool fading_paused = st == PlayerState::Paused && soft_lin_ > 0.002f;
             if (st == PlayerState::Paused && !fading_paused) {
+                const uint64_t now = GetTickCount64();
+                if (paused_since_ms_ == 0)
+                    paused_since_ms_ = now;
+                if (is_local_playback_path(current_path_) &&
+                    now - paused_since_ms_ >= 700) {
+                    double pos = 0.0;
+                    {
+                        std::lock_guard<std::mutex> lk(m_);
+                        pos = position_;
+                    }
+                    if (duration_snap > 0.0 && pos > duration_snap)
+                        pos = duration_snap;
+                    release_playback();
+                    clear_source(true);
+                    suspended_ = true;
+                    suspended_position_ = pos >= 0.0 ? pos : 0.0;
+                    paused_since_ms_ = 0;
+                    continue;
+                }
                 UINT32 pad = 0;
                 HRESULT hr = client_->GetCurrentPadding(&pad);
                 if (FAILED(hr)) {

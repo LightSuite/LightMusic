@@ -12,14 +12,17 @@
 #include <thread>
 #include <vector>
 
+#include <commdlg.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #include "app_icon.h"
 #include "app_version.h"
+#include "core/profile.h"
 #include "core/update_check.h"
 #include "dialog_chrome.h"
 #include "gfx.h"
+#include "platform/profile_store.h"
 #include "platform/update_client.h"
 #include "platform/util.h"
 #include "shell_integration.h"
@@ -36,6 +39,8 @@ const wchar_t* options_class()
 }
 constexpr UINT kAssocRefreshMessage = WM_APP + 41;
 constexpr UINT kUpdateNotifyMessage = WM_APP + 42;
+constexpr UINT kProfileNotifyMessage = WM_APP + 43;
+constexpr UINT_PTR kProfileTimerId = 9;
 constexpr int kAssocCount = 10;
 const wchar_t* const kAssocExts[kAssocCount] = {
     L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
@@ -64,10 +69,11 @@ enum RowId {
     R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
     R_AUTOPLAY_YT,
     R_UPDATE,
+    R_PROFILE,
     R_NONE = -1,
 };
 
-enum class RowKind { Toggle, Edit, EditToggle, Segmented, Slider, Assoc, Update };
+enum class RowKind { Toggle, Edit, EditToggle, Segmented, Slider, Assoc, Update, Profile };
 
 struct Row {
     RowKind kind = RowKind::Toggle;
@@ -89,6 +95,7 @@ struct Row {
     RECT slider_hit{};
     RECT value_rect{};
     RECT action_rect{};
+    RECT secondary_rect{};
     RECT progress_rect{};
     bool enabled = true;
 };
@@ -101,7 +108,7 @@ struct Card {
 
 // Logical dialog geometry (see layout_dialog for the two-column grid).
 constexpr int kWinW = 760;
-constexpr int kWinH = 660;
+constexpr int kWinH = 714;
 constexpr int kCaptionH = 36;
 constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
@@ -143,6 +150,21 @@ struct UpdateJob {
     uint64_t total = 0;
 };
 
+enum class ProfilePhase { Idle, Busy, Pending, Done, Error };
+
+struct ProfileJob {
+    std::mutex mutex;
+    bool done = false;
+    bool ok = false;
+    bool is_export = false;
+    std::wstring error;
+    std::wstring status;
+    std::wstring detail;
+    std::wstring source_path;
+    ProfileBundle bundle;
+    ProfilePreview preview;
+};
+
 struct OptionsState {
     HWND hwnd = nullptr;
     HWND edits[4] = { nullptr, nullptr, nullptr, nullptr }; // fade, rg default, preamp analyse, preamp tags
@@ -161,6 +183,14 @@ struct OptionsState {
     uint64_t update_received = 0;
     uint64_t update_total = 0;
     std::shared_ptr<UpdateJob> update_job;
+    ProfilePhase profile_phase = ProfilePhase::Idle;
+    std::shared_ptr<ProfileJob> profile_job;
+    std::wstring profile_status;
+    std::wstring profile_detail;
+    ProfileBundle pending_bundle;
+    std::wstring pending_source_path;
+    int profile_spin = 0;
+    int profile_hover_button = 0; // 1 = secondary/left (Export/Discard), 2 = primary/right (Import)
     std::array<bool, kAssocCount> assoc{};
     bool shortcut_start = false;
     bool shortcut_desktop = false;
@@ -183,6 +213,7 @@ struct OptionsState {
     // layout/paint use these instead of GetClientRect.
     int render_w = 0;
     int render_h = 0;
+    ProfileImportRequest* import_out = nullptr;
 };
 
 std::wstring update_version_label(const OptionsState* state)
@@ -625,6 +656,24 @@ void layout_dialog(OptionsState* state)
         r.progress_rect = { lx, r.hit.top + S(49), tr, r.hit.top + S(53) };
     };
 
+    auto add_profile_row = [&](int card_index, int col_x, int& y) {
+        const int idx = push_row(card_index, col_x, y, RowKind::Profile, R_PROFILE,
+                                 L"Profile export / import", L"", true, 84);
+        Row& r = state->rows[static_cast<size_t>(idx)];
+        const int lx = inner_left(col_x);
+        const int ir = inner_right(col_x);
+        r.label_rect = { lx, r.hit.top + S(4), ir, r.hit.top + S(22) };
+        r.desc_rect = { lx, r.hit.top + S(22), ir, r.hit.top + S(39) };
+        r.value_rect = { lx, r.hit.top + S(39), ir, r.hit.top + S(55) };
+        const int bw = S(84);
+        const int bh = S(26);
+        const int top = r.hit.top + S(56);
+        r.action_rect = { ir - bw, top, ir, top + bh };
+        r.secondary_rect = { ir - bw * 2 - S(6), top, ir - bw - S(6), top + bh };
+        const int progress_right = r.secondary_rect.left - S(10);
+        r.progress_rect = { lx, top + S(10), progress_right, top + S(14) };
+    };
+
     // Left column: Playback, Appearance, System.
     {
         const int card = begin_card(left_x, y_left, L"PLAYBACK");
@@ -690,27 +739,29 @@ void layout_dialog(OptionsState* state)
             state->rows.push_back(all);
             y_right += all_h + S(2);
         }
-        const int cell_w = (ir - lx - S(12)) / 2;
-        const int cell_h = S(26);
+        const int col_gap = S(8);
+        const int cell_w = (ir - lx - col_gap * 2) / 3;
+        const int cell_h = S(24);
         for (int i = 0; i < kAssocCount; ++i) {
-            const int col = i % 2;
-            const int row_index = i / 2;
+            const int col = i % 3;
+            const int row_index = i / 3;
             Row row;
             row.kind = RowKind::Assoc;
             row.id = R_ASSOC0 + i;
             row.assoc_index = i;
             row.label = kAssocExts[i];
-            const int cx = lx + col * (cell_w + S(12));
+            const int cx = lx + col * (cell_w + col_gap);
             const int cy = y_right + row_index * cell_h;
             row.hit = { cx, cy, cx + cell_w, cy + cell_h };
             row.label_rect = { cx + S(26), cy, cx + cell_w, cy + cell_h };
             state->rows.push_back(row);
         }
-        y_right += cell_h * 5;
+        y_right += cell_h * 4;
         end_card(card, y_right);
     }
     {
-        const int card = begin_card(right_x, y_right, L"UPDATE");
+        const int card = begin_card(right_x, y_right, L"PROFILE & UPDATE");
+        add_profile_row(card, right_x, y_right);
         add_update_row(card, right_x, y_right);
         end_card(card, y_right);
     }
@@ -1154,6 +1205,257 @@ void cancel_update_on_close(OptionsState* state)
         state->update_job->cancel.store(true);
 }
 
+// ---- Profile export / staged import ----------------------------------------
+
+std::wstring profile_idle_status()
+{
+    return L"Export or import settings, playlists, radio, YouTube, history and seeds.";
+}
+
+std::wstring profile_idle_detail()
+{
+    return L"Excludes caches, artwork, logs, downloads and network state.";
+}
+
+bool profile_busy(const OptionsState* state)
+{
+    return state->profile_phase == ProfilePhase::Busy;
+}
+
+const Row* profile_row(const OptionsState* state)
+{
+    for (const Row& row : state->rows) {
+        if (row.kind == RowKind::Profile)
+            return &row;
+    }
+    return nullptr;
+}
+
+int profile_button_at(const OptionsState* state, POINT pt)
+{
+    const Row* row = profile_row(state);
+    if (!row)
+        return 0;
+    if (point_in(row->secondary_rect, pt))
+        return 1;
+    if (point_in(row->action_rect, pt))
+        return 2;
+    return 0;
+}
+
+void set_profile_timer(OptionsState* state, bool on)
+{
+    if (!state->hwnd)
+        return;
+    if (on)
+        SetTimer(state->hwnd, kProfileTimerId, 80, nullptr);
+    else
+        KillTimer(state->hwnd, kProfileTimerId);
+}
+
+void reset_profile_to_idle(OptionsState* state)
+{
+    state->profile_phase = ProfilePhase::Idle;
+    state->profile_status = profile_idle_status();
+    state->profile_detail = profile_idle_detail();
+    state->pending_bundle = ProfileBundle{};
+    state->pending_source_path.clear();
+    state->profile_job.reset();
+    set_profile_timer(state, false);
+}
+
+void sync_profile_from_job(OptionsState* state)
+{
+    const std::shared_ptr<ProfileJob> job = state->profile_job;
+    if (!job)
+        return;
+    bool done = false;
+    bool ok = false;
+    bool is_export = false;
+    std::wstring error;
+    std::wstring status;
+    std::wstring detail;
+    std::wstring source;
+    ProfileBundle bundle;
+    ProfilePreview preview;
+    {
+        std::lock_guard<std::mutex> lock(job->mutex);
+        done = job->done;
+        if (!done)
+            return;
+        ok = job->ok;
+        is_export = job->is_export;
+        error = job->error;
+        status = job->status;
+        detail = job->detail;
+        source = job->source_path;
+        if (!is_export && ok) {
+            bundle = job->bundle;
+            preview = job->preview;
+        }
+    }
+    state->profile_job.reset();
+    set_profile_timer(state, false);
+    if (is_export) {
+        if (ok) {
+            state->profile_phase = ProfilePhase::Done;
+            state->profile_status = status.empty() ? L"Profile exported." : status;
+            state->profile_detail = detail;
+        } else {
+            state->profile_phase = ProfilePhase::Error;
+            state->profile_status = error.empty() ? L"Profile export failed." : error;
+            state->profile_detail = detail;
+        }
+    } else {
+        if (ok) {
+            state->profile_phase = ProfilePhase::Pending;
+            state->pending_bundle = std::move(bundle);
+            state->pending_source_path = source;
+            state->profile_status = L"Pending: " + preview.summary_line;
+            state->profile_detail = preview.detail_line;
+        } else {
+            state->profile_phase = ProfilePhase::Error;
+            state->profile_status = error.empty() ? L"Profile import failed." : error;
+            state->profile_detail = source;
+        }
+    }
+}
+
+void start_profile_export(OptionsState* state)
+{
+    if (!state->hwnd || profile_busy(state))
+        return;
+    std::wstring initial = L"LightMusic-profile.lmprofile";
+    const KnownFolders known = current_known_folders();
+    if (!known.documents.empty() && profile_path_is_dir(known.documents))
+        initial = join_path(known.documents, initial);
+    std::vector<wchar_t> file(4096, L'\0');
+    lstrcpynW(file.data(), initial.c_str(), static_cast<int>(file.size()));
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = state->hwnd;
+    ofn.lpstrFilter = L"LightMusic profile (*.lmprofile)\0*.lmprofile\0All files (*.*)\0*.*\0\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.data();
+    ofn.nMaxFile = static_cast<DWORD>(file.size());
+    ofn.lpstrDefExt = L"lmprofile";
+    ofn.lpstrTitle = L"Export LightMusic profile";
+    ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetSaveFileNameW(&ofn))
+        return;
+    const std::wstring target = file.data();
+    const AppSettings settings = state->working;
+    const std::wstring data_dir = app_data_dir();
+    auto job = std::make_shared<ProfileJob>();
+    job->is_export = true;
+    state->profile_job = job;
+    state->profile_phase = ProfilePhase::Busy;
+    state->profile_status = L"Exporting profile...";
+    state->profile_detail = target;
+    state->profile_spin = 0;
+    set_profile_timer(state, true);
+    if (state->hwnd)
+        InvalidateRect(state->hwnd, nullptr, FALSE);
+    const HWND hwnd = state->hwnd;
+    std::thread([job, settings, data_dir, target, hwnd]() {
+        std::wstring error;
+        std::wstring status;
+        bool ok = false;
+        const ProfileBundle bundle =
+            collect_profile_bundle(settings, data_dir, LIGHTMUSIC_VERSION_WIDE);
+        if (write_profile_file(target, bundle, error)) {
+            ok = true;
+            status = L"Profile exported.";
+        }
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->ok = ok;
+            job->error = error;
+            job->status = status;
+            job->detail = target;
+            job->done = true;
+        }
+        if (hwnd)
+            PostMessageW(hwnd, kProfileNotifyMessage, 0, 0);
+    }).detach();
+}
+
+void start_profile_import(OptionsState* state)
+{
+    if (!state->hwnd || profile_busy(state))
+        return;
+    std::vector<wchar_t> file(4096, L'\0');
+    OPENFILENAMEW ofn{};
+    ofn.lStructSize = sizeof(ofn);
+    ofn.hwndOwner = state->hwnd;
+    ofn.lpstrFilter = L"LightMusic profile (*.lmprofile)\0*.lmprofile\0All files (*.*)\0*.*\0\0";
+    ofn.nFilterIndex = 1;
+    ofn.lpstrFile = file.data();
+    ofn.nMaxFile = static_cast<DWORD>(file.size());
+    ofn.lpstrTitle = L"Import LightMusic profile";
+    ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&ofn))
+        return;
+    const std::wstring source = file.data();
+    const KnownFolders known = current_known_folders();
+    auto job = std::make_shared<ProfileJob>();
+    job->is_export = false;
+    job->source_path = source;
+    state->profile_job = job;
+    state->profile_phase = ProfilePhase::Busy;
+    state->profile_status = L"Reading profile...";
+    state->profile_detail = source;
+    state->profile_spin = 0;
+    set_profile_timer(state, true);
+    if (state->hwnd)
+        InvalidateRect(state->hwnd, nullptr, FALSE);
+    const HWND hwnd = state->hwnd;
+    std::thread([job, source, known, hwnd]() {
+        ProfileBundle bundle;
+        std::wstring error;
+        bool ok = read_profile_file(source, bundle, error);
+        ProfilePreview preview;
+        if (ok)
+            preview = preview_profile_bundle(bundle, known);
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->ok = ok;
+            job->error = error;
+            job->detail = source;
+            if (ok) {
+                job->bundle = std::move(bundle);
+                job->preview = std::move(preview);
+            }
+            job->done = true;
+        }
+        if (hwnd)
+            PostMessageW(hwnd, kProfileNotifyMessage, 0, 0);
+    }).detach();
+}
+
+void discard_pending_profile(OptionsState* state)
+{
+    reset_profile_to_idle(state);
+    if (state->hwnd)
+        InvalidateRect(state->hwnd, nullptr, FALSE);
+}
+
+void handle_profile_action(OptionsState* state, POINT pt)
+{
+    if (profile_busy(state))
+        return;
+    const int button = profile_button_at(state, pt);
+    if (button == 1) {
+        if (state->profile_phase == ProfilePhase::Pending)
+            discard_pending_profile(state);
+        else
+            start_profile_export(state);
+    } else if (button == 2) {
+        if (state->profile_phase != ProfilePhase::Pending)
+            start_profile_import(state);
+    }
+}
+
 // ---- Painting ---------------------------------------------------------------
 
 void paint_dialog(OptionsState* state, HDC dc)
@@ -1214,6 +1516,64 @@ void paint_dialog(OptionsState* state, HDC dc)
     for (const Row& row : state->rows) {
         const bool enabled = row.enabled;
         const COLORREF fg = enabled ? theme.text : style_disabled(theme);
+
+        if (row.kind == RowKind::Profile) {
+            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text);
+            const ProfilePhase phase = state->profile_phase;
+            const std::wstring status = state->profile_status.empty()
+                                            ? profile_idle_status()
+                                            : state->profile_status;
+            const std::wstring detail = state->profile_detail.empty()
+                                            ? profile_idle_detail()
+                                            : state->profile_detail;
+            canvas.text(state->fonts.small, status, row.desc_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        phase == ProfilePhase::Error ? theme.bad : theme.text);
+            canvas.text(state->fonts.small, detail, row.value_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        theme.text2);
+            const bool busy = phase == ProfilePhase::Busy;
+            const bool pending = phase == ProfilePhase::Pending;
+            const std::wstring secondary_label = pending ? L"Discard" : L"Export...";
+            const bool secondary_enabled = !busy;
+            const bool primary_enabled = !busy && !pending;
+            auto paint_action = [&](const RECT& rect, const std::wstring& label, bool primary,
+                                    bool enabled, bool hot) {
+                if (!enabled) {
+                    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, S(4), theme.control,
+                                 theme.border);
+                    canvas.text(state->fonts.button, label, rect, DT_CENTER, style_disabled(theme));
+                } else if (primary) {
+                    paint_primary_button(canvas, theme, state->fonts.button, rect, label, hot, false,
+                                         S(4));
+                } else {
+                    paint_neutral_button(canvas, theme, state->fonts.button, rect, label, hot, false,
+                                         S(4));
+                }
+            };
+            const bool hot_sec = secondary_enabled && state->profile_hover_button == 1;
+            const bool hot_pri = primary_enabled && state->profile_hover_button == 2;
+            paint_action(row.secondary_rect, secondary_label, false, secondary_enabled, hot_sec);
+            paint_action(row.action_rect, L"Import...", true, primary_enabled, hot_pri);
+            if (busy && row.progress_rect.right > row.progress_rect.left) {
+                const int radius = S(2);
+                canvas.round_fill(row.progress_rect.left, row.progress_rect.top,
+                                  row.progress_rect.right, row.progress_rect.bottom, radius,
+                                  theme.control);
+                const int track_w = static_cast<int>(row.progress_rect.right - row.progress_rect.left);
+                const int seg = std::max(1, track_w / 3);
+                const int span = track_w + seg;
+                const int pos = (state->profile_spin * std::max(1, track_w / 24)) % span;
+                const int seg_l = static_cast<int>(row.progress_rect.left) - seg + pos;
+                const int seg_r = seg_l + seg;
+                const int draw_l = std::max(static_cast<int>(row.progress_rect.left), seg_l);
+                const int draw_r = std::min(static_cast<int>(row.progress_rect.right), seg_r);
+                if (draw_r > draw_l) {
+                    canvas.round_fill(draw_l, row.progress_rect.top, draw_r, row.progress_rect.bottom,
+                                      radius, theme.accent);
+                }
+            }
+            continue;
+        }
 
         if (row.kind == RowKind::Update) {
             const bool action_enabled = update_button_enabled(state);
@@ -1385,6 +1745,20 @@ void request_close(OptionsState* state)
         PostMessageW(state->hwnd, WM_CLOSE, 0, 0);
 }
 
+void destroy_profile_session(OptionsState* state)
+{
+    if (state->hwnd)
+        KillTimer(state->hwnd, kProfileTimerId);
+    if (state->import_out && state->profile_phase == ProfilePhase::Pending) {
+        resolve_staged_import_on_close(true, state->pending_bundle, state->pending_source_path,
+                                       false, *state->import_out);
+        state->profile_phase = ProfilePhase::Idle;
+        state->pending_bundle = ProfileBundle{};
+        state->pending_source_path.clear();
+    }
+    state->profile_job.reset();
+}
+
 LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
 {
     auto* state = reinterpret_cast<OptionsState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -1453,6 +1827,21 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         sync_update_from_job(state);
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    case kProfileNotifyMessage:
+        sync_profile_from_job(state);
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    case WM_TIMER:
+        if (wparam == kProfileTimerId) {
+            if (profile_busy(state)) {
+                ++state->profile_spin;
+                InvalidateRect(hwnd, nullptr, FALSE);
+            } else {
+                KillTimer(hwnd, kProfileTimerId);
+            }
+            return 0;
+        }
+        break;
     case WM_ERASEBKGND:
         return 1;
     case WM_PAINT: {
@@ -1494,7 +1883,15 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             state->pressed_row == R_NONE ? row_at_point(state, pt) : state->pressed_row;
         if (hot != state->hover_row) {
             state->hover_row = hot;
+            state->profile_hover_button = 0;
             repaint = true;
+        }
+        if (hot == R_PROFILE) {
+            const int btn = profile_button_at(state, pt);
+            if (btn != state->profile_hover_button) {
+                state->profile_hover_button = btn;
+                repaint = true;
+            }
         }
         if (repaint)
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -1511,8 +1908,10 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_MOUSELEAVE:
         state->tracking = false;
         if (state->pressed_row == R_NONE && state->chrome_pressed == DialogChromeHit::None &&
-            (state->hover_row != R_NONE || state->chrome_hover != DialogChromeHit::None)) {
+            (state->hover_row != R_NONE || state->chrome_hover != DialogChromeHit::None ||
+             state->profile_hover_button != 0)) {
             state->hover_row = R_NONE;
+            state->profile_hover_button = 0;
             state->chrome_hover = DialogChromeHit::None;
             InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -1602,6 +2001,8 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (pressed != R_NONE && row_at_point(state, pt) == pressed) {
             if (pressed == R_UPDATE) {
                 handle_update_action(state);
+            } else if (pressed == R_PROFILE) {
+                handle_profile_action(state, pt);
             } else if (pressed == R_ASSOC_ALL) {
                 const bool want = !all_formats_associated(state);
                 int fallback_index = -1;
@@ -1694,10 +2095,12 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (commit_edits(state, true))
             notify_changed(state);
         cancel_update_on_close(state);
+        destroy_profile_session(state);
         DestroyWindow(hwnd);
         return 0;
     case WM_NCDESTROY:
         cancel_update_on_close(state);
+        destroy_profile_session(state);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(nullptr));
         state->hwnd = nullptr;
         return DefWindowProcW(hwnd, msg, wparam, lparam);
@@ -1729,7 +2132,8 @@ void register_options_class()
 
 void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi,
                          const AppSettings& current,
-                         const std::function<void(const AppSettings&)>& on_change)
+                         const std::function<void(const AppSettings&)>& on_change,
+                         ProfileImportRequest* import_out)
 {
     register_options_class();
     const HINSTANCE instance = GetModuleHandleW(nullptr);
@@ -1737,6 +2141,11 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
         dpi = 96;
 
     OptionsState state;
+    state.import_out = import_out;
+    if (import_out)
+        *import_out = ProfileImportRequest{};
+    state.profile_status = profile_idle_status();
+    state.profile_detail = profile_idle_detail();
     state.theme = theme;
     state.fonts = fonts;
     state.dpi = dpi;
