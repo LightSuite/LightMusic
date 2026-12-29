@@ -19,6 +19,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 #include <tlhelp32.h>
 
@@ -671,56 +672,193 @@ EgressEndpoint current_endpoint(const std::vector<EgressEndpoint>& endpoints)
     return endpoints[g_egress_index.load() % endpoints.size()];
 }
 
+// ---- Egress router health: sticky winner, cooldown per failing route ----
+struct EgressHealth {
+    int failures = 0;
+    int botgates = 0;
+    uint64_t cooldown_until = 0;
+    uint64_t last_ok = 0;
+};
+std::mutex g_egress_health_mutex;
+std::unordered_map<std::wstring, EgressHealth> g_egress_health;
+constexpr uint64_t kBotgateCooldownMs = 5u * 60u * 1000u;
+constexpr uint64_t kConnectCooldownMs = 2u * 60u * 1000u;
+
+std::wstring egress_key(const EgressEndpoint& ep)
+{
+    return (ep.is_proxy ? L"p:" : L"s:") + ep.value;
+}
+
+std::wstring egress_label(const EgressEndpoint& ep)
+{
+    if (ep.is_proxy) {
+        std::wstring shown = ep.value;
+        // Never log proxy credentials.
+        const size_t at = shown.rfind(L'@');
+        if (at != std::wstring::npos)
+            shown = shown.substr(at + 1);
+        return L"proxy=" + shown;
+    }
+    return ep.value.empty() ? L"default" : L"source=" + ep.value;
+}
+
+bool egress_is_botgate(const ProcessResult& res)
+{
+    return res.err.find(L"Sign in to confirm") != std::wstring::npos ||
+           res.err.find(L"not a bot") != std::wstring::npos ||
+           res.err.find(L"LOGIN_REQUIRED") != std::wstring::npos;
+}
+
+bool egress_is_connection_failure(const ProcessResult& res)
+{
+    if (res.timed_out)
+        return true;
+    return res.err.find(L"Failed to establish a new connection") != std::wstring::npos ||
+           res.err.find(L"Unable to download API page") != std::wstring::npos ||
+           res.err.find(L"ConnectionError") != std::wstring::npos ||
+           res.err.find(L"Connection reset") != std::wstring::npos ||
+           res.err.find(L"timed out") != std::wstring::npos;
+}
+
+bool egress_is_media_403(const ProcessResult& res)
+{
+    return res.err.find(L"403") != std::wstring::npos;
+}
+
+void egress_mark_success(const EgressEndpoint& ep)
+{
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    EgressHealth& health = g_egress_health[egress_key(ep)];
+    health.failures = 0;
+    health.cooldown_until = 0;
+    health.last_ok = GetTickCount64();
+}
+
+uint64_t egress_mark_failure(const EgressEndpoint& ep, bool botgate)
+{
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    EgressHealth& health = g_egress_health[egress_key(ep)];
+    ++health.failures;
+    if (botgate)
+        ++health.botgates;
+    const uint64_t base = botgate ? kBotgateCooldownMs : kConnectCooldownMs;
+    const uint64_t factor = static_cast<uint64_t>(std::min(health.failures, 4));
+    health.cooldown_until = GetTickCount64() + base * factor;
+    return base * factor;
+}
+
+// Returns the first route at/after `start` whose cooldown has expired, or
+// endpoints.size() when every route is cooling down (remaining_ms = soonest).
+size_t egress_select(const std::vector<EgressEndpoint>& endpoints, size_t start,
+                     uint64_t& remaining_ms)
+{
+    const size_t n = endpoints.size();
+    remaining_ms = 0;
+    if (n == 0)
+        return 0;
+    const uint64_t now = GetTickCount64();
+    uint64_t soonest = UINT64_MAX;
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    for (size_t i = 0; i < n; ++i) {
+        const size_t idx = (start + i) % n;
+        const auto it = g_egress_health.find(egress_key(endpoints[idx]));
+        if (it == g_egress_health.end() || it->second.cooldown_until <= now)
+            return idx;
+        if (it->second.cooldown_until - now < soonest)
+            soonest = it->second.cooldown_until - now;
+    }
+    remaining_ms = soonest == UINT64_MAX ? 0 : soonest;
+    return n;
+}
+
 // Runs yt-dlp with args rebuilt per attempt (so the egress follows the
-// rotation index), retrying on failure while untried endpoints remain.
-// On return *used_out (when given) is the endpoint of the last attempt.
+// router selection), failing over to the next healthy endpoint on botgate or
+// connection errors. A working endpoint becomes sticky for playback/search.
 template <typename BuildArgs, typename IsOk>
 ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& build_args,
                                    int timeout_ms, JobKind kind, const IsOk& is_ok,
                                    EgressEndpoint* used_out = nullptr)
 {
     const std::vector<EgressEndpoint> endpoints = load_endpoints();
-    // Every endpoint gets a second chance with a fresh resolve (cap 4):
-    // media-stage 403s on the current clients are intermittent (yt-dlp
-    // #18323) and routinely succeed on the next attempt from the same
-    // egress, so stopping at the first 403 made users press play twice.
-    const size_t attempts =
-        endpoints.empty() ? 1 : std::min<size_t>(std::max<size_t>(endpoints.size() * 2, 2), 4);
+    if (endpoints.empty()) {
+        ProcessResult res = run_capture(exe, build_args(), timeout_ms, kind);
+        if (used_out != nullptr)
+            *used_out = EgressEndpoint{};
+        return res;
+    }
+    const size_t n = endpoints.size();
+    size_t cursor = g_egress_index.load() % n;
+    const size_t max_runs = std::min<size_t>(n, 4) + 1; // + one transient-403 retry
+    size_t ran = 0;
+    bool retried_403 = false;
+    bool have_res = false;
     ProcessResult res;
-    for (size_t attempt = 0; attempt < attempts; ++attempt) {
-        const size_t idx = g_egress_index.load();
-        if (!endpoints.empty()) {
-            const EgressEndpoint& ep = endpoints[idx % endpoints.size()];
-            std::wstring shown = ep.value;
-            if (ep.is_proxy) {
-                // Never log proxy credentials.
-                const size_t at = shown.rfind(L'@');
-                if (at != std::wstring::npos)
-                    shown = shown.substr(at + 1);
+    while (ran < max_runs) {
+        uint64_t remaining_ms = 0;
+        const size_t idx = egress_select(endpoints, cursor, remaining_ms);
+        if (idx >= n) {
+            if (!have_res) {
+                const unsigned long long secs =
+                    std::max<unsigned long long>(1, (remaining_ms + 999) / 1000);
+                res = ProcessResult{};
+                res.started = false;
+                res.exit_code = -1;
+                res.err = std::wstring(
+                              L"YouTube: all egress routes are cooling down (rate-limited). "
+                              L"Connect WARP/VPN or configure proxies.txt (retry in ") +
+                          std::to_wstring(secs) + L"s).";
+                lm_log(L"egress", std::wstring(L"skip kind=") + job_kind_name(kind) +
+                                      L" all_cooling retry_in_s=" + std::to_wstring(secs));
+                if (used_out != nullptr)
+                    *used_out = endpoints[cursor % n];
             }
-            lm_log(L"egress", std::wstring(L"attempt ") + std::to_wstring(attempt) +
-                                  L" kind=" + job_kind_name(kind) +
-                                  (ep.is_proxy ? L" proxy=" : L" source=") + shown);
-        }
-        res = run_capture(exe, build_args(), timeout_ms, kind);
-        if (used_out != nullptr && !endpoints.empty())
-            *used_out = endpoints[idx % endpoints.size()];
-        if (is_ok(res) || attempt + 1 >= attempts)
             break;
-        // A superseded play (user clicked another track) must stop here:
-        // rotating on cancelled results only burns the shared egress index
-        // and spams instant-fail attempts for a download nobody wants.
+        }
+        g_egress_index.store(idx);
+        const EgressEndpoint ep = endpoints[idx];
+        lm_log(L"egress", std::wstring(L"attempt ") + std::to_wstring(ran) +
+                              L" kind=" + job_kind_name(kind) + L" " + egress_label(ep));
+        res = run_capture(exe, build_args(), timeout_ms, kind);
+        have_res = true;
+        ++ran;
+        if (used_out != nullptr)
+            *used_out = ep;
+        if (is_ok(res)) {
+            egress_mark_success(ep);
+            g_egress_index.store(idx);
+            break;
+        }
+        // A superseded play (user clicked another track) must stop here.
         if (res.cancelled)
             break;
         // A dead/unavailable id will not heal on another egress IP.
         if (res.err.find(L"unavailable") != std::wstring::npos ||
             res.err.find(L"not available") != std::wstring::npos)
             break;
-        // Media-stage 403s are NOT treated as permanent: SABR-only gating
-        // 403s deterministically, but transient googlevideo 403s heal on a
-        // fresh resolve (often from the same egress), and the download
-        // path's SABR fallback still runs after these bounded attempts.
-        g_egress_index.fetch_add(1);
+        const bool botgate = egress_is_botgate(res);
+        const bool connect_fail = egress_is_connection_failure(res);
+        if (botgate || connect_fail) {
+            const uint64_t cooldown_ms = egress_mark_failure(ep, botgate);
+            lm_log(L"egress", L"degraded " + egress_label(ep) + L" kind=" +
+                                  job_kind_name(kind) +
+                                  (botgate ? L" reason=botgate" : L" reason=connect") +
+                                  L" cooldown_s=" +
+                                  std::to_wstring(cooldown_ms / 1000));
+            cursor = (idx + 1) % n;
+            continue;
+        }
+        if (egress_is_media_403(res)) {
+            // Media-stage 403s can heal on a fresh resolve from the same
+            // route (yt-dlp #18323): retry it once, then try the next route.
+            if (!retried_403) {
+                retried_403 = true;
+                cursor = idx;
+                continue;
+            }
+            cursor = (idx + 1) % n;
+            continue;
+        }
+        break; // other failures do not blame the egress route
     }
     return res;
 }
