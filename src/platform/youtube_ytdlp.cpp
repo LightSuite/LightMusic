@@ -28,13 +28,54 @@
 #include "platform/egress_proxy.h"
 #include "json.h"
 #include "utf8.h"
+#include "youtube_policy.h"
 #include "platform/platform_internal.h"
 #include "platform/util.h"
+
+bool sha256_file_hex(const std::wstring& path, std::wstring& hex_out);
 
 namespace {
 
 constexpr const wchar_t* kYtDlpDownloadUrl =
     L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+constexpr const wchar_t* kYtDlpSumsUrl =
+    L"https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
+
+// Per-video/source refusal memory (protected: resolve/download run on workers).
+std::mutex g_refusal_mutex;
+YoutubeRefusalMemory g_refusals;
+std::mutex g_player_hook_mutex;
+YoutubePlayerHttpHook g_player_http_hook;
+
+uint64_t refusal_now_sec()
+{
+    const std::time_t now = std::time(nullptr);
+    return now > 0 ? static_cast<uint64_t>(now) : 0;
+}
+
+bool refusal_cooling(const std::wstring& video_id, YoutubeSource source,
+                     YoutubeErrorKind* kind_out)
+{
+    std::lock_guard<std::mutex> lock(g_refusal_mutex);
+    const uint64_t now = refusal_now_sec();
+    if (kind_out != nullptr)
+        *kind_out = g_refusals.last_kind(video_id, source, now);
+    return g_refusals.is_cooling(video_id, source, now);
+}
+
+void refusal_mark(const std::wstring& video_id, YoutubeSource source, YoutubeErrorKind kind)
+{
+    if (video_id.empty() || youtube_refusal_cooldown_sec(kind) == 0)
+        return;
+    std::lock_guard<std::mutex> lock(g_refusal_mutex);
+    g_refusals.mark_refused(video_id, source, kind, refusal_now_sec());
+}
+
+void refusal_clear_video(const std::wstring& video_id)
+{
+    std::lock_guard<std::mutex> lock(g_refusal_mutex);
+    g_refusals.clear_video(video_id);
+}
 
 std::once_flag g_job_once;
 HANDLE g_job = nullptr;
@@ -532,26 +573,98 @@ struct EgressEndpoint;
 std::vector<EgressEndpoint> load_endpoints();
 EgressEndpoint current_endpoint(const std::vector<EgressEndpoint>& endpoints);
 
+uint64_t file_mtime_epoch(const std::wstring& path)
+{
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data))
+        return 0;
+    ULARGE_INTEGER ticks{};
+    ticks.LowPart = data.ftLastWriteTime.dwLowDateTime;
+    ticks.HighPart = data.ftLastWriteTime.dwHighDateTime;
+    const uint64_t unix_100ns = ticks.QuadPart;
+    const uint64_t epoch_100ns = 11644473600ull * 10000000ull;
+    return unix_100ns > epoch_100ns ? (unix_100ns - epoch_100ns) / 10000000ull : 0;
+}
+
+// Downloads the latest yt-dlp to a temp file, verifies its SHA-256 against
+// the release SHA2-256SUMS when reachable, then replaces the tools copy.
+// A refresh failure keeps the existing working binary.
+bool download_ytdlp_verified(const std::wstring& tools, const std::wstring& dest,
+                             std::wstring& error)
+{
+    const std::wstring part = join_path(tools, L"yt-dlp-new.exe");
+    const std::wstring sums_path = join_path(tools, L"yt-dlp-sums.tmp");
+    DeleteFileW(part.c_str());
+    DeleteFileW(sums_path.c_str());
+    std::wstring dl_error;
+    const bool sums_ok = winhttp_download(kYtDlpSumsUrl, sums_path, dl_error, 1);
+    if (!sums_ok)
+        lm_log(L"ytdlp", L"checksum list unavailable; downloading without verification");
+    if (!winhttp_download(kYtDlpDownloadUrl, part, dl_error)) {
+        DeleteFileW(sums_path.c_str());
+        error = dl_error.empty() ? L"YouTube: could not download yt-dlp."
+                                 : L"YouTube: " + dl_error;
+        return false;
+    }
+    if (sums_ok) {
+        std::string sums_bytes;
+        lm_read_file_bytes(sums_path, sums_bytes);
+        DeleteFileW(sums_path.c_str());
+        std::wstring actual;
+        const bool verified =
+            sha256_file_hex(part, actual) &&
+            verify_sha256_in_sums(utf8_to_wide(sums_bytes), L"yt-dlp.exe", actual);
+        if (!verified) {
+            DeleteFileW(part.c_str());
+            error = L"YouTube: yt-dlp checksum verification failed.";
+            lm_log(L"ytdlp", L"download rejected: sha256 mismatch");
+            return false;
+        }
+    } else {
+        DeleteFileW(sums_path.c_str());
+    }
+    if (!MoveFileExW(part.c_str(), dest.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(part.c_str());
+        error = L"YouTube: could not install yt-dlp.";
+        return false;
+    }
+    return true;
+}
+
 std::wstring ensure_ytdlp(std::wstring& error)
 {
     error.clear();
     std::wstring found = find_ytdlp_path();
-    if (!found.empty())
+    const std::wstring tools = youtube_tools_dir();
+    const std::wstring dest = tools.empty() ? std::wstring() : join_path(tools, L"yt-dlp.exe");
+    auto is_auto_copy = [&](const std::wstring& path) {
+        return !dest.empty() && !path.empty() && _wcsicmp(path.c_str(), dest.c_str()) == 0;
+    };
+    if (!found.empty() && !is_auto_copy(found))
+        return found; // user-managed beside the exe or on PATH
+    if (!found.empty() && !ytdlp_needs_refresh(file_mtime_epoch(found),
+                                               static_cast<uint64_t>(std::time(nullptr))))
         return found;
     std::lock_guard<std::mutex> lock(g_download_mutex);
     found = find_ytdlp_path();
-    if (!found.empty())
+    if (!found.empty() && !is_auto_copy(found))
         return found;
-    const std::wstring tools = youtube_tools_dir();
+    if (!found.empty() &&
+        !ytdlp_needs_refresh(file_mtime_epoch(found), static_cast<uint64_t>(std::time(nullptr))))
+        return found;
     if (tools.empty()) {
         error = L"YouTube: could not create the tools folder.";
         return std::wstring();
     }
-    const std::wstring dest = join_path(tools, L"yt-dlp.exe");
     std::wstring download_error;
-    if (!winhttp_download(kYtDlpDownloadUrl, dest, download_error)) {
+    if (!download_ytdlp_verified(tools, dest, download_error)) {
+        if (!found.empty()) {
+            lm_log(L"ytdlp", L"refresh failed; keeping existing binary: " +
+                                 log_first_line(download_error));
+            return found; // stale binary is better than none
+        }
         error = download_error.empty() ? L"YouTube: could not download yt-dlp."
-                                       : L"YouTube: " + download_error;
+                                       : download_error;
         return std::wstring();
     }
     return dest;
@@ -710,13 +823,6 @@ std::wstring egress_label(const EgressEndpoint& ep)
     return ep.value.empty() ? L"default" : L"source=" + ep.value;
 }
 
-bool egress_is_botgate(const ProcessResult& res)
-{
-    return res.err.find(L"Sign in to confirm") != std::wstring::npos ||
-           res.err.find(L"not a bot") != std::wstring::npos ||
-           res.err.find(L"LOGIN_REQUIRED") != std::wstring::npos;
-}
-
 bool egress_is_connection_failure(const ProcessResult& res)
 {
     if (res.timed_out)
@@ -841,12 +947,18 @@ ProcessResult run_capture_rotating(const std::wstring& exe, const BuildArgs& bui
         // A superseded play (user clicked another track) must stop here.
         if (res.cancelled)
             break;
-        // A dead/unavailable id will not heal on another egress IP.
+        // A dead/unavailable id or an account-gated one will not heal on
+        // another egress IP; keep the route healthy (no cooldown).
+        const YoutubeErrorKind fail_kind = classify_youtube_error(res.err);
+        if (fail_kind == YoutubeErrorKind::NotAvailable ||
+            fail_kind == YoutubeErrorKind::NeedsAccount)
+            break;
         if (res.err.find(L"unavailable") != std::wstring::npos ||
             res.err.find(L"not available") != std::wstring::npos)
             break;
-        const bool botgate = egress_is_botgate(res);
-        const bool connect_fail = egress_is_connection_failure(res);
+        const bool botgate = fail_kind == YoutubeErrorKind::BotCheck;
+        const bool connect_fail =
+            egress_is_connection_failure(res) || fail_kind == YoutubeErrorKind::Network;
         if (botgate || connect_fail) {
             const uint64_t cooldown_s = egress_mark_failure(ep, botgate);
             lm_log(L"egress", L"degraded " + egress_label(ep) + L" kind=" +
@@ -886,47 +998,53 @@ struct DirectHit {
     double duration_sec = 0.0;
 };
 
-bool winhttp_post_text(const wchar_t* host, const wchar_t* path, const std::string& body,
-                       const std::wstring& proxy_url, std::string& response,
-                       std::wstring& error)
+const wchar_t* kBrowserAgent =
+    L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+    L"Chrome/131.0.0.0 Safari/537.36";
+
+bool winhttp_request_text(const wchar_t* method, const wchar_t* host, const wchar_t* path,
+                          const wchar_t* agent, const std::wstring& headers,
+                          const std::string* body, const std::wstring& proxy_url,
+                          std::string& response, int& status_out, std::wstring& error,
+                          size_t max_bytes)
 {
     response.clear();
+    status_out = 0;
     HINTERNET session = nullptr;
-    const wchar_t* kAgent =
-        L"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
-        L"Chrome/131.0.0.0 Safari/537.36";
+    const wchar_t* use_agent = agent && *agent ? agent : kBrowserAgent;
     if (!proxy_url.empty()) {
         std::wstring named = proxy_url;
         const size_t scheme = named.find(L"://");
         if (scheme != std::wstring::npos)
             named = named.substr(scheme + 3);
-        session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, named.c_str(),
+        session = WinHttpOpen(use_agent, WINHTTP_ACCESS_TYPE_NAMED_PROXY, named.c_str(),
                               WINHTTP_NO_PROXY_BYPASS, 0);
     } else {
-        session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        session = WinHttpOpen(use_agent, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
         if (!session)
-            session = WinHttpOpen(kAgent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+            session = WinHttpOpen(use_agent, WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                   WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     }
     if (!session) {
-        error = L"YouTube: could not start the search request.";
+        error = L"YouTube: could not start the request.";
         return false;
     }
     WinHttpSetTimeouts(session, 10000, 10000, 15000, 20000);
     HINTERNET connect = WinHttpConnect(session, host, INTERNET_DEFAULT_HTTPS_PORT, 0);
     HINTERNET request =
-        connect ? WinHttpOpenRequest(connect, L"POST", path, nullptr, WINHTTP_NO_REFERER,
+        connect ? WinHttpOpenRequest(connect, method, path, nullptr, WINHTTP_NO_REFERER,
                                      WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE)
                 : nullptr;
     bool ok = false;
     DWORD status = 0;
     if (request) {
-        const std::wstring headers = L"Content-Type: application/json\r\n";
-        if (WinHttpSendRequest(request, headers.c_str(), static_cast<DWORD>(headers.size()),
-                               const_cast<char*>(body.data()),
-                               static_cast<DWORD>(body.size()),
-                               static_cast<DWORD>(body.size()), 0) &&
+        const wchar_t* header_ptr = headers.empty() ? WINHTTP_NO_ADDITIONAL_HEADERS : headers.c_str();
+        const DWORD header_len = headers.empty() ? 0 : static_cast<DWORD>(headers.size());
+        const char* body_ptr = body ? body->data() : nullptr;
+        const DWORD body_len = body ? static_cast<DWORD>(body->size()) : 0;
+        if (WinHttpSendRequest(request, header_ptr, header_len, const_cast<char*>(body_ptr),
+                               body_len, body_len, 0) &&
             WinHttpReceiveResponse(request, nullptr)) {
             DWORD status_size = sizeof(status);
             if (!WinHttpQueryHeaders(request,
@@ -934,15 +1052,15 @@ bool winhttp_post_text(const wchar_t* host, const wchar_t* path, const std::stri
                                      WINHTTP_HEADER_NAME_BY_INDEX, &status, &status_size,
                                      WINHTTP_NO_HEADER_INDEX))
                 status = 0;
+            status_out = static_cast<int>(status);
             if (status == 200) {
-                const size_t kMaxBytes = 4u * 1024u * 1024u;
                 std::vector<char> buffer(32 * 1024);
                 DWORD got = 0;
                 ok = true;
                 while (WinHttpReadData(request, buffer.data(),
                                        static_cast<DWORD>(buffer.size()), &got) &&
                        got > 0) {
-                    if (response.size() + got > kMaxBytes) {
+                    if (response.size() + got > max_bytes) {
                         ok = false;
                         break;
                     }
@@ -958,32 +1076,147 @@ bool winhttp_post_text(const wchar_t* host, const wchar_t* path, const std::stri
     WinHttpCloseHandle(session);
     if (!ok) {
         error = (status != 0 && status != 200)
-                    ? L"YouTube search failed (HTTP " + std::to_wstring(status) + L")."
-                    : L"YouTube search request failed.";
+                    ? L"YouTube request failed (HTTP " + std::to_wstring(status) + L")."
+                    : L"YouTube request failed.";
         return false;
     }
     return true;
 }
 
-std::string json_escape_utf8(const std::string& s)
+bool winhttp_post_text(const wchar_t* host, const wchar_t* path, const std::wstring& headers,
+                       const std::string& body, const std::wstring& proxy_url,
+                       const wchar_t* agent, std::string& response, int& status_out,
+                       std::wstring& error, size_t max_bytes = 8u * 1024u * 1024u)
 {
-    std::string out;
-    out.reserve(s.size() + 8);
-    static const char* kHex = "0123456789ABCDEF";
-    for (const unsigned char c : s) {
-        if (c == '"')
-            out += "\\\"";
-        else if (c == '\\')
-            out += "\\\\";
-        else if (c < 0x20) {
-            out += "\\u00";
-            out += kHex[(c >> 4) & 0xF];
-            out += kHex[c & 0xF];
-        } else {
-            out.push_back(static_cast<char>(c));
+    return winhttp_request_text(L"POST", host, path, agent, headers, &body, proxy_url, response,
+                                status_out, error, max_bytes);
+}
+
+bool winhttp_get_text(const wchar_t* host, const wchar_t* path, std::string& response,
+                      int& status_out, std::wstring& error)
+{
+    return winhttp_request_text(L"GET", host, path, nullptr, std::wstring(), nullptr,
+                                std::wstring(), response, status_out, error,
+                                4u * 1024u * 1024u);
+}
+
+// ---- Live client context (clientVersion + visitorData) ---------------
+struct YtClientContext {
+    std::wstring version;
+    std::wstring visitor;
+    uint64_t fetched_at = 0;
+    bool valid = false;
+};
+
+std::mutex g_client_ctx_mutex;
+YtClientContext g_client_ctx;
+
+std::wstring yt_client_cache_path()
+{
+    const std::wstring local = local_app_data_dir();
+    if (local.empty())
+        return std::wstring();
+    const std::wstring dir = join_path(local, L"youtube");
+    ensure_dir(dir);
+    return join_path(dir, L"yt_client.txt");
+}
+
+bool write_text_atomic(const std::wstring& path, const std::string& bytes)
+{
+    const std::wstring temp = path + L".tmp";
+    HANDLE file = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    DWORD wrote = 0;
+    const bool ok = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &wrote,
+                              nullptr) &&
+                    wrote == bytes.size();
+    CloseHandle(file);
+    if (!ok) {
+        DeleteFileW(temp.c_str());
+        return false;
+    }
+    return MoveFileExW(temp.c_str(), path.c_str(),
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
+}
+
+YtClientContext load_yt_client_context(bool force)
+{
+    std::lock_guard<std::mutex> lock(g_client_ctx_mutex);
+    const uint64_t now = refusal_now_sec();
+    auto memory_fresh = [&]() {
+        return g_client_ctx.valid && !g_client_ctx.version.empty() &&
+               now <= g_client_ctx.fetched_at + kYtClientContextTtlSec;
+    };
+    if (!force && memory_fresh())
+        return g_client_ctx;
+
+    const std::wstring cache_path = yt_client_cache_path();
+    std::string disk_bytes;
+    const bool have_disk = !cache_path.empty() && lm_read_file_bytes(cache_path, disk_bytes);
+    if (!force && have_disk) {
+        std::wstring version;
+        std::wstring visitor;
+        uint64_t fetched = 0;
+        if (parse_yt_client_context(disk_bytes, now, kYtClientContextTtlSec, version, visitor,
+                                    fetched)) {
+            g_client_ctx = YtClientContext{ version, visitor, fetched, true };
+            return g_client_ctx;
         }
     }
-    return out;
+
+    // Scrape the live ytcfg from YT Music (then youtube.com fallback).
+    for (const wchar_t* host : { L"music.youtube.com", L"www.youtube.com" }) {
+        std::string html;
+        int status = 0;
+        std::wstring err;
+        if (!winhttp_get_text(host, L"/", html, status, err))
+            continue;
+        std::wstring version;
+        std::wstring visitor;
+        if (!parse_ytcfg_from_html(utf8_to_wide(html), version, visitor))
+            continue;
+        g_client_ctx = YtClientContext{ version, visitor, now, true };
+        if (!cache_path.empty())
+            write_text_atomic(cache_path, serialize_yt_client_context(version, visitor, now));
+        lm_log(L"ytclient", L"scraped client context version=" + version);
+        return g_client_ctx;
+    }
+
+    // Scrape failed: fall back to stale disk values when present, else
+    // synthetic defaults; retry the scrape after a short backoff.
+    std::wstring stale_version;
+    std::wstring stale_visitor;
+    if (have_disk) {
+        uint64_t ignored = 0;
+        parse_yt_client_context(disk_bytes, 0, UINT64_MAX, stale_version, stale_visitor, ignored);
+    }
+    if (stale_version.empty())
+        stale_version = kYtDefaultWebClientVersion;
+    const uint64_t backoff_anchor =
+        now > (kYtClientContextTtlSec - 600) ? now - (kYtClientContextTtlSec - 600) : 0;
+    g_client_ctx = YtClientContext{ stale_version, stale_visitor, backoff_anchor, true };
+    return g_client_ctx;
+}
+
+void invalidate_yt_client_context()
+{
+    std::lock_guard<std::mutex> lock(g_client_ctx_mutex);
+    g_client_ctx.valid = false;
+    const std::wstring cache_path = yt_client_cache_path();
+    if (!cache_path.empty())
+        DeleteFileW(cache_path.c_str());
+}
+
+void invalidate_yt_visitor_only()
+{
+    std::lock_guard<std::mutex> lock(g_client_ctx_mutex);
+    g_client_ctx.valid = false;
+    g_client_ctx.visitor.clear();
+    const std::wstring cache_path = yt_client_cache_path();
+    if (!cache_path.empty())
+        DeleteFileW(cache_path.c_str());
 }
 
 double parse_length_text(const std::wstring& text)
@@ -1251,61 +1484,122 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
     token_out.clear();
     error_out.clear();
     const std::vector<EgressEndpoint> endpoints = load_endpoints();
-    const EgressEndpoint endpoint = current_endpoint(endpoints);
-    LocalEgressProxy local;
-    std::wstring proxy_url;
-    if (endpoint.is_proxy) {
-        proxy_url = endpoint.value;
-    } else if (!endpoint.value.empty()) {
-        if (!local.start(endpoint.value)) {
-            error_out = L"YouTube: could not start the local egress proxy.";
-            return false;
-        }
-        proxy_url = local.url();
-    }
-
-    std::string body =
-        "{\"context\":{\"client\":{\"clientName\":\"WEB\","
-        "\"clientVersion\":\"2.20261226.00.00\",\"hl\":\"en\",\"gl\":\"US\"}},";
-    if (!token_in.empty()) {
-        body += "\"continuation\":\"" + json_escape_utf8(wide_to_utf8(token_in)) + "\"}";
-    } else {
-        body += "\"query\":\"" + json_escape_utf8(wide_to_utf8(query)) +
-                "\",\"params\":\"EgIQAQ%3D%3D\"}";
-    }
-    std::string response;
+    const size_t n = endpoints.size();
+    const size_t max_attempts = std::min<size_t>(n, 4) + 1; // + fresh-visitor retry
+    size_t cursor = n > 0 ? g_egress_index.load() % n : 0;
     const std::wstring path =
         L"/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
-    if (!winhttp_post_text(L"www.youtube.com", path.c_str(), body, proxy_url, response,
-                           error_out))
-        return false;
-    const std::wstring wide = lm_utf8_to_wide(response);
-    jsonmini::JsonParser parser(wide);
-    DirectScanner scanner{ parser, playlists, {}, L"" };
-    if (!scanner.scan_value(0)) {
-        error_out = L"YouTube: could not parse search results.";
-        return false;
+    size_t ran = 0;
+    bool any_attempt = false;
+    bool fresh_visitor_retried = false;
+    std::wstring last_error;
+    while (ran < max_attempts) {
+        EgressEndpoint endpoint;
+        if (n > 0) {
+            uint64_t remaining_ms = 0;
+            const size_t idx = egress_select(endpoints, cursor, remaining_ms);
+            if (idx >= n) {
+                if (!any_attempt) {
+                    const unsigned long long secs = std::max<unsigned long long>(
+                        1, (remaining_ms + 999) / 1000);
+                    error_out =
+                        L"YouTube: all egress routes are cooling down (rate-limited). "
+                        L"Connect WARP/VPN or configure proxies.txt (retry in " +
+                        std::to_wstring(secs) + L"s).";
+                }
+                break;
+            }
+            g_egress_index.store(idx);
+            endpoint = endpoints[idx];
+            cursor = (idx + 1) % n;
+        }
+        ++ran;
+        any_attempt = true;
+        LocalEgressProxy local;
+        std::wstring proxy_url;
+        if (endpoint.is_proxy) {
+            proxy_url = endpoint.value;
+        } else if (!endpoint.value.empty()) {
+            if (!local.start(endpoint.value)) {
+                last_error = L"YouTube: could not start the local egress proxy.";
+                continue;
+            }
+            proxy_url = local.url();
+        }
+        const YtClientContext ctx = load_yt_client_context(false);
+        const std::string body = build_innertube_search_body(query, playlists, token_in,
+                                                            ctx.version, ctx.visitor);
+        const std::wstring headers =
+            build_innertube_headers(ctx.version, ctx.visitor, kYtWebClientId);
+        std::string response;
+        int status = 0;
+        std::wstring req_err;
+        const bool http_ok = winhttp_post_text(
+            L"www.youtube.com", path.c_str(), headers, body, proxy_url, nullptr, response,
+            status, req_err);
+        if (http_ok) {
+            const std::wstring wide = utf8_to_wide(response);
+            const YoutubeErrorKind web_kind = classify_youtube_error(wide);
+            if (web_kind == YoutubeErrorKind::BotCheck) {
+                // Fresh visitorData once, then next endpoint; stale visitor
+                // IDs are the usual cause of a sudden web botgate.
+                if (!ctx.visitor.empty() && !fresh_visitor_retried) {
+                    fresh_visitor_retried = true;
+                    invalidate_yt_visitor_only();
+                    lm_log(L"egress", L"direct search bot check; refreshing visitorData");
+                } else {
+                    invalidate_yt_client_context();
+                }
+                if (n > 0)
+                    egress_mark_failure(endpoint, true);
+                last_error = L"YouTube: Sign in to confirm you're not a bot.";
+                continue;
+            }
+            jsonmini::JsonParser parser(wide);
+            DirectScanner scanner{ parser, playlists, {}, L"" };
+            if (scanner.scan_value(0)) {
+                if (!scanner.hits.empty()) {
+                    hits = std::move(scanner.hits);
+                    token_out = scanner.token;
+                    if (n > 0)
+                        egress_mark_success(endpoint);
+                    return true;
+                }
+                error_out = L"YouTube: no results found.";
+                return false;
+            }
+            error_out = L"YouTube: could not parse search results.";
+            return false;
+        }
+        last_error = req_err.empty() ? L"YouTube search request failed." : req_err;
+        if (status == 0 || status == 403 || status == 429 || status >= 500) {
+            if (n > 0)
+                egress_mark_failure(endpoint, status == 403 || status == 429);
+            continue;
+        }
+        break;
     }
-    hits = std::move(scanner.hits);
-    token_out = scanner.token;
-    if (hits.empty()) {
-        error_out = wide.find(L"Sign in to confirm") != std::wstring::npos
-                        ? L"YouTube: Sign in to confirm you're not a bot."
-                        : L"YouTube: no results found.";
-        return false;
-    }
-    return true;
+    error_out = last_error.empty() ? L"YouTube search failed." : last_error;
+    return false;
 }
 
 
 std::vector<std::wstring> base_args()
 {
     std::vector<std::wstring> args = { L"--ignore-config", L"--no-warnings", L"--no-progress" };
-    const bool has_node = !find_in_path(L"node.exe").empty();
-    if (has_node) {
-        args.push_back(L"--js-runtimes");
-        args.push_back(L"node");
-    }
+    // Deliberate JS runtime + player-client policy instead of relying on
+    // whatever the yt-dlp build defaults to.
+    std::vector<std::wstring> runtimes;
+    if (!find_in_path(L"node.exe").empty())
+        runtimes.push_back(L"node");
+    if (!find_in_path(L"deno.exe").empty())
+        runtimes.push_back(L"deno");
+    if (!find_in_path(L"qjs.exe").empty())
+        runtimes.push_back(L"quickjs");
+    for (const std::wstring& arg : youtube_js_runtime_args(runtimes))
+        args.push_back(arg);
+    for (const std::wstring& arg : youtube_ytdlp_extractor_args(kYtDlpPlayerClients))
+        args.push_back(arg);
     const EgressEndpoint endpoint = current_endpoint(load_endpoints());
     if (endpoint.is_proxy) {
         args.push_back(L"--proxy");
@@ -2027,9 +2321,11 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
     }
     file_out = find_cached_youtube_file(video_id);
     if (res.timed_out || res.exit_code != 0 || file_out.empty()) {
-        error_out = youtube_error_from(res);
+        const std::wstring raw = res.err.empty() ? youtube_error_from(res) : res.err;
+        YoutubeErrorKind kind = YoutubeErrorKind::None;
+        std::wstring message = youtube_error_user_message(raw, &kind);
         if (file_out.empty() && res.exit_code == 0)
-            error_out = L"YouTube: audio stream unavailable.";
+            message = L"YouTube: this video is unavailable.";
         // SABR fallback for SABR-only media (403). A botgated player response
         // (LOGIN_REQUIRED / "Sign in") is not lifted by a PO token, so fail
         // fast there instead of spending ~12s on the SABR attempt.
@@ -2039,9 +2335,183 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
             if (download_youtube_audio_sabr(video_id, file_out, sabr_error))
                 return true;
         }
+        if (kind == YoutubeErrorKind::None || kind == YoutubeErrorKind::Other) {
+            const YoutubeErrorKind fallback = classify_youtube_error(youtube_error_from(res));
+            if (fallback != YoutubeErrorKind::None && fallback != YoutubeErrorKind::Other)
+                kind = fallback;
+        }
+        if (kind == YoutubeErrorKind::NotAvailable || kind == YoutubeErrorKind::NeedsAccount ||
+            kind == YoutubeErrorKind::BotCheck || kind == YoutubeErrorKind::Cipher)
+            refusal_mark(video_id, YoutubeSource::YtDlp, kind);
+        error_out = message;
         return false;
     }
+    refusal_clear_video(video_id);
     return true;
+}
+
+// ---- Native anonymous InnerTube /player (visionOS client) ------------
+// Plain audio URLs without signature deobfuscation or a PO token; yt-dlp
+// remains the fallback whenever this fails or returns only ciphered URLs.
+bool visionos_player_fetch(const std::string& body, const std::wstring& headers,
+                           const std::wstring& proxy_url, std::string& response, int& status)
+{
+    YoutubePlayerHttpHook hook;
+    {
+        std::lock_guard<std::mutex> lock(g_player_hook_mutex);
+        hook = g_player_http_hook;
+    }
+    if (hook)
+        return hook(body, proxy_url, response, status);
+    const std::wstring path =
+        L"/youtubei/v1/player?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+    std::wstring error;
+    return winhttp_post_text(L"www.youtube.com", path.c_str(), headers, body, proxy_url,
+                             kVisionosUserAgent, response, status, error, 8u * 1024u * 1024u);
+}
+
+bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_out,
+                          YoutubeErrorKind& kind_out, std::wstring& error_out)
+{
+    kind_out = YoutubeErrorKind::Other;
+    error_out.clear();
+    const std::vector<EgressEndpoint> endpoints = load_endpoints();
+    const size_t n = endpoints.size();
+    const size_t max_attempts = std::min<size_t>(n, 4) + 1; // + fresh-visitor retry
+    size_t cursor = n > 0 ? g_egress_index.load() % n : 0;
+    size_t ran = 0;
+    bool any_attempt = false;
+    bool fresh_visitor_retried = false;
+    YoutubeErrorKind last_kind = YoutubeErrorKind::Other;
+    std::wstring last_error;
+    while (ran < max_attempts) {
+        EgressEndpoint endpoint;
+        if (n > 0) {
+            uint64_t remaining_ms = 0;
+            const size_t idx = egress_select(endpoints, cursor, remaining_ms);
+            if (idx >= n) {
+                if (!any_attempt) {
+                    const unsigned long long secs = std::max<unsigned long long>(
+                        1, (remaining_ms + 999) / 1000);
+                    error_out =
+                        L"YouTube: all egress routes are cooling down (rate-limited). "
+                        L"Connect WARP/VPN or configure proxies.txt (retry in " +
+                        std::to_wstring(secs) + L"s).";
+                    kind_out = YoutubeErrorKind::Network;
+                }
+                break;
+            }
+            g_egress_index.store(idx);
+            endpoint = endpoints[idx];
+            cursor = (idx + 1) % n;
+        }
+        ++ran;
+        any_attempt = true;
+        LocalEgressProxy local;
+        std::wstring proxy_url;
+        if (endpoint.is_proxy) {
+            proxy_url = endpoint.value;
+        } else if (!endpoint.value.empty()) {
+            if (!local.start(endpoint.value)) {
+                last_error = L"YouTube: could not start the local egress proxy.";
+                last_kind = YoutubeErrorKind::Network;
+                continue;
+            }
+            proxy_url = local.url();
+        }
+        bool hook_active = false;
+        {
+            std::lock_guard<std::mutex> lock(g_player_hook_mutex);
+            hook_active = static_cast<bool>(g_player_http_hook);
+        }
+        const YtClientContext ctx =
+            hook_active ? YtClientContext{ kVisionosClientVersion, L"test-visitor-data", 0, true }
+                        : load_yt_client_context(false);
+        const std::string body =
+            build_innertube_player_body(video_id, kVisionosClientVersion, ctx.visitor);
+        const std::wstring headers =
+            build_innertube_headers(kVisionosClientVersion, ctx.visitor, kYtVisionosClientId);
+        std::string response;
+        int status = 0;
+        const bool transport_ok =
+            visionos_player_fetch(body, headers, proxy_url, response, status);
+        if (transport_ok && status == 200 && !response.empty()) {
+            YoutubeStreamChoice choice;
+            parse_youtube_player_response(utf8_to_wide(response), choice);
+            if (choice.ok) {
+                info_out = YoutubeStreamInfo{};
+                info_out.url = choice.url;
+                info_out.user_agent = kVisionosUserAgent;
+                info_out.duration_sec = choice.duration_sec;
+                if (endpoint.is_proxy)
+                    info_out.proxy_url = endpoint.value;
+                else
+                    info_out.source_address = endpoint.value;
+                if (n > 0)
+                    egress_mark_success(endpoint);
+                refusal_clear_video(video_id);
+                kind_out = YoutubeErrorKind::None;
+                return true;
+            }
+            kind_out = choice.error_kind == YoutubeErrorKind::None ? YoutubeErrorKind::Other
+                                                                  : choice.error_kind;
+            last_kind = kind_out;
+            if (kind_out == YoutubeErrorKind::BotCheck) {
+                if (!ctx.visitor.empty() && !fresh_visitor_retried) {
+                    fresh_visitor_retried = true;
+                    invalidate_yt_visitor_only();
+                } else {
+                    invalidate_yt_client_context();
+                }
+                if (n > 0)
+                    egress_mark_failure(endpoint, true);
+                last_error = L"YouTube: Sign in to confirm you're not a bot.";
+                continue;
+            }
+            if (kind_out == YoutubeErrorKind::Network) {
+                if (n > 0)
+                    egress_mark_failure(endpoint, false);
+                last_error = L"YouTube: player request failed.";
+                continue;
+            }
+            // Account/permanent/cipher/other: not an egress fault, no rotation.
+            error_out = choice.reason.empty() ? L"YouTube: player response not playable."
+                                              : L"YouTube: " + choice.reason;
+            return false;
+        }
+        if (status == 0 || status == 403 || status == 429 || status >= 500) {
+            if (n > 0)
+                egress_mark_failure(endpoint, status == 403 || status == 429);
+            last_kind = YoutubeErrorKind::Network;
+            last_error = status != 0
+                             ? L"YouTube: player request failed (HTTP " +
+                                   std::to_wstring(status) + L")."
+                             : L"YouTube: player request failed.";
+            continue;
+        }
+        if (transport_ok && status == 200) {
+            last_kind = YoutubeErrorKind::Other;
+            last_error = L"YouTube: could not parse player response.";
+            break;
+        }
+        last_kind = YoutubeErrorKind::Other;
+        last_error = L"YouTube: player request failed (HTTP " + std::to_wstring(status) + L").";
+        break;
+    }
+    kind_out = last_kind;
+    error_out = last_error.empty() ? L"YouTube: player resolve failed." : last_error;
+    return false;
+}
+
+std::wstring combined_refusal_message(YoutubeErrorKind vision_kind, YoutubeErrorKind ytdlp_kind)
+{
+    if (vision_kind == YoutubeErrorKind::NeedsAccount || ytdlp_kind == YoutubeErrorKind::NeedsAccount)
+        return youtube_error_user_message(L"sign in to confirm your age");
+    if (vision_kind == YoutubeErrorKind::NotAvailable || ytdlp_kind == YoutubeErrorKind::NotAvailable)
+        return youtube_error_user_message(L"video unavailable");
+    if (vision_kind == YoutubeErrorKind::Cipher || ytdlp_kind == YoutubeErrorKind::Cipher)
+        return youtube_error_user_message(L"no formats");
+    return L"YouTube: all sources are cooling down for this video (retry shortly).";
 }
 
 bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo& info_out,
@@ -2049,6 +2519,36 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
 {
     info_out = YoutubeStreamInfo{};
     error_out.clear();
+
+    // Native visionOS fast path first (skipped while refused for this video).
+    YoutubeErrorKind vision_kind = YoutubeErrorKind::None;
+    {
+        YoutubeErrorKind refused = YoutubeErrorKind::None;
+        if (refusal_cooling(video_id, YoutubeSource::VisionOs, &refused)) {
+            vision_kind = refused == YoutubeErrorKind::None ? YoutubeErrorKind::Other : refused;
+        } else {
+            YoutubeErrorKind kind = YoutubeErrorKind::Other;
+            std::wstring verr;
+            if (try_visionos_resolve(video_id, info_out, kind, verr))
+                return true;
+            info_out = YoutubeStreamInfo{};
+            vision_kind = kind;
+            refusal_mark(video_id, YoutubeSource::VisionOs, kind);
+        }
+    }
+
+    // yt-dlp fallback: skipped while refused for this video; when refused the
+    // returned message names the real cause instead of burning egress.
+    {
+        YoutubeErrorKind refused = YoutubeErrorKind::None;
+        if (refusal_cooling(video_id, YoutubeSource::YtDlp, &refused)) {
+            const YoutubeErrorKind yk =
+                refused == YoutubeErrorKind::None ? YoutubeErrorKind::Other : refused;
+            error_out = combined_refusal_message(vision_kind, yk);
+            return false;
+        }
+    }
+
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
@@ -2083,9 +2583,23 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
     }
     if (res.timed_out || res.exit_code != 0 ||
         !parse_youtube_stream_url(res.out, info_out.url)) {
-        error_out = youtube_error_from(res);
+        const std::wstring raw = res.err.empty() ? youtube_error_from(res) : res.err;
+        YoutubeErrorKind kind = YoutubeErrorKind::None;
+        YoutubeErrorKind fallback_kind = YoutubeErrorKind::None;
+        const std::wstring message =
+            youtube_error_user_message(raw, &fallback_kind);
+        kind = fallback_kind;
+        if (kind == YoutubeErrorKind::None || kind == YoutubeErrorKind::Other)
+            kind = classify_youtube_error(youtube_error_from(res));
+        refusal_mark(video_id, YoutubeSource::YtDlp, kind);
+        if (kind == YoutubeErrorKind::NeedsAccount && vision_kind == YoutubeErrorKind::NeedsAccount)
+            error_out = youtube_error_user_message(L"sign in to confirm your age");
+        else
+            error_out = message;
+        info_out = YoutubeStreamInfo{};
         return false;
     }
+    refusal_clear_video(video_id);
     auto printed_field = [&res](const wchar_t* tag) {
         const std::wstring needle = std::wstring(tag) + L"\t";
         const size_t pos = res.out.find(needle);
@@ -2109,4 +2623,22 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
             info_out.duration_sec = seconds;
     }
     return true;
+}
+
+void youtube_set_player_http_hook_for_tests(YoutubePlayerHttpHook hook)
+{
+    std::lock_guard<std::mutex> lock(g_player_hook_mutex);
+    g_player_http_hook = std::move(hook);
+}
+
+void youtube_reset_runtime_state_for_tests()
+{
+    {
+        std::lock_guard<std::mutex> lock(g_player_hook_mutex);
+        g_player_http_hook = nullptr;
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_refusal_mutex);
+        g_refusals.clear();
+    }
 }

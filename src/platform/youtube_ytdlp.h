@@ -1,9 +1,11 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
 #include "core/youtube.h"
+#include "core/youtube_policy.h"
 
 // yt-dlp integration: locating/auto-downloading the tool, fetching flat
 // playlist metadata and downloading audio into the local cache.
@@ -62,3 +64,13 @@ struct YoutubeStreamInfo {
 // short-lived (minutes to hours); callers must not persist it. Blocking.
 bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo& info_out,
                                  std::wstring& error_out);
+
+// Test seam: replaces the native InnerTube /player HTTP POST so unit tests can
+// drive resolve_youtube_stream_info with fake payloads (no network).
+// Return true with HTTP 200 + response JSON for success; false for transport
+// failure (status 0).
+using YoutubePlayerHttpHook = std::function<bool(const std::string& body,
+                                                 const std::wstring& proxy_url,
+                                                 std::string& response, int& status_out)>;
+void youtube_set_player_http_hook_for_tests(YoutubePlayerHttpHook hook);
+void youtube_reset_runtime_state_for_tests();

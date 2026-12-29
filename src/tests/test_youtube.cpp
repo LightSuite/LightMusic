@@ -5,6 +5,8 @@
 #include <vector>
 
 #include "youtube.h"
+#include "youtube_policy.h"
+#include "platform/youtube_ytdlp.h"
 
 namespace {
 
@@ -339,6 +341,308 @@ void test_youtube_stream_url()
     CHECK(!parse_youtube_stream_url(L"WARNING: something\nnot a url\n", url));
 }
 
+void test_youtube_policy_search_context()
+{
+    // Playlist search must use the playlists filter, not the videos filter.
+    CHECK_EQ(youtube_search_params(false), std::wstring(L"EgIQAQ%3D%3D"));
+    CHECK_EQ(youtube_search_params(true), std::wstring(L"EgIQAw%3D%3D"));
+
+    const std::string song_body =
+        build_innertube_search_body(L"80s rock", false, L"", L"2.20261229.01.00", L"VISITOR-12345");
+    CHECK(song_body.find("\"params\":\"EgIQAQ%3D%3D\"") != std::string::npos);
+    CHECK(song_body.find("\"visitorData\":\"VISITOR-12345\"") != std::string::npos);
+    CHECK(song_body.find("\"clientVersion\":\"2.20261229.01.00\"") != std::string::npos);
+    CHECK(song_body.find("\"clientName\":\"WEB\"") != std::string::npos);
+    const std::string playlist_body =
+        build_innertube_search_body(L"80s rock", true, L"", L"2.1", L"");
+    CHECK(playlist_body.find("\"params\":\"EgIQAw%3D%3D\"") != std::string::npos);
+    CHECK(playlist_body.find("visitorData") == std::string::npos);
+    const std::string cont_body =
+        build_innertube_search_body(L"ignored", true, L"TOKEN", L"2.1", L"V");
+    CHECK(cont_body.find("\"continuation\":\"TOKEN\"") != std::string::npos);
+    CHECK(cont_body.find("\"query\"") == std::string::npos);
+
+    const std::wstring headers = build_innertube_headers(L"2.1", L"VISITOR-12345", kYtWebClientId);
+    CHECK(headers.find(L"X-Goog-Visitor-Id: VISITOR-12345\r\n") != std::wstring::npos);
+    CHECK(headers.find(L"X-YouTube-Client-Name: 1\r\n") != std::wstring::npos);
+    CHECK(headers.find(L"X-YouTube-Client-Version: 2.1\r\n") != std::wstring::npos);
+    CHECK(headers.find(L"Accept-Language:") != std::wstring::npos);
+    CHECK(headers.find(L"Content-Type: application/json") != std::wstring::npos);
+
+    const std::wstring html =
+        L"<html><script>ytcfg.set({\"INNERTUBE_CLIENT_VERSION\":\"2.20261229.01.00\","
+        L"\"VISITOR_DATA\":\"CgtAbCdEfGhIjKlMnOpQ==\"});</script></html>";
+    std::wstring version;
+    std::wstring visitor;
+    CHECK(parse_ytcfg_from_html(html, version, visitor));
+    CHECK_EQ(version, std::wstring(L"2.20261229.01.00"));
+    CHECK_EQ(visitor, std::wstring(L"CgtAbCdEfGhIjKlMnOpQ=="));
+    CHECK(!parse_ytcfg_from_html(L"<html>nothing</html>", version, visitor));
+    const std::wstring escaped =
+        L"{\\\"INNERTUBE_CLIENT_VERSION\\\":\\\"2.99\\\",\\\"VISITOR_DATA\\\":\\\"VisitorEscaped123\\\"}";
+    CHECK(parse_ytcfg_from_html(escaped, version, visitor));
+    CHECK_EQ(version, std::wstring(L"2.99"));
+    CHECK_EQ(visitor, std::wstring(L"VisitorEscaped123"));
+    CHECK(!parse_ytcfg_from_html(L"\"INNERTUBE_CLIENT_VERSION\":\"2.1\",\"VISITOR_DATA\":\"short\"",
+                                 version, visitor));
+
+    const std::string cached =
+        serialize_yt_client_context(L"2.20261229.01.00", L"VISITOR-12345", 1000);
+    uint64_t fetched = 0;
+    CHECK(parse_yt_client_context(cached, 1000 + kYtClientContextTtlSec, kYtClientContextTtlSec,
+                                  version, visitor, fetched));
+    CHECK_EQ(version, std::wstring(L"2.20261229.01.00"));
+    CHECK_EQ(visitor, std::wstring(L"VISITOR-12345"));
+    CHECK_EQ(fetched, uint64_t{1000});
+    CHECK(!parse_yt_client_context(cached, 1000 + kYtClientContextTtlSec + 1,
+                                   kYtClientContextTtlSec, version, visitor, fetched));
+    CHECK(parse_yt_client_context(cached, 99999999, UINT64_MAX, version, visitor, fetched));
+    CHECK(!parse_yt_client_context("not a cache\n", 1000, 3600, version, visitor, fetched));
+
+    const std::string player_body =
+        build_innertube_player_body(L"dQw4w9WgXcQ", kVisionosClientVersion, L"VISITOR-12345");
+    CHECK(player_body.find("\"clientName\":\"VISIONOS\"") != std::string::npos);
+    CHECK(player_body.find("\"clientVersion\":\"1.02\"") != std::string::npos);
+    CHECK(player_body.find("\"videoId\":\"dQw4w9WgXcQ\"") != std::string::npos);
+    CHECK(player_body.find("\"visitorData\":\"VISITOR-12345\"") != std::string::npos);
+    const std::wstring player_headers =
+        build_innertube_headers(kVisionosClientVersion, L"VISITOR-12345", kYtVisionosClientId);
+    CHECK(player_headers.find(L"X-YouTube-Client-Name: 101\r\n") != std::wstring::npos);
+    CHECK(player_headers.find(L"X-YouTube-Client-Version: 1.02\r\n") != std::wstring::npos);
+}
+
+void test_youtube_policy_errors()
+{
+    CHECK(classify_youtube_error(L"ERROR: Sign in to confirm you're not a bot") ==
+          YoutubeErrorKind::BotCheck);
+    CHECK(classify_youtube_error(L"ERROR: Sign in to confirm your age") ==
+          YoutubeErrorKind::NeedsAccount);
+    CHECK(classify_youtube_error(L"ERROR: [youtube] x: Video unavailable") ==
+          YoutubeErrorKind::NotAvailable);
+    CHECK(classify_youtube_error(L"ERROR: Join this channel to get access") ==
+          YoutubeErrorKind::NeedsAccount);
+    CHECK(classify_youtube_error(L"ERROR: This video is available to this channel's members") ==
+          YoutubeErrorKind::NeedsAccount);
+    CHECK(classify_youtube_error(L"ERROR: Failed to establish a new connection") ==
+          YoutubeErrorKind::Network);
+    CHECK(classify_youtube_error(L"ERROR: Requested format is not available") ==
+          YoutubeErrorKind::Cipher);
+    CHECK(classify_youtube_error(L"ERROR: Private video") == YoutubeErrorKind::NotAvailable);
+    CHECK(classify_youtube_error(L"YouTube: request cancelled") == YoutubeErrorKind::Cancelled);
+    CHECK(classify_youtube_error(L"") == YoutubeErrorKind::None);
+
+    CHECK(youtube_error_blames_egress(YoutubeErrorKind::BotCheck));
+    CHECK(youtube_error_blames_egress(YoutubeErrorKind::Network));
+    CHECK(!youtube_error_blames_egress(YoutubeErrorKind::NeedsAccount));
+    CHECK(!youtube_error_blames_egress(YoutubeErrorKind::NotAvailable));
+
+    YoutubeErrorKind kind = YoutubeErrorKind::None;
+    const std::wstring bot_msg =
+        youtube_error_user_message(L"YouTube: Sign in to confirm you're not a bot", &kind);
+    CHECK(kind == YoutubeErrorKind::BotCheck);
+    CHECK(bot_msg.find(L"bot check") != std::wstring::npos);
+    const std::wstring signin_msg =
+        youtube_error_user_message(L"YouTube: Sign in to confirm your age", &kind);
+    CHECK(kind == YoutubeErrorKind::NeedsAccount);
+    CHECK(signin_msg.find(L"requires signing in") != std::wstring::npos);
+    const std::wstring cooling =
+        youtube_error_user_message(L"YouTube: all egress routes are cooling down (rate-limited).", &kind);
+    CHECK(kind == YoutubeErrorKind::Network);
+    CHECK(cooling.find(L"all egress routes are cooling down") != std::wstring::npos);
+    const std::wstring dead = youtube_error_user_message(L"ERROR: Video unavailable", &kind);
+    CHECK(kind == YoutubeErrorKind::NotAvailable);
+    CHECK(dead.find(L"unavailable") != std::wstring::npos);
+}
+
+void test_youtube_policy_player()
+{
+    const std::wstring json =
+        L"{\"playabilityStatus\":{\"status\":\"OK\"},"
+        L"\"videoDetails\":{\"videoId\":\"x\",\"lengthSeconds\":\"213\"},"
+        L"\"streamingData\":{\"adaptiveFormats\":["
+        L"{\"itag\":140,\"url\":\"https://rr1.googlevideo.com/aac\",\"mimeType\":\"audio/mp4; codecs=\\\"mp4a.40.2\\\"\",\"bitrate\":129000},"
+        L"{\"itag\":251,\"url\":\"https://rr1.googlevideo.com/opus\",\"mimeType\":\"audio/webm; codecs=\\\"opus\\\"\",\"bitrate\":130000},"
+        L"{\"itag\":248,\"signatureCipher\":\"s=abc\",\"mimeType\":\"audio/webm\",\"bitrate\":160000},"
+        L"{\"itag\":137,\"url\":\"https://rr1.googlevideo.com/video\",\"mimeType\":\"video/mp4\",\"bitrate\":2000000}"
+        L"]}}";
+    YoutubeStreamChoice choice;
+    CHECK(parse_youtube_player_response(json, choice));
+    CHECK(choice.ok);
+    CHECK_EQ(choice.itag, std::wstring(L"251"));
+    CHECK_EQ(choice.url, std::wstring(L"https://rr1.googlevideo.com/opus"));
+    CHECK_EQ(choice.duration_sec, 213.0);
+
+    // Opus ciphered-only -> falls back to plain AAC 140.
+    const std::wstring aac_only =
+        L"{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+        L"{\"itag\":251,\"signatureCipher\":\"s=abc\",\"mimeType\":\"audio/webm\"},"
+        L"{\"itag\":140,\"url\":\"https://rr1.googlevideo.com/aac\",\"mimeType\":\"audio/mp4\"}]}}";
+    CHECK(parse_youtube_player_response(aac_only, choice));
+    CHECK_EQ(choice.itag, std::wstring(L"140"));
+    CHECK_EQ(choice.url, std::wstring(L"https://rr1.googlevideo.com/aac"));
+
+    // All audio ciphered -> no native success, yt-dlp fallback stays in charge.
+    const std::wstring cipher_only =
+        L"{\"playabilityStatus\":{\"status\":\"OK\"},\"streamingData\":{\"adaptiveFormats\":["
+        L"{\"itag\":251,\"signatureCipher\":\"s=abc\",\"mimeType\":\"audio/webm\"}]}}";
+    CHECK(!parse_youtube_player_response(cipher_only, choice));
+    CHECK(choice.has_cipher_only);
+    CHECK(choice.error_kind == YoutubeErrorKind::Cipher);
+
+    const std::wstring bot =
+        L"{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm you're not a bot\"}}";
+    CHECK(!parse_youtube_player_response(bot, choice));
+    CHECK(choice.error_kind == YoutubeErrorKind::BotCheck);
+    const std::wstring age =
+        L"{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\",\"reason\":\"Sign in to confirm your age\"}}";
+    CHECK(!parse_youtube_player_response(age, choice));
+    CHECK(choice.error_kind == YoutubeErrorKind::NeedsAccount);
+    const std::wstring dead =
+        L"{\"playabilityStatus\":{\"status\":\"ERROR\",\"reason\":\"Video unavailable\"}}";
+    CHECK(!parse_youtube_player_response(dead, choice));
+    CHECK(choice.error_kind == YoutubeErrorKind::NotAvailable);
+    CHECK(!parse_youtube_player_response(L"{not json", choice));
+}
+
+void test_youtube_policy_refusals()
+{
+    YoutubeRefusalMemory memory;
+    const uint64_t t0 = 1000;
+    memory.mark_refused(L"vidA", YoutubeSource::VisionOs, YoutubeErrorKind::BotCheck, t0);
+    CHECK(memory.is_cooling(L"vidA", YoutubeSource::VisionOs, t0 + 10));
+    CHECK_EQ(memory.last_kind(L"vidA", YoutubeSource::VisionOs, t0 + 10),
+             YoutubeErrorKind::BotCheck);
+    CHECK(!memory.is_cooling(L"vidA", YoutubeSource::YtDlp, t0 + 10));
+    CHECK(!memory.is_cooling(L"vidB", YoutubeSource::VisionOs, t0 + 10));
+    CHECK(!memory.is_cooling(L"vidA", YoutubeSource::VisionOs,
+                             t0 + youtube_refusal_cooldown_sec(YoutubeErrorKind::BotCheck) + 1));
+    // NeedsAccount gets a longer cooldown and does not expire with botcheck.
+    memory.mark_refused(L"vidA", YoutubeSource::VisionOs, YoutubeErrorKind::NeedsAccount, t0);
+    CHECK(memory.is_cooling(L"vidA", YoutubeSource::VisionOs, t0 + 1000));
+    CHECK(!memory.is_cooling(L"vidA", YoutubeSource::VisionOs,
+                             t0 + youtube_refusal_cooldown_sec(YoutubeErrorKind::NeedsAccount) + 1));
+    // Other/cancelled errors are never remembered.
+    memory.mark_refused(L"vidC", YoutubeSource::VisionOs, YoutubeErrorKind::Other, t0);
+    memory.mark_refused(L"vidC", YoutubeSource::VisionOs, YoutubeErrorKind::Cancelled, t0);
+    CHECK_EQ(memory.size(), size_t{1});
+    // Clearing a video drops all its sources, leaving other videos.
+    memory.mark_refused(L"vidA", YoutubeSource::YtDlp, YoutubeErrorKind::BotCheck, t0);
+    memory.mark_refused(L"vidB", YoutubeSource::YtDlp, YoutubeErrorKind::NotAvailable, t0);
+    CHECK_EQ(memory.size(), size_t{3});
+    memory.clear_video(L"vidA");
+    CHECK(!memory.is_cooling(L"vidA", YoutubeSource::YtDlp, t0 + 10));
+    CHECK(memory.is_cooling(L"vidB", YoutubeSource::YtDlp, t0 + 10));
+    memory.prune(t0 + 100000);
+    CHECK_EQ(memory.size(), size_t{0});
+
+    // Platform seam: injected fake visionOS payload resolves without network.
+    youtube_reset_runtime_state_for_tests();
+    youtube_set_player_http_hook_for_tests(
+        [](const std::string& body, const std::wstring&, std::string& response, int& status) {
+            if (body.find("\"videoId\":\"dQw4w9WgXcQ\"") == std::string::npos ||
+                body.find("VISIONOS") == std::string::npos)
+                return false;
+            response =
+                "{\"playabilityStatus\":{\"status\":\"OK\"},"
+                "\"videoDetails\":{\"lengthSeconds\":\"213\"},"
+                "\"streamingData\":{\"adaptiveFormats\":["
+                "{\"itag\":140,\"url\":\"https://rr1.googlevideo.com/aac\",\"mimeType\":\"audio/mp4\"},"
+                "{\"itag\":251,\"url\":\"https://rr1.googlevideo.com/opus\",\"mimeType\":\"audio/webm\"}]}}";
+            status = 200;
+            return true;
+        });
+    YoutubeStreamInfo info;
+    std::wstring error;
+    CHECK(resolve_youtube_stream_info(L"dQw4w9WgXcQ", info, error));
+    CHECK_EQ(info.url, std::wstring(L"https://rr1.googlevideo.com/opus"));
+    CHECK_EQ(info.user_agent, std::wstring(kVisionosUserAgent));
+    CHECK_EQ(info.duration_sec, 213.0);
+    CHECK(info.proxy_url.empty());
+    youtube_reset_runtime_state_for_tests();
+}
+
+void test_youtube_policy_ytdlp_prefetch()
+{
+    const std::vector<std::wstring> def_args = youtube_ytdlp_extractor_args(L"");
+    CHECK_EQ(def_args.size(), size_t{2});
+    CHECK_EQ(def_args[0], std::wstring(L"--extractor-args"));
+    CHECK_EQ(def_args[1], std::wstring(L"youtube:player_client=default,web_safari"));
+    const std::vector<std::wstring> custom = youtube_ytdlp_extractor_args(L"tv,web");
+    CHECK_EQ(custom[1], std::wstring(L"youtube:player_client=tv,web"));
+
+    const std::vector<std::wstring> js =
+        youtube_js_runtime_args({ L"node", L"deno", L"quickjs", L"bogus" });
+    CHECK_EQ(js.size(), size_t{6});
+    CHECK_EQ(js[0], std::wstring(L"--js-runtimes"));
+    CHECK_EQ(js[1], std::wstring(L"node"));
+    CHECK_EQ(js[3], std::wstring(L"deno"));
+    CHECK_EQ(js[5], std::wstring(L"quickjs"));
+    CHECK(youtube_js_runtime_args({}).empty());
+
+    CHECK(ytdlp_needs_refresh(0, 100000));
+    CHECK(!ytdlp_needs_refresh(1000, 1000));
+    CHECK(!ytdlp_needs_refresh(1000, 1000 + kYtDlpMaxAgeSec));
+    CHECK(ytdlp_needs_refresh(1000, 1000 + kYtDlpMaxAgeSec + 1));
+
+    const std::wstring hex(64, L'a');
+    const std::wstring sums = L"0123  yt-dlp.exe\r\n" + hex + L"  yt-dlp.exe\r\n";
+    CHECK(verify_sha256_in_sums(sums, L"yt-dlp.exe", hex));
+    CHECK(!verify_sha256_in_sums(sums, L"yt-dlp.exe", std::wstring(64, L'b')));
+    CHECK(!verify_sha256_in_sums(sums, L"other.exe", hex));
+    const std::wstring star_sums = hex + L" *yt-dlp.exe\n";
+    CHECK(verify_sha256_in_sums(star_sums, L"yt-dlp.exe", hex));
+    CHECK(!verify_sha256_in_sums(sums, L"yt-dlp.exe", L"abc"));
+
+    YoutubePrefetchInput in;
+    in.player_playing = true;
+    in.current_is_youtube = true;
+    in.has_next = true;
+    in.next_is_youtube = true;
+    in.current_id = L"vidA";
+    in.next_id = L"vidB";
+    YoutubePrefetchDecision d = decide_youtube_next_prefetch(in);
+    CHECK(d.resolve_stream);
+    CHECK(d.start_download);
+    CHECK_EQ(d.video_id, std::wstring(L"vidB"));
+
+    auto blocked = [&](auto mutate) {
+        YoutubePrefetchInput copy = in;
+        mutate(copy);
+        const YoutubePrefetchDecision r = decide_youtube_next_prefetch(copy);
+        return !r.resolve_stream && !r.start_download;
+    };
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.radio_active = true; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.player_playing = false; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.current_is_youtube = false; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.has_next = false; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.next_is_youtube = false; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.next_cached = true; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.repeat_one = true; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.next_id = i.current_id; }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.next_id.clear(); }));
+    CHECK(blocked([](YoutubePrefetchInput& i) { i.current_settled = false; }));
+
+    in.next_resolve_inflight = true;
+    d = decide_youtube_next_prefetch(in);
+    CHECK(!d.resolve_stream);
+    CHECK(d.start_download);
+    in.any_download_active = true;
+    d = decide_youtube_next_prefetch(in);
+    CHECK(!d.resolve_stream);
+    CHECK(!d.start_download);
+    in = YoutubePrefetchInput{};
+    in.player_playing = true;
+    in.current_is_youtube = true;
+    in.has_next = true;
+    in.next_is_youtube = true;
+    in.current_id = L"vidA";
+    in.next_id = L"vidB";
+    in.next_resolve_attempted = true;
+    d = decide_youtube_next_prefetch(in);
+    CHECK(!d.resolve_stream);
+    CHECK(d.start_download);
+}
+
 } // namespace
 
 void test_youtube_thumbnails()
@@ -406,4 +710,9 @@ void run_youtube_tests()
     test_youtube_store();
     test_youtube_stream_url();
     test_youtube_thumbnails();
+    test_youtube_policy_search_context();
+    test_youtube_policy_errors();
+    test_youtube_policy_player();
+    test_youtube_policy_refusals();
+    test_youtube_policy_ytdlp_prefetch();
 }

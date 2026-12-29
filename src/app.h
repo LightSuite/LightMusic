@@ -732,6 +732,7 @@ private:
     std::wstring radio_artwork_key(const Track& track) const;
     std::wstring track_artwork_path(const Track& track) const;
     void preload_next();
+    void maybe_prefetch_next_youtube();
     const Track* next_queue_track() const;
     void advance_and_play(bool natural_end);
     void save_settings_now();
@@ -879,6 +880,17 @@ private:
         std::wstring error;
     };
     std::unordered_map<std::wstring, std::shared_ptr<YouTubeStreamState>> youtube_streams_;
+    // Next-track prefetch: at most one resolve/download target at a time;
+    // the resolved stream info is kept briefly so pressing Next opens fast.
+    struct PrefetchedStreamInfo {
+        std::wstring id;
+        YoutubeStreamInfo info;
+        uint64_t resolved_at_ms = 0;
+    };
+    PrefetchedStreamInfo prefetched_stream_;
+    std::wstring prefetch_target_id_;
+    std::wstring prefetch_resolve_pending_id_;
+    std::wstring prefetch_download_attempted_id_;
     std::wstring youtube_query_;
     YouTubeSearchKind youtube_search_kind_ = YouTubeSearchKind::Songs;
     std::wstring youtube_search_title_;

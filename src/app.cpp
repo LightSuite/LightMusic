@@ -7883,6 +7883,56 @@ const Track* App::next_queue_track() const
     return nullptr;
 }
 
+// While track N plays, warm track N+1: resolve its stream URL and start its
+// cache download when the single download/resolve jobs are idle. Bounded to
+// one target; reuses job cancellation so skips/queue changes never race.
+void App::maybe_prefetch_next_youtube()
+{
+    if (player_.info_fast().state != PlayerState::Playing)
+        return;
+    const Track* current = queue_.current();
+    const Track* next = next_queue_track();
+    YoutubePrefetchInput in;
+    in.radio_active = radio_active_;
+    in.player_playing = true;
+    in.current_is_youtube = current && is_youtube_track_path(current->path);
+    in.has_next = next != nullptr;
+    in.next_is_youtube = next && is_youtube_track_path(next->path);
+    in.repeat_one = queue_.repeat() == RepeatMode::One;
+    if (current)
+        in.current_id = youtube_video_id_from_path(current->path);
+    if (next)
+        in.next_id = youtube_video_id_from_path(next->path);
+    if (in.next_id.empty())
+        return;
+    if (prefetch_target_id_ != in.next_id) {
+        prefetch_target_id_ = in.next_id;
+        prefetch_resolve_pending_id_.clear();
+        prefetch_download_attempted_id_.clear();
+    }
+    in.next_cached = !find_cached_youtube_file(in.next_id).empty();
+    in.next_resolve_inflight = prefetch_resolve_pending_id_ == in.next_id;
+    const bool have_prefetched =
+        prefetched_stream_.id == in.next_id && !prefetched_stream_.info.url.empty() &&
+        GetTickCount64() - prefetched_stream_.resolved_at_ms < 4u * 60u * 1000u;
+    in.next_resolve_attempted = in.next_resolve_inflight || have_prefetched;
+    // One prefetch download attempt per target (bounded rate/egress use).
+    in.any_download_active = !youtube_downloads_.empty() ||
+                             prefetch_download_attempted_id_ == in.next_id;
+    in.current_settled = !session_.active;
+    const YoutubePrefetchDecision decision = decide_youtube_next_prefetch(in);
+    if (decision.video_id.empty())
+        return;
+    if (decision.resolve_stream) {
+        start_youtube_stream(decision.video_id);
+        prefetch_resolve_pending_id_ = decision.video_id;
+    }
+    if (decision.start_download) {
+        prefetch_download_attempted_id_ = decision.video_id;
+        start_youtube_download(decision.video_id);
+    }
+}
+
 void App::preload_next()
 {
     const Track* next = next_queue_track();
@@ -7986,8 +8036,10 @@ bool App::play_current(bool from_error_skip)
             // Progressive playback first: resolve the direct stream URL and
             // start buffering/playing right away (essential for hours-long
             // tracks). The cache download starts only once the stream is
-            // playing, and a new track cancels the previous download.
-            youtube_cancel_download();
+            // playing, and a new track cancels the previous download unless
+            // this track's next-track prefetch download is already running.
+            if (youtube_downloads_.find(id) == youtube_downloads_.end())
+                youtube_cancel_download();
             youtube_cancel_resolve();
             session_.resolve_retries = 0;
             start_youtube_stream(id);
@@ -9602,6 +9654,24 @@ void App::start_youtube_stream(const std::wstring& video_id)
         return;
     if (!find_cached_youtube_file(video_id).empty())
         return;
+    if (prefetch_resolve_pending_id_ == video_id)
+        prefetch_resolve_pending_id_.clear();
+    // Consume a fresh prefetched resolve (from the N+1 prefetch) so the
+    // track opens without waiting for another resolve.
+    if (prefetched_stream_.id == video_id && !prefetched_stream_.info.url.empty()) {
+        const uint64_t age_ms = GetTickCount64() - prefetched_stream_.resolved_at_ms;
+        if (age_ms < 4u * 60u * 1000u) {
+            auto done_state = std::make_shared<YouTubeStreamState>();
+            done_state->id = video_id;
+            done_state->ok = true;
+            done_state->info = prefetched_stream_.info;
+            done_state->done = true;
+            prefetched_stream_ = PrefetchedStreamInfo{};
+            youtube_streams_[video_id] = done_state;
+            return;
+        }
+        prefetched_stream_ = PrefetchedStreamInfo{};
+    }
     if (auto it = youtube_streams_.find(video_id); it != youtube_streams_.end()) {
         bool done = false;
         {
@@ -9655,6 +9725,8 @@ void App::drain_youtube_streams()
         finished.push_back(std::move(done));
     }
     for (const FinishedStream& done : finished) {
+        if (done.ok && !done.info.url.empty() && done.id == prefetch_resolve_pending_id_)
+            prefetched_stream_ = PrefetchedStreamInfo{ done.id, done.info, GetTickCount64() };
         const Track* current = queue_.current();
         const bool waiting = session_.active && session_.is_youtube &&
                              session_.video_id == done.id && current &&
@@ -10738,6 +10810,7 @@ void App::on_timer()
     maybe_start_autoplay_prefetch();
     drain_youtube_streams();
     drain_youtube_downloads();
+    maybe_prefetch_next_youtube();
     drain_youtube_search();
     drain_radio_search();
 
