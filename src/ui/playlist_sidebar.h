@@ -18,6 +18,14 @@ public:
     virtual size_t queue_size() const = 0;
     virtual const Track* queue_track(size_t index) const = 0;
     virtual int queue_current_index() const = 0;
+    // Entry indices in playback order (shuffle-aware); default = queue order.
+    virtual std::vector<int> queue_playback_order() const
+    {
+        std::vector<int> order(queue_size());
+        for (size_t i = 0; i < order.size(); ++i)
+            order[i] = static_cast<int>(i);
+        return order;
+    }
     virtual bool queue_row_is_liked(size_t index) const { (void)index; return false; }
     // Theme tracks enqueued while radio sounds, shown after the queue
     // rows under an "Up Next" header (they start on Next).
@@ -187,6 +195,7 @@ private:
     struct DisplayRow {
         bool header = false;
         int queue_index = -1;
+        int queue_number = 0;   // display position among queue rows (1-based)
         int pending_index = -1; // >= 0: pending-theme row (view only)
         int autoplay_index = -1; // >= 0: autoplay recommendation row
         bool autoplay_header = false; // the "Autoplay · similar to …" section header

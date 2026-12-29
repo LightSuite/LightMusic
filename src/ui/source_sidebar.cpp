@@ -441,10 +441,12 @@ void SourceSidebar::set_youtube_playlists(const std::vector<std::wstring>& names
                                           const std::vector<int>& pop_indices,
                                           const std::vector<int>& dnb_indices,
                                           const std::vector<int>& liquid_indices,
-                                          int hidden_index)
+                                          int hidden_index, int home_index)
 {
     const bool liked_changed = liked_index != liked_youtube_index_;
     liked_youtube_index_ = liked_index;
+    const bool home_changed = home_index != home_youtube_index_;
+    home_youtube_index_ = home_index;
     auto to_valid = [&names](const std::vector<int>& src) {
         std::vector<size_t> out;
         for (const int idx : src) {
@@ -477,7 +479,7 @@ void SourceSidebar::set_youtube_playlists(const std::vector<std::wstring>& names
         next.push_back(std::move(item));
     }
     bool same = next.size() == youtube_playlists_.size() && !liked_changed &&
-                !favs_changed && !hidden_changed;
+                !home_changed && !favs_changed && !hidden_changed;
     if (same) {
         for (size_t i = 0; i < next.size(); ++i) {
             if (next[i].name != youtube_playlists_[i].name ||
@@ -1153,6 +1155,16 @@ void SourceSidebar::rebuild()
         // LIGHTMUSIC YOUTUBE FAVS catalog.
         push_section(Row::SectionYouTube, RH);
         if (youtube_expanded_ || narrow) {
+            // Home recommendations sit above Liked Songs at the section top.
+            if (home_youtube_index_ >= 0 &&
+                static_cast<size_t>(home_youtube_index_) < youtube_playlists_.size()) {
+                Row home;
+                home.type = Row::YouTubePlaylistRow;
+                home.youtube = static_cast<size_t>(home_youtube_index_);
+                home.rect = { row_left, y, row_right, y + RH };
+                rows_.push_back(home);
+                y += RH;
+            }
             // Liked Songs always sits at the top of the section.
             if (liked_youtube_index_ >= 0 &&
                 static_cast<size_t>(liked_youtube_index_) < youtube_playlists_.size()) {
@@ -1176,6 +1188,7 @@ void SourceSidebar::rebuild()
             };
             for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
                 if (static_cast<int>(i) == liked_youtube_index_ ||
+                    static_cast<int>(i) == home_youtube_index_ ||
                     static_cast<int>(i) == youtube_hidden_index_ || is_fav(i))
                     continue; // shown at the section top / Favs section / hidden
                 Row row;
@@ -1322,6 +1335,8 @@ int SourceSidebar::playlist_drop_index(int y, bool youtube) const
         const bool match = youtube ? row.type == Row::YouTubePlaylistRow
                                    : row.type == Row::PlaylistRow;
         if (!match)
+            continue;
+        if (youtube && static_cast<int>(row.youtube) == home_youtube_index_)
             continue;
         const size_t idx = youtube ? row.youtube : row.playlist;
         const int mid = (row.rect.top + row.rect.bottom) / 2;
@@ -2146,7 +2161,10 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 }
             }
             if (!drew_art)
-                paint_tile_icon(gr, glyph::kQueue,
+                paint_tile_icon(gr,
+                                static_cast<int>(row.youtube) == home_youtube_index_
+                                    ? glyph::kHome
+                                    : glyph::kQueue,
                                 marked ? theme.accent : (selected ? theme.text : theme.text2));
             if (!narrow) {
                 RECT lr{ r.left + S(62) + indent_extra, r.top, r.right - S(66), r.bottom };
@@ -2154,17 +2172,20 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                             DT_LEFT | DT_END_ELLIPSIS, marked ? theme.accent : theme.text);
                 RECT cr{ r.right - S(62), r.top, r.right - S(30), r.bottom };
                 canvas.text(fonts.small, format_number(item.count), cr, DT_RIGHT, theme.text2);
-                const bool dragging = playlist_drag_active_ && playlist_drag_youtube_ &&
-                                      playlist_drag_from_ == static_cast<int>(row.youtube);
-                const COLORREF grip_color =
-                    dragging ? theme.accent
-                             : ((selected || hot || marked) ? theme.text : theme.text2);
-                const int gx = static_cast<int>(r.right) - S(19);
-                const int gy = static_cast<int>(r.top + r.bottom) / 2;
-                const int dot = std::max(1, S(1));
-                for (int col = 0; col < 2; ++col) {
-                    for (int dy = -1; dy <= 1; ++dy)
-                        canvas.fill_circle(gx + col * S(4), gy + dy * S(4), dot, grip_color);
+                if (static_cast<int>(row.youtube) != home_youtube_index_) {
+                    const bool dragging = playlist_drag_active_ && playlist_drag_youtube_ &&
+                                          playlist_drag_from_ == static_cast<int>(row.youtube);
+                    const COLORREF grip_color =
+                        dragging ? theme.accent
+                                 : ((selected || hot || marked) ? theme.text : theme.text2);
+                    const int gx = static_cast<int>(r.right) - S(19);
+                    const int gy = static_cast<int>(r.top + r.bottom) / 2;
+                    const int dot = std::max(1, S(1));
+                    for (int col = 0; col < 2; ++col) {
+                        for (int dy = -1; dy <= 1; ++dy)
+                            canvas.fill_circle(gx + col * S(4), gy + dy * S(4), dot,
+                                               grip_color);
+                    }
                 }
             }
             break;

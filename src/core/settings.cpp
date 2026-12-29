@@ -265,6 +265,14 @@ std::wstring settings_to_ini(const AppSettings& settings)
         line(L"youtube_last_playlist_search", query);
     for (const std::wstring& query : settings.radio_last_searches)
         line(L"radio_last_search", query);
+    for (const std::wstring& entry : settings.youtube_listen_history)
+        line(L"youtube_last_listen", entry);
+    for (const std::wstring& entry : settings.local_listen_history)
+        line(L"local_last_listen", entry);
+    if (!settings.youtube_home_seed.empty())
+        line(L"youtube_home_seed", settings.youtube_home_seed);
+    for (const std::wstring& entry : settings.playback_history)
+        line(L"play_history", entry);
     return out;
 }
 
@@ -534,6 +542,19 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
         } else if (key == L"radio_last_search") {
             if (!value.empty() && settings.radio_last_searches.size() < kLastSearchLimit)
                 settings.radio_last_searches.push_back(value);
+        } else if (key == L"youtube_last_listen") {
+            if (!youtube_listen_id_of(value).empty() &&
+                settings.youtube_listen_history.size() < kListenHistoryLimit)
+                settings.youtube_listen_history.push_back(value);
+        } else if (key == L"local_last_listen") {
+            if (!local_listen_query_of(value).empty() &&
+                settings.local_listen_history.size() < kListenHistoryLimit)
+                settings.local_listen_history.push_back(value);
+        } else if (key == L"youtube_home_seed") {
+            settings.youtube_home_seed = value;
+        } else if (key == L"play_history") {
+            if (!value.empty() && settings.playback_history.size() < 100)
+                settings.playback_history.push_back(value);
         }
     }
 
@@ -736,4 +757,147 @@ std::vector<RecentSearchItem> merge_recent_searches(
         merged.push_back(item);
     }
     return merged;
+}
+
+std::wstring youtube_listen_id_of(const std::wstring& entry)
+{
+    std::wstring id = entry.substr(0, entry.find(L'\t'));
+    std::wstring cleaned;
+    cleaned.reserve(id.size());
+    for (wchar_t ch : id) {
+        if (ch != L' ' && ch != L'\r' && ch != L'\n')
+            cleaned.push_back(ch);
+    }
+    return cleaned;
+}
+
+bool push_youtube_listen_history(std::vector<std::wstring>& list,
+                                 const std::wstring& video_id, long long ts)
+{
+    const std::wstring id = youtube_listen_id_of(video_id);
+    if (id.empty())
+        return false;
+    // Replaying the most recent track keeps its entry (and timestamp).
+    if (!list.empty() && youtube_listen_id_of(list.front()) == id)
+        return false;
+    std::vector<std::wstring> next;
+    next.reserve(std::min(list.size() + 1, kListenHistoryLimit));
+    next.push_back(id + (ts > 0 ? L'\t' + std::to_wstring(ts) : std::wstring()));
+    for (const std::wstring& entry : list) {
+        if (next.size() >= kListenHistoryLimit)
+            break;
+        if (youtube_listen_id_of(entry) == id)
+            continue;
+        next.push_back(entry);
+    }
+    if (next == list)
+        return false;
+    list = std::move(next);
+    return true;
+}
+
+namespace {
+
+std::wstring clean_listen_text(const std::wstring& text)
+{
+    std::wstring cleaned;
+    cleaned.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            cleaned.push_back(ch);
+    }
+    return trim_ws(cleaned);
+}
+
+struct ParsedLocalListen {
+    std::wstring artist;
+    std::wstring title;
+    long long ts = 0;
+};
+
+ParsedLocalListen parse_local_listen(const std::wstring& entry)
+{
+    ParsedLocalListen parsed;
+    const size_t tab1 = entry.find(L'\t');
+    if (tab1 == std::wstring::npos)
+        return parsed;
+    const size_t tab2 = entry.find(L'\t', tab1 + 1);
+    parsed.artist = trim_ws(entry.substr(0, tab1));
+    parsed.title = trim_ws(tab2 == std::wstring::npos
+                               ? entry.substr(tab1 + 1)
+                               : entry.substr(tab1 + 1, tab2 - tab1 - 1));
+    if (tab2 != std::wstring::npos) {
+        const std::wstring stamp = trim_ws(entry.substr(tab2 + 1));
+        if (!stamp.empty()) {
+            long long value = 0;
+            bool digits = true;
+            for (wchar_t ch : stamp) {
+                if (ch < L'0' || ch > L'9') {
+                    digits = false;
+                    break;
+                }
+                value = value * 10 + (ch - L'0');
+            }
+            if (digits)
+                parsed.ts = value;
+        }
+    }
+    return parsed;
+}
+
+std::wstring format_local_listen(const std::wstring& artist, const std::wstring& title,
+                                 long long ts)
+{
+    std::wstring entry = artist + L'\t' + title;
+    if (ts > 0)
+        entry += L'\t' + std::to_wstring(ts);
+    return entry;
+}
+
+} // namespace
+
+std::wstring local_listen_query_of(const std::wstring& entry)
+{
+    const ParsedLocalListen parsed = parse_local_listen(entry);
+    if (parsed.title.empty())
+        return std::wstring();
+    if (parsed.artist.empty())
+        return parsed.title;
+    return parsed.artist + L" " + parsed.title;
+}
+
+long long local_listen_ts_of(const std::wstring& entry)
+{
+    return parse_local_listen(entry).ts;
+}
+
+bool push_local_listen_history(std::vector<std::wstring>& list,
+                               const std::wstring& artist, const std::wstring& title,
+                               long long ts)
+{
+    const std::wstring clean_artist = clean_listen_text(artist);
+    const std::wstring clean_title = clean_listen_text(title);
+    if (clean_title.empty())
+        return false;
+    const std::wstring key = to_lower_ascii(clean_artist) + L"\t" + to_lower_ascii(clean_title);
+    if (!list.empty()) {
+        const ParsedLocalListen front = parse_local_listen(list.front());
+        if (to_lower_ascii(front.artist) + L"\t" + to_lower_ascii(front.title) == key)
+            return false;
+    }
+    std::vector<std::wstring> next;
+    next.reserve(std::min(list.size() + 1, kListenHistoryLimit));
+    next.push_back(format_local_listen(clean_artist, clean_title, ts));
+    for (const std::wstring& entry : list) {
+        if (next.size() >= kListenHistoryLimit)
+            break;
+        const ParsedLocalListen parsed = parse_local_listen(entry);
+        if (to_lower_ascii(parsed.artist) + L"\t" + to_lower_ascii(parsed.title) == key)
+            continue;
+        next.push_back(entry);
+    }
+    if (next == list)
+        return false;
+    list = std::move(next);
+    return true;
 }

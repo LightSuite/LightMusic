@@ -114,6 +114,9 @@ struct FakeCase {
     bool with_roots = true;
     int select_row = -1; // visible-list row after sort, -1 = none
     bool youtube_view = false;
+    bool youtube_home = false;
+    bool home_loading = false;
+    bool shuffle_queue = false;
     std::wstring youtube_query;
     int recommended = 0;
     bool recommended_enabled = true;
@@ -207,6 +210,29 @@ std::vector<FakeCase> fake_cases()
         c.library = lib;
         c.youtube_view = true;
         c.youtube_query = L"Disturbed music";
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"youtube-home" };
+        c.library = lib;
+        c.youtube_home = true;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"youtube-home-loading" };
+        c.library = lib;
+        c.youtube_home = true;
+        c.home_loading = true;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"queue-shuffle" };
+        c.library = lib;
+        c.queue.assign(lib.begin(), lib.begin() + 6);
+        c.queue_current = 2;
+        c.shuffle_queue = true;
+        c.recommended = 2;
+        c.recommended_enabled = true;
         cases.push_back(c);
     }
     {
@@ -423,6 +449,10 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
 
     app.library_.set_tracks(std::vector<Track>(fc.library));
     app.queue_.set_items(fc.queue, fc.queue_current);
+    if (fc.shuffle_queue) {
+        app.settings_.shuffle = true;
+        app.queue_.set_shuffle(true);
+    }
     if (fc.recommended > 0) {
         app.recommended_.clear();
         for (int i = 0; i < fc.recommended; ++i) {
@@ -455,6 +485,31 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
         app.view_mode_ = ViewMode::YouTubeSearch;
         app.youtube_query_ = fc.youtube_query;
     }
+    if (fc.youtube_home) {
+        YouTubePlaylist liked;
+        liked.id = kYouTubeLikedPlaylistId;
+        liked.url = kYouTubeLocalPlaylistUrl;
+        liked.title = kLikedSongsName;
+        YouTubePlaylist home;
+        home.id = kYouTubeHomePlaylistId;
+        home.url = kYouTubeLocalPlaylistUrl;
+        home.title = kYouTubeHomeName;
+        for (int i = 0; i < 6; ++i) {
+            YouTubeEntry entry;
+            entry.id = L"homeVid" + std::to_wstring(1000 + i);
+            entry.title = (L"Recommended track " + std::to_wstring(i + 1)).c_str();
+            entry.channel = L"Recommended Artist";
+            entry.duration_sec = 200.0 + i;
+            home.entries.push_back(entry);
+        }
+        app.youtube_playlists_ = { liked, home };
+        app.youtube_playlist_index_ = 1;
+        app.view_mode_ = ViewMode::YouTubePlaylist;
+        app.ensure_youtube_library(1);
+        app.recompute_view();
+        if (fc.home_loading)
+            app.youtube_home_fetch_ = std::make_shared<App::YouTubeHomeFetch>();
+    }
 
     const int w = MulDiv(1120, dpi, 96);
     const int h = MulDiv(720, dpi, 96);
@@ -468,6 +523,10 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     mw.playlist_.set_dpi(dpi);
     mw.transport_.set_dpi(dpi);
     mw.sync_sidebar();
+    if (fc.youtube_home)
+        mw.sidebar_.set_tab(SidebarTab::YouTube);
+    if (fc.home_loading)
+        mw.scan_tick_ = 20; // mid-travel frame of the indeterminate bar
     mw.layout();
     if (fc.select_row >= 0 &&
         fc.select_row < static_cast<int>(app.row_count()))

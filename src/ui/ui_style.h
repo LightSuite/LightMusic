@@ -90,6 +90,7 @@ inline constexpr wchar_t kArtist[] = L"\uE77B";
 inline constexpr wchar_t kAlbum[] = L"\uE93C";
 inline constexpr wchar_t kGenre[] = L"\uE8EC";
 inline constexpr wchar_t kQueue[] = L"\uE90B";
+inline constexpr wchar_t kHome[] = L"\uE80F";
 inline constexpr wchar_t kShuffle[] = L"\uE8B1";
 inline constexpr wchar_t kRepeatAll[] = L"\uE8EE";
 inline constexpr wchar_t kRepeatOne[] = L"\uE8ED";

@@ -366,6 +366,35 @@ std::vector<YouTubeEntry> autoplay_continuation_entries(
     return result;
 }
 
+std::vector<YouTubeEntry> youtube_home_entries(
+    const std::vector<std::vector<YouTubeEntry>>& seed_listings,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit)
+{
+    std::vector<YouTubeEntry> result;
+    if (limit == 0)
+        return result;
+    std::unordered_set<std::wstring> seen;
+    size_t position = 0;
+    bool progressed = true;
+    while (result.size() < limit && progressed) {
+        progressed = false;
+        for (const std::vector<YouTubeEntry>& listing : seed_listings) {
+            if (position >= listing.size())
+                continue;
+            progressed = true;
+            const YouTubeEntry& entry = listing[position];
+            if (entry.id.empty() || excluded_video_ids.count(entry.id) ||
+                !seen.insert(entry.id).second)
+                continue;
+            result.push_back(entry);
+            if (result.size() >= limit)
+                break;
+        }
+        ++position;
+    }
+    return result;
+}
+
 bool is_youtube_playlist_thumb_path(const std::wstring& path)
 {
     return starts_with(path, kYouTubePlaylistThumbPrefix);

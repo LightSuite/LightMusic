@@ -123,6 +123,17 @@ struct AppSettings {
     std::vector<std::wstring> youtube_last_song_searches;
     std::vector<std::wstring> youtube_last_playlist_searches;
     std::vector<std::wstring> radio_last_searches;
+    // Recently played YouTube video ids, newest first ("<videoId>\t<unix ts>").
+    // Drives the YouTube Home recommendations.
+    std::vector<std::wstring> youtube_listen_history;
+    // Recently played local tracks, newest first ("<artist>\t<title>\t<unix ts>").
+    // Portable: only tags/text, never file paths or machine-specific data.
+    std::vector<std::wstring> local_listen_history;
+    // Top history seed the Home playlist was last generated from (empty = never).
+    std::wstring youtube_home_seed;
+    // Last played tracks (oldest first, encoded by app.cpp) for the media
+    // player's source-independent Prev history across sessions.
+    std::vector<std::wstring> playback_history;
     // Cue sheet import during scan: 0 = ignore, 1 = replace covered files
     // with virtual segments (default), 2 = keep files and add segments.
     int cue_import_mode = 1;
@@ -132,6 +143,24 @@ std::wstring settings_to_ini(const AppSettings& settings);
 AppSettings settings_from_ini(const std::wstring& ini_text);
 
 inline constexpr size_t kLastSearchLimit = 10;
+inline constexpr size_t kListenHistoryLimit = 30;
+
+// Records a played YouTube video id at the front of the listening history:
+// tabs/whitespace stripped, empty ids ignored, duplicate moved to the front
+// with a fresh timestamp, capped at kListenHistoryLimit. Returns true when
+// the stored history actually changed.
+bool push_youtube_listen_history(std::vector<std::wstring>& list,
+                                 const std::wstring& video_id, long long ts);
+// Video id part of a stored listening-history entry.
+std::wstring youtube_listen_id_of(const std::wstring& entry);
+// Records a played local track (artist/title tags only) at the front of the
+// local listening history, deduped case-insensitively and capped like YouTube.
+bool push_local_listen_history(std::vector<std::wstring>& list,
+                               const std::wstring& artist, const std::wstring& title,
+                               long long ts);
+// YouTube search query ("artist title") for a stored local-history entry.
+std::wstring local_listen_query_of(const std::wstring& entry);
+long long local_listen_ts_of(const std::wstring& entry);
 
 // Records a completed search at the front of a history list: tabs/newlines
 // stripped, empty queries ignored, case-insensitive duplicates moved to

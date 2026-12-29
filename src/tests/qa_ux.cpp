@@ -5496,8 +5496,8 @@ void test_area_e()
                !app.radio_active() && app.status_error_.empty(),
            "queue=" + std::to_string(app.queue_.size()) + " cur=" +
                std::to_string(app.queue_.current_index()));
-        // prev at position 0 from last row moves to row 0; prev mid-track
-        // (>3s) restarts the current track instead.
+        // Prev always walks to the previous track in playback order, even
+        // when the current track is past 3 seconds (never seek-to-start).
         app.error_skip_streak_ = 0;
         app.prev_track();
         qc("E.prev_track_moves_previous", app.queue_.current_index() == 0,
@@ -5505,7 +5505,7 @@ void test_area_e()
         app.queue_.set_current(1);
         f.set_player_state(PlayerState::Playing, 5.0, 100.0);
         // Player worker threads already exited on quit_; allow the in-memory
-        // seek request path only for this call (no worker consumes it).
+        // play path only for this call (no worker consumes it).
         {
             std::lock_guard<std::mutex> lk(app.player_.impl_->m_);
             app.player_.impl_->quit_ = false;
@@ -5515,11 +5515,8 @@ void test_area_e()
             std::lock_guard<std::mutex> lk(app.player_.impl_->m_);
             app.player_.impl_->quit_ = true;
         }
-        qc("E.prev_track_restarts_when_gt3s",
-           app.queue_.current_index() == 1 &&
-               app.player_.info_fast().position_sec == 0.0,
-           "cur=" + std::to_string(app.queue_.current_index()) + " pos=" +
-               std::to_string(app.player_.info_fast().position_sec));
+        qc("E.prev_track_goes_previous_after_3s", app.queue_.current_index() == 0,
+           "cur=" + std::to_string(app.queue_.current_index()));
         // toggle_play_pause paused/resume toggles player state.
         f.set_player_state(PlayerState::Playing, 10.0, 100.0);
         app.toggle_play_pause();

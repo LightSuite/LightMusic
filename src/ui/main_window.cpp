@@ -1660,6 +1660,7 @@ void MainWindow::sync_sidebar()
         yt_counts.reserve(youtube.size());
         yt_art_paths.reserve(youtube.size());
         int liked_yt_index = -1;
+        int home_yt_index = -1;
         int hidden_yt_index = -1;
         std::vector<int> mtv_yt_indices;
         std::vector<int> tatw_yt_indices;
@@ -1670,6 +1671,8 @@ void MainWindow::sync_sidebar()
         for (const YouTubePlaylist& playlist : youtube) {
             if (liked_yt_index < 0 && playlist.id == kYouTubeLikedPlaylistId)
                 liked_yt_index = static_cast<int>(yt_names.size());
+            if (home_yt_index < 0 && playlist.id == kYouTubeHomePlaylistId)
+                home_yt_index = static_cast<int>(yt_names.size());
             if (hidden_yt_index < 0 && playlist.id == kYouTubeLegacyFavsPlaylistId)
                 hidden_yt_index = static_cast<int>(yt_names.size());
             if (is_default_youtube_playlist_id(playlist.id))
@@ -1697,7 +1700,8 @@ void MainWindow::sync_sidebar()
         sidebar_.set_youtube_playlists(yt_names, yt_counts, yt_art_paths,
                                        liked_yt_index, mtv_yt_indices,
                                        tatw_yt_indices, numetal_yt_indices,
-                                       pop_yt_indices, dnb_yt_indices, liquid_yt_indices, hidden_yt_index);
+                                       pop_yt_indices, dnb_yt_indices, liquid_yt_indices,
+                                       hidden_yt_index, home_yt_index);
     }
     {
         // RECENT shows merged newest-first entries (labels resolved
@@ -2318,7 +2322,8 @@ bool MainWindow::sidebar_playlist_protected(bool youtube, size_t index) const
     if (youtube) {
         if (index >= app_->youtube_playlists().size())
             return true;
-        return app_->youtube_playlists()[index].id == kYouTubeLikedPlaylistId;
+        const std::wstring& id = app_->youtube_playlists()[index].id;
+        return id == kYouTubeLikedPlaylistId || id == kYouTubeHomePlaylistId;
     }
     if (index >= app_->saved_playlists().size())
         return true;
@@ -2929,10 +2934,10 @@ void MainWindow::paint_toolbar(Canvas& canvas, const Theme& theme)
 
     paint_youtube_toggle(canvas, theme);
 
-    // Indeterminate scanning bar along the toolbar's bottom edge: always
-    // visible while a background scan runs (the "Scanning..." header text
+    // Indeterminate loading bar along the toolbar's bottom edge: always
+    // visible while a background scan or For you fetch runs (the header text
     // alone is too easy to miss on a large library).
-    if (app_ && app_->scanning()) {
+    if (app_ && (app_->scanning() || app_->youtube_home_loading())) {
         const int bar_h = std::max(2, S(3));
         const int y0 = rc_toolbar_.bottom - bar_h;
         const int left = rc_toolbar_.left;
@@ -3425,6 +3430,20 @@ TrackListEmptyState MainWindow::compute_empty_state() const
     }
     if (app_->view_mode() == ViewMode::YouTubePlaylist) {
         const int active = app_->active_youtube_playlist();
+        const bool home =
+            !app_->youtube_preview_active() && active >= 0 &&
+            static_cast<size_t>(active) < app_->youtube_playlists().size() &&
+            app_->youtube_playlists()[static_cast<size_t>(active)].id ==
+                kYouTubeHomePlaylistId;
+        if (home) {
+            if (!app_->youtube_home_has_history())
+                set(L"No recommendations yet",
+                    L"Play YouTube or local tracks and For you will suggest similar music.");
+            else
+                set(L"No recommendations right now",
+                    L"Play YouTube or local tracks to refresh For you.");
+            return empty;
+        }
         const bool raw_empty =
             !app_->youtube_preview_active() && active >= 0 &&
             static_cast<size_t>(active) < app_->youtube_playlists().size() &&
@@ -7871,6 +7890,7 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
     const std::wstring url = playlist.url;
     const bool local = is_youtube_local_playlist_id(playlist.id);
     const bool liked = playlist.id == kYouTubeLikedPlaylistId;
+    const bool home = playlist.id == kYouTubeHomePlaylistId;
     enum { CMD_PLAY = 1, CMD_ADD_QUEUE, CMD_REFRESH, CMD_RENAME, CMD_REMOVE, CMD_COPY_LINK };
     std::vector<ThemedMenuSpec> specs;
     append_menu_group(specs,
@@ -7879,9 +7899,9 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
         append_menu_group(specs,
                           { make_submenu_spec(L"Share",
                                               { { L"Copy Link", CMD_COPY_LINK } }) });
-    if (!local)
+    if (!local || home)
         append_menu_group(specs, { { L"Refresh", CMD_REFRESH } });
-    if (!liked) {
+    if (!liked && !home) {
         append_menu_group(specs, { { L"Rename...", CMD_RENAME } });
         append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
     }
@@ -7901,7 +7921,10 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
         app_->copy_to_clipboard(url);
         break;
     case CMD_REFRESH:
-        app_->refresh_youtube_playlist(index);
+        if (home)
+            app_->refresh_youtube_home();
+        else
+            app_->refresh_youtube_playlist(index);
         break;
     case CMD_RENAME: {
         std::wstring value;
@@ -8652,6 +8675,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
     if (msg == WM_APP_ARTWORK_READY) {
+        if (hwnd_ && rc_sidebar_.right > rc_sidebar_.left)
+            InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
         if (is_foreground_active()) {
             invalidate_transport();
             invalidate_list();
@@ -8847,7 +8872,8 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 search_caret_blink_deadline_ms_ = GetTickCount64() + search_caret_interval_ms();
                 InvalidateRect(hwnd_, &rc_search_, FALSE);
             }
-            if (app_->scanning() && is_foreground_active()) {
+            if ((app_->scanning() || app_->youtube_home_loading()) &&
+                is_foreground_active()) {
                 ++scan_tick_;
                 invalidate_toolbar(false);
             }

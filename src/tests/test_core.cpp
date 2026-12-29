@@ -1179,6 +1179,59 @@ void test_settings()
         CHECK(round.youtube_last_playlist_searches ==
               with_history.youtube_last_playlist_searches);
         CHECK(round.radio_last_searches == with_history.radio_last_searches);
+        // Listening history: newest first, dedupe, cap and INI round-trip.
+        {
+            std::vector<std::wstring> listen;
+            CHECK(push_youtube_listen_history(listen, L"vid1", 1700000001));
+            CHECK(push_youtube_listen_history(listen, L"vid2", 1700000002));
+            CHECK_EQ(listen.size(), size_t{2});
+            CHECK_EQ(youtube_listen_id_of(listen[0]), std::wstring(L"vid2"));
+            CHECK(push_youtube_listen_history(listen, L"vid1", 1700000003));
+            CHECK_EQ(listen.size(), size_t{2});
+            CHECK_EQ(youtube_listen_id_of(listen[0]), std::wstring(L"vid1"));
+            CHECK(!push_youtube_listen_history(listen, L"  ", 1700000004));
+            for (int i = 0; i < 40; ++i)
+                push_youtube_listen_history(listen, L"v" + std::to_wstring(i), 1800000000 + i);
+            CHECK_EQ(listen.size(), kListenHistoryLimit);
+            AppSettings with_listen;
+            with_listen.youtube_listen_history = listen;
+            with_listen.youtube_home_seed = L"v39";
+            const AppSettings listen_round = settings_from_ini(settings_to_ini(with_listen));
+            CHECK(listen_round.youtube_listen_history == with_listen.youtube_listen_history);
+            CHECK_EQ(listen_round.youtube_home_seed, std::wstring(L"v39"));
+        }
+        // Local listening history: artist/title only (portable), dedupe, cap.
+        {
+            std::vector<std::wstring> local;
+            CHECK(push_local_listen_history(local, L"Korn", L"Freak on a Leash", 1700000001));
+            CHECK(push_local_listen_history(local, L"Korn", L"Blind", 1700000002));
+            CHECK(!push_local_listen_history(local, L"KORN", L"blind", 1700000003));
+            CHECK_EQ(local.size(), size_t{2});
+            CHECK_EQ(local_listen_query_of(local[0]), std::wstring(L"Korn Blind"));
+            CHECK_EQ(local_listen_ts_of(local[0]), 1700000002LL);
+            CHECK(local_listen_query_of(L"no tab").empty());
+            CHECK(!push_local_listen_history(local, L"Korn", L"  ", 1700000004));
+            CHECK(push_local_listen_history(local, L"", L"Title Only", 1700000005));
+            CHECK_EQ(local_listen_query_of(local[0]), std::wstring(L"Title Only"));
+            for (int i = 0; i < 40; ++i)
+                push_local_listen_history(local, L"Artist", L"Track " + std::to_wstring(i),
+                                          1800000000 + i);
+            CHECK_EQ(local.size(), kListenHistoryLimit);
+            AppSettings with_local;
+            with_local.local_listen_history = local;
+            const AppSettings local_round = settings_from_ini(settings_to_ini(with_local));
+            CHECK(local_round.local_listen_history == with_local.local_listen_history);
+        }
+        {
+            AppSettings with_history;
+            with_history.playback_history = {
+                L"0\tC:\\Music\\a.flac\tSong A\tArtist A\tAlbum A\tflac\t213.5",
+                L"1\thttps://stream.example/a.mp3\tRadio A\t\t\tmp3\t0",
+            };
+            const AppSettings history_round =
+                settings_from_ini(settings_to_ini(with_history));
+            CHECK(history_round.playback_history == with_history.playback_history);
+        }
         AppSettings with_radio;
         with_radio.user_radios = {
             UserRadio{ L"Jazz FM", L"https://stream.example/jazz", L"mp3",

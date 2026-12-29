@@ -149,6 +149,23 @@ void test_youtube_autoplay()
     CHECK_EQ(autoplay_continuation_entries(many, {}).size(), size_t{20});
     CHECK_EQ(autoplay_continuation_entries(many, {}, 3).size(), size_t{3});
     CHECK(autoplay_continuation_entries(many, {}, 0).empty());
+
+    // Home recommendations merge several seed mixes round-robin.
+    const std::vector<std::vector<YouTubeEntry>> listings = {
+        { { L"a1", L"A1", L"C", 10.0 }, { L"a2", L"A2", L"C", 10.0 }, { L"x1", L"X1", L"C", 10.0 } },
+        { { L"b1", L"B1", L"C", 10.0 }, { L"a1", L"Dup", L"C", 10.0 }, { L"b3", L"B3", L"C", 10.0 } },
+        { { L"", L"Empty", L"C", 10.0 } },
+    };
+    const std::unordered_set<std::wstring> home_excluded = { L"x1" };
+    const std::vector<YouTubeEntry> home = youtube_home_entries(listings, home_excluded);
+    CHECK_EQ(home.size(), size_t{4});
+    CHECK_EQ(home[0].id, std::wstring(L"a1"));
+    CHECK_EQ(home[1].id, std::wstring(L"b1"));
+    CHECK_EQ(home[2].id, std::wstring(L"a2"));
+    CHECK_EQ(home[3].id, std::wstring(L"b3"));
+    CHECK_EQ(youtube_home_entries(listings, home_excluded, 2).size(), size_t{2});
+    CHECK(youtube_home_entries({}, {}).empty());
+    CHECK_EQ(kYouTubeHomePlaylistId, std::wstring(L"local_home"));
 }
 
 void test_youtube_listing()

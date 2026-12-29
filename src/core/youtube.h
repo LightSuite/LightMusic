@@ -54,6 +54,13 @@ std::vector<YouTubeEntry> autoplay_continuation_entries(
     const std::vector<YouTubeEntry>& entries,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20);
 
+// Merges several seed listings (RD mixes) into one Home recommendation list:
+// round-robin across listings so every recently played seed contributes,
+// dropping excluded/duplicate/empty ids and capping at limit.
+std::vector<YouTubeEntry> youtube_home_entries(
+    const std::vector<std::vector<YouTubeEntry>>& seed_listings,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 40);
+
 // Synthetic artwork-cache key for a YouTube Music album/playlist cover
 // (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single
 // cover file, so their rows reuse the first entry's video thumbnail instead.
@@ -90,6 +97,9 @@ inline constexpr const wchar_t* kLikedSongsName = L"Liked Songs";
 inline constexpr const wchar_t* kYouTubeLocalPlaylistPrefix = L"local_";
 inline constexpr const wchar_t* kYouTubeLocalPlaylistUrl = L"local";
 inline constexpr const wchar_t* kYouTubeLikedPlaylistId = L"local_liked";
+// Built-in "Home" recommendations playlist (recent YouTube listening history).
+inline constexpr const wchar_t* kYouTubeHomePlaylistId = L"local_home";
+inline constexpr const wchar_t* kYouTubeHomeName = L"For you";
 // Legacy user playlist literally named "LightMusic Favs" (a flat song list).
 // The sidebar's pinned LightMusic Favs section replaces its row; the stored
 // playlist itself is kept untouched.

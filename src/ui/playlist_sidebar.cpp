@@ -826,6 +826,19 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
         return;
     }
 
+    std::vector<int> order = model.queue_playback_order();
+    if (order.size() != n) {
+        order.resize(n);
+        for (size_t i = 0; i < n; ++i)
+            order[i] = static_cast<int>(i);
+    }
+    bool ordered_identity = true;
+    for (size_t i = 0; i < n; ++i) {
+        if (order[i] != static_cast<int>(i)) {
+            ordered_identity = false;
+            break;
+        }
+    }
     struct Group {
         std::wstring key;
         std::wstring label;
@@ -836,7 +849,10 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     std::vector<Group> groups;
     size_t header_groups = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
-        const Track* track = model.queue_track(static_cast<size_t>(i));
+        const int entry_index = order[static_cast<size_t>(i)];
+        if (entry_index < 0 || static_cast<size_t>(entry_index) >= n)
+            continue;
+        const Track* track = model.queue_track(static_cast<size_t>(entry_index));
         if (!track)
             continue;
         // Queue group headers: only a local track with a real album tag
@@ -860,14 +876,19 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
     }
     // Show section headers for album-like queues (saved albums) but not for a
     // mixed "all tracks by title" queue where nearly every track would start
-    // a new section. Only header-eligible groups count toward the heuristic;
-    // a queue with none (all YouTube/radio/untagged) shows no headers at all.
+    // a new section, and never when shuffle reorders the queue (album runs
+    // would fragment into one header per row). Only header-eligible groups
+    // count toward the heuristic; a queue with none shows no headers at all.
     const bool show_headers =
-        header_groups == 1 ||
-        (header_groups >= 2 && (header_groups * 2 <= n || header_groups <= 8));
+        ordered_identity &&
+        (header_groups == 1 ||
+         (header_groups >= 2 && (header_groups * 2 <= n || header_groups <= 8)));
     display_rows_.reserve(n + pending_n + autoplay_n + (show_headers ? groups.size() : 0) + 2);
     size_t next_group = 0;
     for (int i = 0; i < static_cast<int>(n); ++i) {
+        const int entry_index = order[static_cast<size_t>(i)];
+        if (entry_index < 0 || static_cast<size_t>(entry_index) >= n)
+            continue;
         while (next_group < groups.size() && groups[next_group].start == i) {
             if (show_headers && groups[next_group].show) {
                 DisplayRow header;
@@ -878,8 +899,10 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
             ++next_group;
         }
         DisplayRow row;
-        row.queue_index = i;
-        queue_to_display_[static_cast<size_t>(i)] = static_cast<int>(display_rows_.size());
+        row.queue_index = entry_index;
+        row.queue_number = i + 1;
+        queue_to_display_[static_cast<size_t>(entry_index)] =
+            static_cast<int>(display_rows_.size());
         display_rows_.push_back(std::move(row));
     }
     if (pending_n > 0) {
@@ -1497,6 +1520,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
             continue;
         int r = d;
+        int queue_number = d + 1;
         bool pending_row = false;
         int pending_index = -1;
         bool autoplay_row = false;
@@ -1553,6 +1577,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 continue;
             }
             r = dr.queue_index;
+            queue_number = dr.queue_number;
             pending_row = dr.pending_index >= 0;
             pending_index = dr.pending_index;
             autoplay_row = dr.autoplay_index >= 0;
@@ -1577,7 +1602,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             autoplay_row
                 ? -1
                 : pending_row ? static_cast<int>(model.queue_size()) + pending_index + 1
-                              : r + 1;
+                              : queue_number;
         const COLORREF title_color =
             is_current ? theme.accent : (autoplay_row ? theme.text2 : theme.text);
 

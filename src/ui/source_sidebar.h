@@ -143,7 +143,8 @@ public:
                                const std::vector<int>& pop_indices = {},
                                const std::vector<int>& dnb_indices = {},
                                const std::vector<int>& liquid_indices = {},
-                               int hidden_index = -1);
+                               int hidden_index = -1,
+                               int home_index = -1);
     // Recent searches shown as RECENT in the Radio/YouTube tabs
     // (merged newest-first entries, capped by the caller).
     void set_recent_searches(std::vector<SidebarRecentEntry> youtube,
@@ -350,6 +351,7 @@ private:
     std::vector<SidebarRecentEntry> recent_radio_searches_;
     int liked_playlist_index_ = -1; // local Liked Songs row (Library section)
     int liked_youtube_index_ = -1;  // YouTube Liked Songs row (tab top)
+    int home_youtube_index_ = -1;   // YouTube Home recommendations row (tab top)
     // Curated default playlists shown in the LIGHTMUSIC YOUTUBE FAVS
     // section (MTV and TATW groups) above everything else in the tab.
     std::vector<size_t> youtube_mtv_indices_;

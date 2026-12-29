@@ -139,6 +139,7 @@ public:
     // QueueRowModel: play queue rows shown in the right playlist sidebar.
     size_t queue_size() const override;
     const Track* queue_track(size_t index) const override;
+    std::vector<int> queue_playback_order() const override;
     int queue_current_index() const override;
     bool queue_row_is_liked(size_t index) const override;
     size_t pending_queue_size() const override { return pending_theme_queue_.size(); }
@@ -344,6 +345,14 @@ public:
                                bool autoplay = false, int playlist_limit = 0);
     void refresh_youtube_playlist(int index);
     void open_youtube_playlist(int index);
+    void refresh_youtube_home();
+    bool youtube_home_has_history() const
+    {
+        return !settings_.youtube_listen_history.empty() ||
+               !settings_.local_listen_history.empty();
+    }
+    bool youtube_home_loading() const { return youtube_home_view() && youtube_home_fetch_; }
+    void maybe_extend_youtube_home();
     void open_youtube_preview_view();
     void remove_youtube_playlist(int index);
     int remove_youtube_playlists(const std::vector<int>& indices);
@@ -690,6 +699,23 @@ private:
     void start_youtube_stream(const std::wstring& video_id);
     void drain_youtube_streams();
     void drain_youtube_imports();
+    void drain_youtube_home();
+    int ensure_youtube_home_playlist();
+    void record_youtube_listened(const std::wstring& video_id);
+    void record_local_listened(const Track& track);
+    void maybe_start_youtube_home_refresh(bool force = false);
+    bool youtube_home_view() const;
+    int youtube_home_index() const;
+    bool queue_origin_is_youtube_home() const;
+    struct PlaybackHistoryEntry {
+        Track track;
+        bool radio = false;
+    };
+    void record_play_history(const Track& track, bool radio);
+    void persist_play_history();
+    void restore_play_history_from_settings();
+    std::vector<PlaybackHistoryEntry> play_history_; // oldest first; back = current
+    bool suppress_play_history_ = false;
     void maybe_start_autoplay_prefetch(bool force = false);
     void clear_autoplay_recommendations();
     void refresh_recommended_view();
@@ -812,6 +838,18 @@ private:
         std::wstring error;
     };
     std::vector<std::shared_ptr<YouTubePendingImport>> youtube_imports_;
+    struct YouTubeHomeFetch {
+        std::mutex mutex;
+        bool done = false;
+        bool ok = false;
+        bool append = false; // extend an existing For you list instead of rebuilding
+        std::wstring seed;
+        std::vector<YouTubeEntry> entries;
+    };
+    std::shared_ptr<YouTubeHomeFetch> youtube_home_fetch_;
+    std::wstring youtube_home_error_;
+    bool youtube_home_startup_done_ = false;
+    bool youtube_home_exhausted_ = false;
     struct YouTubeDownloadState {
         std::mutex mutex;
         bool done = false;
