@@ -117,7 +117,7 @@ public:
     // scales it down). Null until apply_themed_icons has run.
     HICON tray_icon() const { return themed_icon_big_ ? themed_icon_big_ : themed_icon_small_; }
     const UiFonts& fonts() const { return fonts_; }
-    int dpi() const { return dpi_; }
+    int dpi() const { return ui_dpi(); }
     void on_font_scale_changed();
     void sync_timer_interval();
 
@@ -176,7 +176,12 @@ private:
     static LRESULT CALLBACK window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
     LRESULT handle(UINT msg, WPARAM wparam, LPARAM lparam);
 
-    int s(int logical) const { return MulDiv(logical, dpi_, 96); }
+    // Effective UI DPI: resolution-adaptive scale for geometry/fonts/children;
+    // dpi_ stays the real monitor DPI for native frame metrics. 0 keeps the
+    // explicit harness/fallback dpi_ baseline.
+    int ui_dpi() const { return ui_dpi_ > 0 ? ui_dpi_ : dpi_; }
+    int s(int logical) const { return MulDiv(logical, ui_dpi(), 96); }
+    void sync_ui_scale(const RECT* suggested, bool recenter);
     void recreate_fonts();
     void destroy_fonts();
     void layout();
@@ -323,6 +328,9 @@ private:
     HINSTANCE instance_ = nullptr;
     HWND hwnd_ = nullptr;
     int dpi_ = 96;
+    int ui_dpi_ = 0;
+    HMONITOR last_monitor_ = nullptr;
+    bool adjusting_window_ = false;
     int client_w_ = 0;
     int client_h_ = 0;
     int sidebar_w_logical_ = kSidebarDefaultLogical;

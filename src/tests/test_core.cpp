@@ -35,6 +35,7 @@
 #include "core/tags.h"
 #include "core/text_fold.h"
 #include "core/track.h"
+#include "core/ui_scale.h"
 #include "core/utf8.h"
 #include "platform/util.h"
 
@@ -3102,6 +3103,17 @@ void test_dev_identity()
     CHECK(std::wstring(lm_data_folder_name()) == L"LightMusic");
 }
 
+void test_ui_scale()
+{
+    CHECK(resolve_ui_dpi(96, 1920, 1040, 1120, 720) == 96);
+    CHECK(resolve_ui_dpi(96, 2560, 1400, 1120, 720) == 129);
+    CHECK(resolve_ui_dpi(96, 3840, 2120, 1120, 720) == 196);
+    CHECK(resolve_ui_dpi(144, 3840, 2120, 1120, 720) == 196);
+    CHECK(resolve_ui_dpi(240, 3840, 2120, 1120, 720) == 240);
+    CHECK(resolve_ui_dpi(96, 1366, 728, 1120, 720) == 88);
+    CHECK(resolve_ui_dpi(144, 0, 0, 1120, 720) == 144);
+}
+
 } // namespace
 
 void run_core_tests()
@@ -3123,4 +3135,5 @@ void run_core_tests()
     test_sections();
     test_library_sort();
     test_dev_identity();
+    test_ui_scale();
 }

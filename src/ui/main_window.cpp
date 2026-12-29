@@ -18,6 +18,7 @@
 #include "playlist_picker.h"
 #include "playlist_prompt.h"
 #include "sections.h"
+#include "ui_scale.h"
 #include "playlist_store.h"
 #include "radio_catalog.h"
 #include "scan.h"
@@ -251,8 +252,6 @@ void MainWindow::create(App* app, HINSTANCE instance)
     wc.lpszClassName = class_name();
     RegisterClassExW(&wc);
 
-    recreate_fonts();
-
     const DWORD style = WS_OVERLAPPEDWINDOW;
     const AppSettings& st = app_->settings();
     sidebar_w_logical_ =
@@ -260,31 +259,14 @@ void MainWindow::create(App* app, HINSTANCE instance)
     playlist_w_logical_ =
         std::clamp(st.playlist_sidebar_width, kPlaylistMinLogical, kPlaylistMaxLogical);
     const bool saved_pos = st.window_x != -32000 && st.window_y != -32000;
-    const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
-
-    // Custom caption: client area covers the whole window, so the outer size
-    // is the desired client size plus the in-client caption strip.
-    const int min_w_logical =
-        st.player_mode ? kLogicalPlayerMinWidth : kLogicalMinWidth;
-    const int min_h_logical =
-        st.player_mode ? kLogicalPlayerMinHeight : kLogicalMinHeight;
-    const int min_client_w = MulDiv(min_w_logical, dpi_, 96);
-    const int min_client_h = MulDiv(min_h_logical, dpi_, 96) + caption_h;
-
-    int outer_w = MulDiv(kLogicalDefaultWidth, dpi_, 96);
-    int outer_h = MulDiv(kLogicalDefaultHeight, dpi_, 96) + caption_h;
-    if (st.window_w > 0 && st.window_h > 0) {
-        outer_w = st.window_w;
-        outer_h = st.window_h;
-    }
-    outer_w = std::max<int>(outer_w, min_client_w);
-    outer_h = std::max<int>(outer_h, min_client_h);
 
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     HMONITOR mon = nullptr;
     if (saved_pos) {
-        RECT saved{ st.window_x, st.window_y, st.window_x + outer_w, st.window_y + outer_h };
+        RECT saved{ st.window_x, st.window_y,
+                    st.window_x + std::max(1, st.window_w),
+                    st.window_y + std::max(1, st.window_h) };
         mon = MonitorFromRect(&saved, MONITOR_DEFAULTTONULL);
     }
     if (mon) {
@@ -297,6 +279,28 @@ void MainWindow::create(App* app, HINSTANCE instance)
     }
     const int work_w = work.right - work.left;
     const int work_h = work.bottom - work.top;
+    ui_dpi_ = resolve_ui_dpi(dpi_, work_w, work_h, kLogicalDefaultWidth,
+                             kLogicalDefaultHeight);
+    recreate_fonts();
+
+    // Custom caption: client area covers the whole window, so the outer size
+    // is the desired client size plus the in-client caption strip.
+    const int caption_h = s(kCaptionLogicalHeight);
+    const int min_w_logical =
+        st.player_mode ? kLogicalPlayerMinWidth : kLogicalMinWidth;
+    const int min_h_logical =
+        st.player_mode ? kLogicalPlayerMinHeight : kLogicalMinHeight;
+    const int min_client_w = s(min_w_logical);
+    const int min_client_h = s(min_h_logical) + caption_h;
+
+    int outer_w = s(kLogicalDefaultWidth);
+    int outer_h = s(kLogicalDefaultHeight) + caption_h;
+    if (st.window_w > 0 && st.window_h > 0) {
+        outer_w = st.window_w;
+        outer_h = st.window_h;
+    }
+    outer_w = std::max<int>(outer_w, min_client_w);
+    outer_h = std::max<int>(outer_h, min_client_h);
     outer_w = std::min(outer_w, std::max<int>(work_w, min_client_w));
     outer_h = std::min(outer_h, std::max<int>(work_h, min_client_h));
 
@@ -314,34 +318,24 @@ void MainWindow::create(App* app, HINSTANCE instance)
         return;
     }
 
+    DragAcceptFiles(hwnd_, TRUE);
+    apply_rounded_corners(hwnd_);
     dpi_ = static_cast<int>(GetDpiForWindow(hwnd_));
     if (dpi_ <= 0)
         dpi_ = 96;
-    recreate_fonts();
-    DragAcceptFiles(hwnd_, TRUE);
-    apply_rounded_corners(hwnd_);
+    last_monitor_ = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    sync_ui_scale(nullptr, false);
     // Force a non-client recalculation now that the window exists so the
     // custom caption covers the whole outer window from the first frame.
     SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                      SWP_FRAMECHANGED);
-
-    RECT cr{};
-    GetClientRect(hwnd_, &cr);
-    client_w_ = cr.right - cr.left;
-    client_h_ = cr.bottom - cr.top;
-    track_list_.set_dpi(dpi_);
-    sidebar_.set_dpi(dpi_);
-    playlist_.set_dpi(dpi_);
-    transport_.set_dpi(dpi_);
-    layout();
-    apply_themed_icons(app_->theme());
     init_artwork_ready_callback();
 }
 
 void MainWindow::apply_themed_icons(const Theme& theme)
 {
-    const int toolbar_px = std::max(8, MulDiv(20, dpi_, 96));
+    const int toolbar_px = std::max(8, MulDiv(20, ui_dpi(), 96));
     const int small_px = std::max(16, static_cast<int>(GetSystemMetricsForDpi(SM_CXSMICON, static_cast<UINT>(dpi_))));
     const int big_px = std::max(32, static_cast<int>(GetSystemMetricsForDpi(SM_CXICON, static_cast<UINT>(dpi_))));
     // Windows can broadcast both ImmersiveColorSet and DWM colorization for
@@ -410,8 +404,8 @@ void MainWindow::destroy()
 
 void MainWindow::recreate_fonts()
 {
-    fonts_ = make_ui_fonts(dpi_, app_ ? app_->settings().zoom_percent : kZoomDefaultPercent);
-    caption_font_ = make_ui_font(12, 400, L"Segoe UI Variable Text", dpi_);
+    fonts_ = make_ui_fonts(ui_dpi(), app_ ? app_->settings().zoom_percent : kZoomDefaultPercent);
+    caption_font_ = make_ui_font(12, 400, L"Segoe UI Variable Text", ui_dpi());
 }
 
 void MainWindow::on_font_scale_changed()
@@ -548,10 +542,10 @@ void MainWindow::layout()
     rc_yt_songs_ = RECT{};
     rc_yt_playlists_ = RECT{};
     rc_options_ = RECT{};
-    const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
-    const int cap_btn_w = MulDiv(kCaptionButtonLogicalWidth, dpi_, 96);
-    const int icon_sz = MulDiv(kCaptionIconLogical, dpi_, 96);
-    const int icon_left = MulDiv(kCaptionIconLeftLogical, dpi_, 96);
+    const int caption_h = s(kCaptionLogicalHeight);
+    const int cap_btn_w = s(kCaptionButtonLogicalWidth);
+    const int icon_sz = s(kCaptionIconLogical);
+    const int icon_left = s(kCaptionIconLeftLogical);
     rc_caption_ = { 0, 0, W, caption_h };
     rc_caption_icon_ = { icon_left, (caption_h - icon_sz) / 2, icon_left + icon_sz,
                          (caption_h + icon_sz) / 2 };
@@ -572,7 +566,7 @@ void MainWindow::layout()
     rc_caption_mode_ = { switch_left, (caption_h - switch_h) / 2, switch_right,
                          (caption_h + switch_h) / 2 };
     const int cap_title_left =
-        rc_caption_icon_.right + MulDiv(kCaptionIconTitleGapLogical, dpi_, 96);
+        rc_caption_icon_.right + s(kCaptionIconTitleGapLogical);
     // Optional LightAPO chip in the caption bar, left of the Player/Library
     // switch (only when LightAPO is installed; hidden when the caption has
     // no room for it). The chip uses the switch font (fonts_.button). At
@@ -617,7 +611,7 @@ void MainWindow::layout()
     const int cap_title_right = std::max(
         static_cast<int>(cap_title_left),
         std::min(static_cast<int>(rc_caption_min_.left) -
-                     MulDiv(kCaptionTitleRightGapLogical, dpi_, 96),
+                     s(kCaptionTitleRightGapLogical),
                  caption_controls_left - s(12)));
     rc_caption_title_ = { cap_title_left, 0, std::max(cap_title_left, cap_title_right),
                           caption_h };
@@ -810,7 +804,7 @@ void MainWindow::layout()
 
     track_list_.set_fonts(fonts_);
     playlist_.set_fonts(fonts_);
-    sidebar_.set_font_scale(ui_font_scale_from_fonts(fonts_, dpi_));
+    sidebar_.set_font_scale(ui_font_scale_from_fonts(fonts_, ui_dpi()));
     sidebar_.set_bounds(rc_sidebar_);
     playlist_.set_full_mode(player);
     // Playlist columns share the first six visible_columns bits (same order
@@ -3542,7 +3536,7 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     const int dw = static_cast<int>(clip.right - clip.left);
     const int dh = static_cast<int>(clip.bottom - clip.top);
     Canvas canvas;
-    if (!canvas.begin(target, dw, dh, theme.bg, dpi_, clip.left, clip.top,
+    if (!canvas.begin(target, dw, dh, theme.bg, ui_dpi(), clip.left, clip.top,
                       dw == width && dh == height))
         return;
 
@@ -3918,7 +3912,7 @@ void MainWindow::activate_control(int id)
         };
         POINT pt{ rc_yt_toggle_.left, rc_yt_toggle_.bottom + s(4) };
         ClientToScreen(hwnd_, &pt);
-        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, pt, specs);
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), pt, specs);
         if (cmd == ID_YOUTUBE_SONGS || cmd == ID_YOUTUBE_PLAYLISTS) {
             app_->set_youtube_search_kind(cmd == ID_YOUTUBE_SONGS
                                               ? YouTubeSearchKind::Songs
@@ -4824,7 +4818,7 @@ void MainWindow::on_mouse_down(POINT pt)
     const int id = control_at(pt);
     if (id == ID_SPLITTER) {
         drag_ = DRAG_SPLITTER;
-        sidebar_start_logical_ = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, dpi_);
+        sidebar_start_logical_ = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, ui_dpi());
         drag_start_x_ = pt.x;
         SetCapture(hwnd_);
         hover_id_ = ID_SPLITTER;
@@ -4833,7 +4827,7 @@ void MainWindow::on_mouse_down(POINT pt)
     }
     if (id == ID_SPLITTER_RIGHT) {
         drag_ = DRAG_SPLITTER_RIGHT;
-        playlist_start_logical_ = MulDiv(rc_playlist_.right - rc_playlist_.left, 96, dpi_);
+        playlist_start_logical_ = MulDiv(rc_playlist_.right - rc_playlist_.left, 96, ui_dpi());
         drag_start_x_ = pt.x;
         SetCapture(hwnd_);
         hover_id_ = ID_SPLITTER_RIGHT;
@@ -5609,14 +5603,14 @@ void MainWindow::on_mouse_move(POINT pt)
 
     switch (drag_) {
     case DRAG_SPLITTER: {
-        const int delta_logical = MulDiv(pt.x - drag_start_x_, 96, dpi_);
+        const int delta_logical = MulDiv(pt.x - drag_start_x_, 96, ui_dpi());
         const int right_logical =
             (!app_->player_mode() && playlist_visible())
-                ? MulDiv(rc_playlist_.right - rc_playlist_.left, 96, dpi_)
+                ? MulDiv(rc_playlist_.right - rc_playlist_.left, 96, ui_dpi())
                 : 0;
         const int max_logical =
             std::max(kSidebarMinLogical,
-                     MulDiv(client_w_, 96, dpi_) - right_logical - kMainMinLogical);
+                     MulDiv(client_w_, 96, ui_dpi()) - right_logical - kMainMinLogical);
         const int next = std::clamp(sidebar_start_logical_ + delta_logical,
                                     kSidebarMinLogical,
                                     std::min(kSidebarMaxLogical, max_logical));
@@ -5643,12 +5637,12 @@ void MainWindow::on_mouse_move(POINT pt)
         return;
     }
     case DRAG_SPLITTER_RIGHT: {
-        const int delta_logical = -MulDiv(pt.x - drag_start_x_, 96, dpi_);
-        const int left_logical = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, dpi_);
+        const int delta_logical = -MulDiv(pt.x - drag_start_x_, 96, ui_dpi());
+        const int left_logical = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, ui_dpi());
         const int max_logical =
             std::min(kPlaylistMaxLogical,
                      std::max(kPlaylistMinLogical,
-                              MulDiv(client_w_, 96, dpi_) - left_logical - kMainMinLogical));
+                              MulDiv(client_w_, 96, ui_dpi()) - left_logical - kMainMinLogical));
         const int next = std::clamp(playlist_start_logical_ + delta_logical,
                                     kPlaylistMinLogical, max_logical);
         if (next != playlist_w_logical_) {
@@ -5908,14 +5902,14 @@ void MainWindow::on_mouse_up(POINT pt)
         } else if (finished == DRAG_SPLITTER) {
             // Apply the release position (coalesced drag steps may lag it by
             // up to one frame) before persisting.
-            const int delta_logical = MulDiv(pt.x - drag_start_x_, 96, dpi_);
+            const int delta_logical = MulDiv(pt.x - drag_start_x_, 96, ui_dpi());
             const int right_logical =
                 (!app_->player_mode() && playlist_visible())
-                    ? MulDiv(rc_playlist_.right - rc_playlist_.left, 96, dpi_)
+                    ? MulDiv(rc_playlist_.right - rc_playlist_.left, 96, ui_dpi())
                     : 0;
             const int max_logical =
                 std::max(kSidebarMinLogical,
-                         MulDiv(client_w_, 96, dpi_) - right_logical - kMainMinLogical);
+                         MulDiv(client_w_, 96, ui_dpi()) - right_logical - kMainMinLogical);
             const int next = std::clamp(sidebar_start_logical_ + delta_logical,
                                         kSidebarMinLogical,
                                         std::min(kSidebarMaxLogical, max_logical));
@@ -5929,12 +5923,12 @@ void MainWindow::on_mouse_up(POINT pt)
             last_splitter_layout_ms_ = 0;
             app_->set_sidebar_width(sidebar_w_logical_);
         } else if (finished == DRAG_SPLITTER_RIGHT) {
-            const int delta_logical = -MulDiv(pt.x - drag_start_x_, 96, dpi_);
-            const int left_logical = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, dpi_);
+            const int delta_logical = -MulDiv(pt.x - drag_start_x_, 96, ui_dpi());
+            const int left_logical = MulDiv(rc_sidebar_.right - rc_sidebar_.left, 96, ui_dpi());
             const int max_logical =
                 std::min(kPlaylistMaxLogical,
                          std::max(kPlaylistMinLogical,
-                                  MulDiv(client_w_, 96, dpi_) - left_logical - kMainMinLogical));
+                                  MulDiv(client_w_, 96, ui_dpi()) - left_logical - kMainMinLogical));
             const int next = std::clamp(playlist_start_logical_ + delta_logical,
                                         kPlaylistMinLogical, max_logical);
             if (next != playlist_w_logical_) {
@@ -6816,7 +6810,7 @@ void MainWindow::show_explorer_folder_menu(POINT screen_pt, int row)
                       { make_submenu_spec(L"Share",
                                           { { L"Copy Path", CMD_COPY_PATH },
                                             { L"Reveal in Explorer", CMD_REVEAL } }) });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_OPEN:
@@ -6865,7 +6859,7 @@ void MainWindow::show_radio_row_menu(POINT screen_pt, int row)
     append_menu_group(specs,
                       { make_submenu_spec(L"Share",
                                           { { L"Copy Stream URL", CMD_COPY_URL } }) });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
         app_->play_visible_row(row);
@@ -6967,7 +6961,7 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
         append_menu_group(specs, { make_submenu_spec(L"Share", std::move(share_items)) });
     }
 
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
         if (radio_track) {
@@ -7089,7 +7083,7 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
             append_menu_group(specs,
                               { make_submenu_spec(L"Share",
                                                   { { L"Copy Link", CMD_COPY_LINK } }) });
-            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
             switch (cmd) {
             case CMD_PLAY: {
                 const std::vector<int> selected = track_list_.selected_rows();
@@ -7150,7 +7144,7 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         append_menu_group(specs,
                           { make_submenu_spec(L"Share",
                                               { { L"Copy Link", CMD_COPY_LINK } }) });
-        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
         if (cmd == CMD_PLAY)
             app_->play_youtube_search_playlist(row);
         else if (cmd == CMD_ADD_QUEUE)
@@ -7236,7 +7230,7 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         append_menu_group(specs,
                           { { L"Remove from Playlist", CMD_REMOVE_FROM_PLAYLIST } });
 
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY: {
@@ -7424,7 +7418,7 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
         append_menu_group(specs, { make_submenu_spec(L"Share", std::move(share_items)) });
         append_menu_group(specs, { { L"Remove from Queue", CMD_REMOVE } });
     }
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY:
@@ -7520,7 +7514,7 @@ void MainWindow::show_autoplay_menu(POINT screen_pt, int row)
     append_menu_group(specs,
                       { make_submenu_spec(L"Share", { { L"Copy Link", CMD_COPY_LINK } }) });
     append_menu_group(specs, { { L"Remove from Recommended", CMD_DISCARD } });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY:
@@ -7578,7 +7572,7 @@ void MainWindow::show_column_menu(POINT screen_pt)
     specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
     specs.push_back({ L"Default sort order", CMD_DEFAULT_SORT });
 
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     if (cmd == CMD_DEFAULT_SORT)
         app_->reset_view_sort_default();
@@ -7626,7 +7620,7 @@ void MainWindow::show_playlist_column_menu(POINT screen_pt)
     specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
     specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
     specs.push_back({ L"Default order", CMD_DEFAULT_ORDER });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     if (cmd == CMD_DEFAULT_ORDER) {
         app_->reset_playlist_order();
         invalidate_playlist();
@@ -7693,7 +7687,7 @@ void MainWindow::show_youtube_column_menu(POINT screen_pt)
     specs.push_back({ L"", 0, true });
     specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
     specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     if (cmd == CMD_AUTOFIT) {
         const std::vector<int> widths = track_list_.auto_fit_widths(*app_, nullptr);
         if (playlist_search)
@@ -7753,7 +7747,7 @@ void MainWindow::show_radio_column_menu(POINT screen_pt)
     specs.push_back({ L"", 0, true });
     specs.push_back({ L"Auto-fit column widths", CMD_AUTOFIT });
     specs.push_back({ L"Default column widths", CMD_DEFAULT_WIDTHS });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     if (cmd == CMD_AUTOFIT) {
         app_->set_radio_column_widths(track_list_.auto_fit_widths(*app_, nullptr));
     } else if (cmd == CMD_DEFAULT_WIDTHS) {
@@ -7781,7 +7775,7 @@ void MainWindow::show_playlists_header_menu(POINT screen_pt)
         { L"New Playlist...", CMD_NEW },
         { L"Import M3U8...", CMD_IMPORT },
     };
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_NEW:
@@ -7869,7 +7863,7 @@ void MainWindow::show_youtube_add_menu(POINT screen_pt)
         { L"", 0, true },
         { L"Add Playlist by URL...", CMD_URL },
     };
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     if (cmd == CMD_NEW) {
         const int index = prompt_create_youtube_playlist();
         if (index >= 0)
@@ -7905,7 +7899,7 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
         append_menu_group(specs, { { L"Rename...", CMD_RENAME } });
         append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
     }
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
         // "Play" must play (like the saved-playlist and search-playlist
@@ -8014,7 +8008,7 @@ void MainWindow::open_playlist_picker(const Track& track, POINT screen_anchor,
     }
     PlaylistPickerResult result;
     const bool allow_new = data.source != PlaylistChoiceSource::Radio;
-    if (!pick_playlists(hwnd_, app_->theme(), dpi_, L"Add to playlist", items, allow_new,
+    if (!pick_playlists(hwnd_, app_->theme(), ui_dpi(), L"Add to playlist", items, allow_new,
                         screen_anchor, open_above_right, result)) {
         return;
     }
@@ -8056,7 +8050,7 @@ void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
         append_menu_group(specs, { { L"Rename...", CMD_RENAME }, { L"Duplicate", CMD_DUPLICATE } });
         append_menu_group(specs, { { L"Delete", CMD_DELETE } });
     }
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY:
@@ -8108,7 +8102,7 @@ void MainWindow::show_sidebar_playlist_multi_menu(POINT screen_pt, bool youtube,
     const std::vector<ThemedMenuSpec> specs = {
         { label, CMD_DELETE },
     };
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
     if (cmd == CMD_DELETE)
         confirm_delete_sidebar_playlists(youtube, targets);
 }
@@ -8132,7 +8126,7 @@ void MainWindow::show_recent_search_menu(POINT screen_pt, int source, size_t ind
     append_menu_group(specs,
                       { { L"Refresh", CMD_REFRESH }, { L"Rename...", CMD_RENAME } });
     append_menu_group(specs, { { L"Remove", CMD_REMOVE } });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(),
                                      screen_pt, specs);
     switch (cmd) {
     case CMD_PLAY:
@@ -8198,7 +8192,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         append_menu_group(specs,
                           { make_submenu_spec(L"Share",
                                               { { L"Copy Stream URL", CMD_COPY_URL } }) });
-        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(),
                                          screen_pt, specs);
         if (cmd == CMD_PLAY)
             app_->play_radio_station_group(static_cast<int>(hit.root));
@@ -8219,7 +8213,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         const std::vector<ThemedMenuSpec> specs = {
             { L"Play", CMD_PLAY },
         };
-        if (show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt,
+        if (show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt,
                              specs) == CMD_PLAY) {
             app_->open_user_radios();
             app_->play_liked_radios();
@@ -8236,7 +8230,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
             { L"Play", CMD_PLAY },
             { L"Add to Queue", CMD_ADD_QUEUE },
         };
-        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+        const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(),
                                          screen_pt, specs);
         if (cmd == CMD_PLAY) {
             TabViewMemory origin;
@@ -8275,7 +8269,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
                 { L"Collapse All", CMD_COLLAPSE_ALL },
                 { L"Expand All", CMD_EXPAND_ALL },
             };
-            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(),
                                              screen_pt, specs);
             if (cmd == CMD_COLLAPSE_ALL)
                 sidebar_.set_tree_expanded(tree, false);
@@ -8330,7 +8324,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
                 { L"Play " + count + L" Folders", CMD_PLAY_SELECTED },
                 { L"Add to Queue", CMD_QUEUE_SELECTED },
             };
-            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_,
+            const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(),
                                              screen_pt, specs);
             if (cmd == CMD_PLAY_SELECTED) {
                 std::vector<Track> tracks = tracks_for_sidebar_folders(folders);
@@ -8377,7 +8371,7 @@ void MainWindow::show_sidebar_menu(POINT screen_pt, const SidebarHit& hit)
         };
     }
 
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY_FOLDER:
@@ -8442,7 +8436,7 @@ void MainWindow::show_smart_group_menu(POINT screen_pt, SmartGroupKind kind,
         append_menu_group(specs,
                           { make_submenu_spec(L"Share",
                                               { { L"Reveal in Explorer", CMD_REVEAL } }) });
-    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, dpi_, screen_pt, specs);
+    const int cmd = show_themed_menu(hwnd_, app_->theme(), fonts_, ui_dpi(), screen_pt, specs);
 
     switch (cmd) {
     case CMD_PLAY:
@@ -8617,32 +8611,83 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     return IDC_ARROW;
 }
 
-void MainWindow::on_dpi_changed(int dpi, const RECT* suggested)
+void MainWindow::sync_ui_scale(const RECT* suggested, bool recenter)
 {
-    dpi_ = dpi > 0 ? dpi : 96;
+    if (!hwnd_)
+        return;
+    const int window_dpi = static_cast<int>(GetDpiForWindow(hwnd_));
+    if (window_dpi > 0)
+        dpi_ = window_dpi;
+    const HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+    RECT work{};
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    if (monitor) {
+        MONITORINFO mi{};
+        mi.cbSize = sizeof(mi);
+        if (GetMonitorInfoW(monitor, &mi))
+            work = mi.rcWork;
+    }
+    const int work_w = work.right - work.left;
+    const int work_h = work.bottom - work.top;
+    const int old_ui = ui_dpi();
+    const int new_ui = resolve_ui_dpi(dpi_, work_w, work_h, kLogicalDefaultWidth,
+                                      kLogicalDefaultHeight);
+    const bool scale_changed = new_ui != old_ui;
+    ui_dpi_ = new_ui;
+    last_monitor_ = monitor;
     recreate_fonts();
     apply_themed_icons(app_->theme());
     if (app_)
         app_->update_tray_icon();
-    track_list_.set_dpi(dpi_);
-    sidebar_.set_dpi(dpi_);
-    playlist_.set_dpi(dpi_);
-    transport_.set_dpi(dpi_);
-    if (suggested && hwnd_) {
-        SetWindowPos(hwnd_, nullptr, suggested->left, suggested->top,
-                     suggested->right - suggested->left, suggested->bottom - suggested->top,
-                     SWP_NOZORDER | SWP_NOACTIVATE);
+    track_list_.set_dpi(ui_dpi());
+    sidebar_.set_dpi(ui_dpi());
+    playlist_.set_dpi(ui_dpi());
+    transport_.set_dpi(ui_dpi());
+
+    if (!IsZoomed(hwnd_) && !IsIconic(hwnd_)) {
+        RECT current{};
+        GetWindowRect(hwnd_, &current);
+        int w = current.right - current.left;
+        int h = current.bottom - current.top;
+        int x = suggested ? suggested->left : current.left;
+        int y = suggested ? suggested->top : current.top;
+        if (scale_changed && old_ui > 0) {
+            w = MulDiv(w, new_ui, old_ui);
+            h = MulDiv(h, new_ui, old_ui);
+        }
+        const bool player = app_ && app_->player_mode();
+        const int min_w = s(player ? kLogicalPlayerMinWidth : kLogicalMinWidth);
+        const int min_h = s(player ? kLogicalPlayerMinHeight : kLogicalMinHeight) +
+                          s(kCaptionLogicalHeight);
+        w = std::max(w, min_w);
+        h = std::max(h, min_h);
+        w = std::min(w, std::max(work_w, min_w));
+        h = std::min(h, std::max(work_h, min_h));
+        if (recenter) {
+            x = work.left + (work_w - w) / 2;
+            y = work.top + (work_h - h) / 2;
+        }
+        x = std::clamp<int>(x, work.left, std::max<int>(work.left, work.right - w));
+        y = std::clamp<int>(y, work.top, std::max<int>(work.top, work.bottom - h));
+        adjusting_window_ = true;
+        SetWindowPos(hwnd_, nullptr, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE);
+        adjusting_window_ = false;
     }
-    if (hwnd_) {
-        RECT cr{};
-        GetClientRect(hwnd_, &cr);
-        client_w_ = cr.right - cr.left;
-        client_h_ = cr.bottom - cr.top;
-    }
+    RECT cr{};
+    GetClientRect(hwnd_, &cr);
+    client_w_ = cr.right - cr.left;
+    client_h_ = cr.bottom - cr.top;
     layout();
     invalidate_all();
-    if (hwnd_ && IsWindowVisible(hwnd_))
+    if (IsWindowVisible(hwnd_))
         UpdateWindow(hwnd_);
+}
+
+void MainWindow::on_dpi_changed(int dpi, const RECT* suggested)
+{
+    if (dpi > 0)
+        dpi_ = dpi;
+    sync_ui_scale(suggested, false);
 }
 
 // ---------------------------------------------------------------------------
@@ -8725,7 +8770,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         if (!IsZoomed(hwnd_)) {
             RECT cr{};
             GetClientRect(hwnd_, &cr);
-            const int border = MulDiv(kCaptionResizeLogical, dpi_, 96);
+            const int border = s(kCaptionResizeLogical);
             const bool left = pt.x < border;
             const bool right = pt.x >= cr.right - border;
             const bool top = pt.y < border;
@@ -8771,7 +8816,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_GETMINMAXINFO: {
         auto* info = reinterpret_cast<MINMAXINFO*>(lparam);
         const bool player = app_ && app_->player_mode();
-        const int caption_h = MulDiv(kCaptionLogicalHeight, dpi_, 96);
+        const int caption_h = s(kCaptionLogicalHeight);
         info->ptMinTrackSize.x = s(player ? kLogicalPlayerMinWidth : kLogicalMinWidth);
         info->ptMinTrackSize.y =
             s(player ? kLogicalPlayerMinHeight : kLogicalMinHeight) + caption_h;
@@ -8784,7 +8829,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_MEASUREITEM:
     case WM_DRAWITEM:
         if (app_ && themed_menu_handle_message(hwnd_, msg, wparam, lparam, app_->theme(), fonts_,
-                                               dpi_))
+                                               ui_dpi()))
             return TRUE;
         break;
 
@@ -9027,7 +9072,23 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             app_->request_quit();
         return 0;
 
+    case WM_MOVE:
+        if (!adjusting_window_ && last_monitor_ && hwnd_) {
+            const HMONITOR monitor = MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST);
+            if (monitor && monitor != last_monitor_)
+                sync_ui_scale(nullptr, false);
+        }
+        return 0;
+
+    case WM_DISPLAYCHANGE:
+        sync_ui_scale(nullptr, true);
+        return 0;
+
     case WM_SETTINGCHANGE:
+        if (lparam && lstrcmpiW(reinterpret_cast<LPCWSTR>(lparam), L"WorkArea") == 0) {
+            sync_ui_scale(nullptr, false);
+            return 0;
+        }
         // Windows uses different setting names for a manually selected
         // accent and an accent derived from the desktop wallpaper. Reload on
         // the broadcast and let App discard it when the effective theme did
