@@ -10575,9 +10575,9 @@ void App::poll_lightlink_commands(uint64_t now_ms)
 {
     if (!lightlink_ready_)
         return;
-    // At rest there is nothing time-sensitive to drain; poll half as often.
-    const uint64_t interval_ms =
-        player_.info_fast().state == PlayerState::Playing ? 250u : 500u;
+    // Poll on every 100 ms UI tick so hub controls (sliders, transport) act
+    // without the old 250-500 ms lag; draining an empty command folder is cheap.
+    const uint64_t interval_ms = 100u;
     if (last_lightlink_poll_ms_ != 0 && now_ms - last_lightlink_poll_ms_ < interval_ms)
         return;
     last_lightlink_poll_ms_ = now_ms;
@@ -10588,7 +10588,9 @@ void App::publish_lightlink_state(uint64_t now_ms)
 {
     if (!lightlink_ready_)
         return;
-    if (last_lightlink_publish_ms_ != 0 && now_ms - last_lightlink_publish_ms_ < 500u)
+    // lightlink_publish() is change-gated internally; 200 ms keeps the hub
+    // replica in step with commands without spamming the state file.
+    if (last_lightlink_publish_ms_ != 0 && now_ms - last_lightlink_publish_ms_ < 200u)
         return;
     last_lightlink_publish_ms_ = now_ms;
 
