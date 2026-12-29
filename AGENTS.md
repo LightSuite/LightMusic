@@ -3,6 +3,12 @@
 Extends global (`~/.config/opencode/AGENTS.md`) and workspace (`windows_tools/AGENTS.md`).
 Read `docs/agents/memory.md` first and update it at task close.
 
+## UI look (mandatory)
+
+**UI look**: read `windows_tools/UI-STANDARD.md` before any UI edit; it overrides older style wording.
+Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in code, delete the line if already fixed, fix only when that view is in scope):
+- Orange brand accent is intentional; everything else follows the standard.
+
 ## Purpose and architecture
 
 - Native portable Win32 C++17 music player: WASAPI output, static decoders, no admin;

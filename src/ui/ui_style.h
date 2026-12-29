@@ -75,6 +75,7 @@ inline double ui_font_scale_from_fonts(const UiFonts& fonts, int dpi)
 // Native Fluent icon glyphs (identical code points in Segoe MDL2 Assets).
 namespace glyph {
 inline constexpr wchar_t kAdd[] = L"\uE710";
+inline constexpr wchar_t kAddTo[] = L"\uECC8";
 inline constexpr wchar_t kCancel[] = L"\uE711";
 inline constexpr wchar_t kSearch[] = L"\uE721";
 inline constexpr wchar_t kRefresh[] = L"\uE72C";

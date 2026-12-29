@@ -833,10 +833,54 @@ bool dialog_prompt(HWND owner, const Theme& theme, const std::wstring& title,
     return true;
 }
 
+namespace {
+
+// Resolved at runtime: ComCtl32 v6 (Common Controls manifest dependency) exports
+// TaskDialogIndirect; without v6 (tests exe, stripped hosts) the themed dialog
+// component below stays as the fallback.
+using TaskDialogIndirectFn = HRESULT(WINAPI*)(const TASKDIALOGCONFIG*, int*, int*, BOOL*);
+
+TaskDialogIndirectFn task_dialog_indirect()
+{
+    static TaskDialogIndirectFn fn = []() -> TaskDialogIndirectFn {
+        HMODULE module = GetModuleHandleW(L"comctl32.dll");
+        if (!module)
+            module = LoadLibraryW(L"comctl32.dll");
+        if (!module)
+            return nullptr;
+        return reinterpret_cast<TaskDialogIndirectFn>(
+            reinterpret_cast<void*>(GetProcAddress(module, "TaskDialogIndirect")));
+    }();
+    return fn;
+}
+
+} // namespace
+
 bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title,
                     const std::wstring& message, const std::wstring& action_label,
                     bool destructive)
 {
+    const std::wstring action = action_label.empty() ? L"Delete" : action_label;
+    if (TaskDialogIndirectFn task_dialog = task_dialog_indirect()) {
+        const TASKDIALOG_BUTTON buttons[] = {
+            { IDOK, action.c_str() },
+            { IDCANCEL, L"Cancel" },
+        };
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof(config);
+        config.hwndParent = owner && IsWindow(owner) ? owner : nullptr;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = title.c_str();
+        config.pszMainInstruction = title.c_str();
+        config.pszContent = message.c_str();
+        config.pszMainIcon = destructive ? TD_WARNING_ICON : TD_INFORMATION_ICON;
+        config.cButtons = static_cast<UINT>(std::size(buttons));
+        config.pButtons = buttons;
+        config.nDefaultButton = destructive ? IDCANCEL : IDOK;
+        int pressed = IDCANCEL;
+        if (SUCCEEDED(task_dialog(&config, &pressed, nullptr, nullptr)))
+            return pressed == IDOK;
+    }
     ModalState state;
     state.owner = owner && IsWindow(owner) ? owner : nullptr;
     state.theme = theme;
@@ -844,7 +888,7 @@ bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title,
     state.kind = ModalKind::Confirm;
     state.title = title;
     state.label = message;
-    state.action_label = action_label.empty() ? L"Delete" : action_label;
+    state.action_label = action;
     state.destructive = destructive;
     return run_modal(state);
 }
@@ -852,6 +896,24 @@ bool dialog_confirm(HWND owner, const Theme& theme, const std::wstring& title,
 void dialog_alert(HWND owner, const Theme& theme, const std::wstring& title,
                   const std::wstring& message)
 {
+    if (TaskDialogIndirectFn task_dialog = task_dialog_indirect()) {
+        const TASKDIALOG_BUTTON buttons[] = {
+            { IDOK, L"Close" },
+        };
+        TASKDIALOGCONFIG config{};
+        config.cbSize = sizeof(config);
+        config.hwndParent = owner && IsWindow(owner) ? owner : nullptr;
+        config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW;
+        config.pszWindowTitle = title.c_str();
+        config.pszMainInstruction = title.c_str();
+        config.pszContent = message.c_str();
+        config.pszMainIcon = TD_ERROR_ICON;
+        config.cButtons = static_cast<UINT>(std::size(buttons));
+        config.pButtons = buttons;
+        config.nDefaultButton = IDOK;
+        if (SUCCEEDED(task_dialog(&config, nullptr, nullptr, nullptr)))
+            return;
+    }
     ModalState state;
     state.owner = owner && IsWindow(owner) ? owner : nullptr;
     state.theme = theme;

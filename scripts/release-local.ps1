@@ -20,10 +20,12 @@ function Log-Step([string]$Message) {
 # sync at release time so it never drifts and blocks a tag build.
 $ManifestPath = Join-Path $Root "src\app.manifest"
 $Manifest = Get-Content $ManifestPath -Raw
-$ManifestUpdated = [regex]::Replace(
+# Replace only the top-level assemblyIdentity (count 1); dependency manifests
+# such as Microsoft.Windows.Common-Controls 6.0.0.0 must keep their version.
+$ManifestUpdated = ([regex]'(assemblyIdentity[^>]*?version=")[^"]+(")').Replace(
     $Manifest,
-    '(assemblyIdentity[^>]*?version=")[^"]+(")',
-    '${1}' + $Version + '.0${2}')
+    '${1}' + $Version + '.0${2}',
+    1)
 if ($ManifestUpdated -ne $Manifest) {
     [System.IO.File]::WriteAllText($ManifestPath, $ManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
     Log-Step "Synced app.manifest version to $Version.0"
@@ -31,10 +33,10 @@ if ($ManifestUpdated -ne $Manifest) {
 $SetupManifestPath = Join-Path $Root "src\setup\setup.manifest"
 if (Test-Path $SetupManifestPath) {
     $SetupManifest = Get-Content $SetupManifestPath -Raw
-    $SetupManifestUpdated = [regex]::Replace(
+    $SetupManifestUpdated = ([regex]'(assemblyIdentity[^>]*?version=")[^"]+(")').Replace(
         $SetupManifest,
-        '(assemblyIdentity[^>]*?version=")[^"]+(")',
-        '${1}' + $Version + '.0${2}')
+        '${1}' + $Version + '.0${2}',
+        1)
     if ($SetupManifestUpdated -ne $SetupManifest) {
         [System.IO.File]::WriteAllText($SetupManifestPath, $SetupManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
         Log-Step "Synced setup.manifest version to $Version.0"

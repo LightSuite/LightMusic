@@ -21,37 +21,6 @@ void paint_queue_bars(Canvas& canvas, const Theme& theme, const RECT& area, int 
     paint_eq_bars(canvas, theme, area, phase);
 }
 
-// Add-to-queue glyph: list lines with an arrow, intentionally distinct from
-// the transport panel's queue glyph. Drawn in a 20x20 logical box inside the
-// button rect so the ink stays 20px logical (canvas.s scales with DPI).
-void paint_add_to_queue_icon(Canvas& canvas, COLORREF color, const RECT& button)
-{
-    const int size = std::min(canvas.s(20), static_cast<int>(
-                                               std::min(button.right - button.left,
-                                                        button.bottom - button.top)));
-    if (size <= 0)
-        return;
-    const int left = (button.left + button.right - size) / 2;
-    const int top = (button.top + button.bottom - size) / 2;
-    auto X = [&](int logical) { return left + MulDiv(logical, size, 20); };
-    auto Y = [&](int logical) { return top + MulDiv(logical, size, 20); };
-    const int stroke = std::max(1, MulDiv(2, size, 20));
-    auto hline = [&](int x0, int x1, int y) {
-        canvas.fill_rect(X(x0), Y(y) - stroke / 2, X(x1), Y(y) + stroke / 2 + (stroke & 1),
-                         color);
-    };
-    hline(1, 11, 4);
-    hline(1, 7, 10);
-    hline(1, 11, 16);
-    hline(8, 16, 10);
-    // Arrow head pointing right at x=14..19.
-    for (int dy = -4; dy <= 4; ++dy) {
-        const int len = 4 - std::abs(dy);
-        canvas.fill_rect(X(15), Y(10 + dy) - stroke / 2, X(15 + len + 1),
-                         Y(10 + dy) + stroke / 2 + (stroke & 1), color);
-    }
-}
-
 } // namespace
 
 void PlaylistSidebar::set_dpi(int dpi)
@@ -1497,16 +1466,10 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 blend_color(theme.card, theme.text, theme.dark ? 0.10 : 0.05);
             canvas.ring(mark.left, mark.top, mark.right, mark.bottom, std::max(1, sz / 2),
                         std::max(1, canvas.s(1)), edge, fill);
-            if (add_to_queue) {
-                const int inset = std::max(2, MulDiv(5, sz, 20));
-                const RECT icon{ mark.left + inset, mark.top + inset,
-                                 mark.right - inset, mark.bottom - inset };
-                paint_add_to_queue_icon(canvas, hovered ? theme.text : theme.text2, icon);
-            } else {
-                RECT ir = mark;
-                ir.top += canvas.s(1);
-                canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
-            }
+            RECT ir = mark;
+            ir.top += canvas.s(1);
+            canvas.text(fonts.icons_small, add_to_queue ? glyph::kAddTo : glyph::kAdd, ir,
+                        DT_CENTER, add_to_queue && hovered ? theme.text : theme.text2);
         }
     };
 

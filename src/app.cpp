@@ -1800,18 +1800,6 @@ void App::add_folder_dialog()
             }
         }
         dialog->Release();
-    } else {
-        BROWSEINFOW info{};
-        info.hwndOwner = owner;
-        info.lpszTitle = L"Add music folder";
-        info.ulFlags = BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE;
-        PIDLIST_ABSOLUTE pidl = SHBrowseForFolderW(&info);
-        if (pidl) {
-            wchar_t path[MAX_PATH] = {};
-            if (SHGetPathFromIDListW(pidl, path) && path[0])
-                picked.emplace_back(path);
-            CoTaskMemFree(pidl);
-        }
     }
 
     bool added = false;
