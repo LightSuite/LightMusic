@@ -1387,7 +1387,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                                             : theme.bg;
         if (enabled && (clear_pressed || clear_hover)) {
             canvas.round_fill(clear_rect_.left, clear_rect_.top, clear_rect_.right,
-                              clear_rect_.bottom, S(6), fill);
+                              clear_rect_.bottom, S(ui_metrics::kRadiusHover), fill);
         }
         canvas.text(fonts.button, L"Clear", clear_rect_, DT_CENTER,
                     enabled ? (clear_hover ? theme.text : theme.accent) : style_disabled(theme));
@@ -1443,7 +1443,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
         if (b.right <= b.left || b.bottom <= b.top)
             return;
         if (hovered)
-            canvas.round_fill(b.left, b.top, b.right, b.bottom, S(ui_metrics::kRadiusSmall),
+            canvas.round_fill(b.left, b.top, b.right, b.bottom, S(ui_metrics::kRadiusHover),
                               style_selected_focus_card(theme));
         // Same 20px circular mark style/size as the main track list's Liked
         // widget (accent circle + check; ring circle + plus/queue-add).

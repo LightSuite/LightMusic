@@ -1867,11 +1867,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                              const UiFont& right_font, bool marked) {
         const int section_bg_right = need_scrollbar_ ? r.right - S(6) : r.right;
         if (marked)
-            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom, S(6),
-                              style_current_side(theme));
+            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom,
+                              S(ui_metrics::kRadiusHover), style_current_side(theme));
         else if (hot)
-            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom, S(6),
-                              style_hover_fill(theme));
+            canvas.round_fill(r.left, r.top, section_bg_right, r.bottom,
+                              S(ui_metrics::kRadiusHover), style_hover_fill(theme));
         if (has_chevron) {
             RECT ch{ r.left + S(4), r.top, r.left + S(24), r.bottom };
             canvas.text(fonts.icons_small,
@@ -1885,8 +1885,8 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
             const int mid = (r.top + r.bottom) / 2;
             RECT btn{ r.right - S(28), mid - S(12), r.right - S(4), mid + S(12) };
             if (right_hot)
-                canvas.round_fill(btn.left, btn.top, btn.right, btn.bottom, S(6),
-                                  style_hover_fill(theme));
+                canvas.round_fill(btn.left, btn.top, btn.right, btn.bottom,
+                                  S(ui_metrics::kRadiusHover), style_hover_fill(theme));
             // The +/× glyph ink sits ~1px high in its em box: nudge the
             // glyph (not the button fill) down onto the header line.
             RECT glyph{ btn.left, btn.top + S(1), btn.right, btn.bottom + S(1) };
@@ -1928,14 +1928,14 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
     auto paint_row_state = [&](const RECT& r, int bg_right, bool selected, bool hot, bool marked,
                                int rail_inset) {
         if (selected) {
-            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                              style_selected_side(theme));
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                              S(ui_metrics::kRadiusHover), style_selected_side(theme));
         } else if (marked) {
-            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                              style_current_side(theme));
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                              S(ui_metrics::kRadiusHover), style_current_side(theme));
         } else if (hot) {
-            canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                              style_hover_fill(theme));
+            canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                              S(ui_metrics::kRadiusHover), style_hover_fill(theme));
         }
         if (marked) {
             canvas.round_fill(r.left + S(3), r.top + S(rail_inset), r.left + S(6),
@@ -1978,11 +1978,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                 radio_group_expanded_[static_cast<size_t>(row.fav_group)];
             const bool marked = origin_here;
             if (marked)
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_current_side(theme));
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                                  S(ui_metrics::kRadiusHover), style_current_side(theme));
             else if (header_hot)
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                                  S(ui_metrics::kRadiusHover), style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,
@@ -2009,11 +2009,11 @@ void SourceSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& fon
                                                        : favs_liquid_expanded_;
             const bool marked = origin_here;
             if (marked)
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_current_side(theme));
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                                  S(ui_metrics::kRadiusHover), style_current_side(theme));
             else if (header_hot)
-                canvas.round_fill(r.left, r.top, bg_right, r.bottom, S(6),
-                                  style_hover_fill(theme));
+                canvas.round_fill(r.left, r.top, bg_right, r.bottom,
+                                  S(ui_metrics::kRadiusHover), style_hover_fill(theme));
             RECT ch{ r.left + S(20), r.top, r.left + S(40), r.bottom };
             canvas.text(fonts.icons_small,
                         expanded ? glyph::kChevronDown : glyph::kChevronRight, ch,

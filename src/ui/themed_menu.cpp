@@ -177,8 +177,10 @@ bool themed_menu_handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpara
             const bool selected = (dis->itemState & ODS_SELECTED) != 0;
             const bool disabled = (dis->itemState & (ODS_DISABLED | ODS_GRAYED)) != 0;
             if (selected) {
-                canvas.round_fill(CS(4), CS(2), std::max(CS(4), w - CS(4)),
-                                  std::max(CS(2), h - CS(2)), CS(6), style_hover_fill(theme));
+                // Full row height like LightExplorer/Windows hover, with only the
+                // slight 4 px contour curve (no vertical inset/pill look).
+                canvas.round_fill(CS(4), 0, std::max(CS(4), w - CS(4)), h,
+                                  CS(ui_metrics::kRadiusHover), style_hover_fill(theme));
             }
             const COLORREF fg = disabled ? style_disabled(theme) : theme.text;
             if ((dis->itemState & ODS_CHECKED) != 0) {

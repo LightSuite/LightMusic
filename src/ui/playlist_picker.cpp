@@ -324,7 +324,8 @@ void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
     if (state->allow_new && state->rc_new.bottom > state->rc_new.top) {
         if (state->hover_id == 1)
             canvas.round_fill(state->rc_new.left, state->rc_new.top, state->rc_new.right,
-                              state->rc_new.bottom, P(7), style_hover_fill(theme));
+                              state->rc_new.bottom, P(ui_metrics::kRadiusHover),
+                              style_hover_fill(theme));
         RECT plus{ state->rc_new.left + P(8), state->rc_new.top,
                    state->rc_new.left + P(30), state->rc_new.bottom };
         canvas.text(fonts.icons, glyph::kAdd, plus, DT_CENTER, theme.accent);
@@ -346,8 +347,9 @@ void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
         const int row_hit = 100 + static_cast<int>(&row - state->rows.data());
         const bool hot = state->hover_id == row_hit;
         if (hot)
-            canvas.round_fill(row.rect.left, row.rect.top + P(2), row.rect.right,
-                              row.rect.bottom - P(2), P(8), style_hover_card(theme));
+            canvas.round_fill(row.rect.left, row.rect.top + P(3), row.rect.right,
+                              row.rect.bottom - P(3), P(ui_metrics::kRadiusHover),
+                              style_hover_card(theme));
         const int icon_sz = P(36);
         const int icon_left = row.rect.left + P(8);
         const int icon_top = row.rect.top + (row.rect.bottom - row.rect.top - icon_sz) / 2;

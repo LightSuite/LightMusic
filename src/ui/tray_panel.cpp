@@ -540,13 +540,15 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
         const bool hot = st.hover == kHitShuffle && st.pressed != kHitShuffle;
         const bool down = st.pressed == kHitShuffle;
         if (on) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8),
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
                          down ? style_accent_pressed(theme)
                               : hot ? style_accent_hover(theme) : theme.accent);
         } else if (hot) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8), style_hover_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+                         style_hover_fill(theme));
         } else if (down) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8), style_press_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+                         style_press_fill(theme));
         }
         c.text(fonts.icons, glyph::kShuffle, r, DT_CENTER, on ? theme.on_accent : theme.text2);
     }
@@ -559,13 +561,15 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
         const bool open = st.volume_popover_open;
         if (open) {
             // Active while its popover is open, like a toggled transport button.
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8),
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
                          down ? style_accent_pressed(theme)
                               : hot ? style_accent_hover(theme) : theme.accent);
         } else if (hot) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8), style_hover_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+                         style_hover_fill(theme));
         } else if (down) {
-            c.round_fill(r.left, r.top, r.right, r.bottom, S(8), style_press_fill(theme));
+            c.round_fill(r.left, r.top, r.right, r.bottom, S(ui_metrics::kRadiusHover),
+                         style_press_fill(theme));
         }
         const COLORREF glyph_color =
             (open || down) ? theme.on_accent : (muted ? theme.text2 : theme.text);
@@ -577,8 +581,8 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
     {
         const RECT r = shifted(st, st.rc_rows[0]);
         if (st.hover == kRowOpen) {
-            c.round_fill(r.left, r.top + S(1), r.right, r.bottom - S(1), S(6),
-                         style_hover_card(theme));
+            c.round_fill(r.left, r.top + S(3), r.right, r.bottom - S(3),
+                         S(ui_metrics::kRadiusHover), style_hover_card(theme));
         }
         c.text(fonts.icons, L"\uE8A7",
                RECT{ st.content_left, r.top, st.content_left + S(24), r.bottom }, DT_LEFT,

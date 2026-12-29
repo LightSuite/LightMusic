@@ -38,8 +38,8 @@ inline void paint_row_background(Canvas& canvas, const Theme& theme, int left, i
         has_fill = true;
     }
     if (has_fill || always_fill) {
-        canvas.round_fill(left, top + canvas.s(1), right, bottom - canvas.s(1), canvas.s(6),
-                          fill);
+        canvas.round_fill(left, top + canvas.s(1), right, bottom - canvas.s(1),
+                          canvas.s(ui_metrics::kRadiusHover), fill);
     }
     if (state.current) {
         canvas.fill_rect(left + canvas.s(3), top + canvas.s(6), left + canvas.s(3) + canvas.s(2),

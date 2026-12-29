@@ -116,8 +116,11 @@ inline constexpr int kSpaceXSmall = 4;
 inline constexpr int kSpaceSmall = 8;
 inline constexpr int kSpaceMedium = 12;
 inline constexpr int kSpaceLarge = 16;
-inline constexpr int kRadiusSmall = 6;
-inline constexpr int kRadiusControl = 8;
+// Windows 11 / LightExplorer hover contour: subtly curved (4 px), never
+// pill-like, shared by every hover/selection/control surface.
+inline constexpr int kRadiusHover = 2;
+inline constexpr int kRadiusSmall = 4;
+inline constexpr int kRadiusControl = 4;
 inline constexpr int kRadiusChip = 14;
 inline constexpr int kRadiusRound = 16;
 inline constexpr int kSegmentPad = 3;
