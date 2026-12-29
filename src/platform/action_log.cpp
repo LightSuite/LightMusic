@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 
@@ -10,6 +11,9 @@
 namespace {
 
 std::mutex g_log_mutex;
+std::atomic<bool> g_startup_trace{ false };
+LARGE_INTEGER g_startup_qpc{};
+LARGE_INTEGER g_startup_freq{};
 
 std::wstring log_path()
 {
@@ -67,4 +71,29 @@ void lm_log(const wchar_t* category, const std::wstring& message)
         fputws(line.c_str(), f);
         fclose(f);
     }
+}
+
+void lm_startup_trace_enable(bool enabled)
+{
+    if (!enabled)
+        return;
+    QueryPerformanceFrequency(&g_startup_freq);
+    QueryPerformanceCounter(&g_startup_qpc);
+    g_startup_trace.store(true);
+}
+
+void lm_startup_mark(const wchar_t* stage)
+{
+    if (!g_startup_trace.load())
+        return;
+    LARGE_INTEGER now{};
+    QueryPerformanceCounter(&now);
+    double ms = 0.0;
+    if (g_startup_freq.QuadPart > 0) {
+        ms = static_cast<double>(now.QuadPart - g_startup_qpc.QuadPart) * 1000.0 /
+             static_cast<double>(g_startup_freq.QuadPart);
+    }
+    wchar_t buf[64];
+    swprintf(buf, 64, L"+%.1fms ", ms);
+    lm_log(L"startup", std::wstring(buf) + (stage ? stage : L""));
 }

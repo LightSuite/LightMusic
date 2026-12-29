@@ -719,9 +719,11 @@ LRESULT CALLBACK volume_wheel_hook_proc(int code, WPARAM wparam, LPARAM lparam)
 
 bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
 {
+    lm_startup_mark(L"init begin");
     instance_ = instance;
     silent_ = start_silent;
     youtube_cleanup_temp();
+    lm_startup_mark(L"youtube_cleanup_temp done");
 
     theme_ = load_theme();
 
@@ -758,6 +760,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
         save_settings_now();
     }
     text_set_numbered_first(settings_.sort_numbered_first);
+    lm_startup_mark(L"init: settings+theme loaded");
 
     // Show cached tracks immediately, keeping entries that still live under a
     // configured root (re-mapping their root id) or that are persisted imported
@@ -790,6 +793,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
             state->done = true;
         }).detach();
     }
+    lm_startup_mark(L"init: library cache loaded");
 
     // Fresh profile (no store file yet): seed the curated default playlists
     // shipped with the app alongside the built-in Liked Songs.
@@ -956,21 +960,26 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     player_.set_fade_ms(settings_.fade_enabled ? settings_.fade_seconds * 1000 : 0);
     volume_before_mute_ = settings_.volume > 0 ? settings_.volume : kVolumeDefault;
 
+    lm_startup_mark(L"init: playlists+youtube+session restored");
     build_radio_catalog_tracks();
     if (settings_.explorer_view)
         reset_explorer_location();
     recompute_view();
+    lm_startup_mark(L"init: view recomputed");
     lightapo_ = lightapo_query();
     // DEV runs beside the installed app: LightLink state/commands are shared
     // under one key, so a DEV instance must not publish or consume them.
     lightlink_ready_ = !lm_dev_mode() && lightlink_init("music") != 0;
+    lm_startup_mark(L"init: lightapo+lightlink");
 
     main_window_.create(this, instance_);
     if (!main_window_.hwnd())
         return false;
+    lm_startup_mark(L"init: window created");
     apply_window_theme(main_window_.hwnd(), theme_);
     apply_rounded_corners(main_window_.hwnd());
     main_window_.on_view_changed(false, true);
+    lm_startup_mark(L"init: window view applied");
 
     apply_tray_visibility();
     if (settings_.shortcut_start_menu)
@@ -1054,12 +1063,16 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
 
+    lm_startup_mark(L"init: tray+shell+hotkeys+timer done");
     if (!settings_.library_roots.empty() || !settings_.imported_files.empty())
         rescan();
+    lm_startup_mark(L"init: rescan kicked");
 
     if (!start_minimized && !silent_)
         main_window_.show(settings_.window_maximized);
+    lm_startup_mark(L"init: window show returned");
     update_taskbar_buttons(true);
+    lm_startup_mark(L"init: taskbar buttons updated");
     return true;
 }
 
@@ -10217,6 +10230,11 @@ void App::refresh_lightapo(bool force)
 
 void App::on_timer()
 {
+    static bool first_tick = true;
+    if (first_tick) {
+        first_tick = false;
+        lm_startup_mark(L"first WM_TIMER tick");
+    }
     if (!initialized_ || quitting_)
         return;
     const uint64_t now_ms = GetTickCount64();

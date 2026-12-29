@@ -123,6 +123,14 @@ bool apply_rounded_corners(HWND hwnd)
     return dwm_set(hwnd, 33, 2);
 }
 
+bool apply_window_cloak(HWND hwnd, bool cloaked)
+{
+    if (!hwnd)
+        return false;
+    /* 13 = DWMWA_CLOAK: DWM skips compositing while the first frame paints. */
+    return dwm_set(hwnd, 13, cloaked ? 1u : 0u);
+}
+
 void apply_window_theme(HWND hwnd, const Theme& theme)
 {
     if (!hwnd)

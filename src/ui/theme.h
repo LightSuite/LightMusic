@@ -32,6 +32,8 @@ void apply_window_theme(HWND hwnd, const Theme& theme);
 // Requests DWM rounded corners (Win11); false when unsupported/failed, so
 // borderless popups can fall back to a rounded window region.
 bool apply_rounded_corners(HWND hwnd);
+// Keeps the window out of DWM composition until its first frame is painted.
+bool apply_window_cloak(HWND hwnd, bool cloaked);
 
 // Linear mix: t = 0 returns a, t = 1 returns b.
 COLORREF blend_color(COLORREF a, COLORREF b, double t);

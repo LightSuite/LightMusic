@@ -442,12 +442,22 @@ void MainWindow::show(bool maximized)
 {
     if (!hwnd_)
         return;
+    lm_startup_mark(L"show: before Invalidate/ShowWindow");
+    // Cold start: the window must not be composited until its first frame is
+    // painted. Cloak it in DWM while ShowWindow/UpdateWindow synchronously
+    // paint the full theme UI, then reveal the already-rendered frame.
+    // Reopening an already-visible window skips the cloak to avoid flicker.
+    const bool cloaked = !IsWindowVisible(hwnd_) && apply_window_cloak(hwnd_, true);
     InvalidateRect(hwnd_, nullptr, FALSE);
     if (IsIconic(hwnd_))
         ShowWindow(hwnd_, SW_RESTORE);
     else
         ShowWindow(hwnd_, maximized ? SW_SHOWMAXIMIZED : SW_SHOW);
+    lm_startup_mark(L"show: ShowWindow returned");
     UpdateWindow(hwnd_);
+    lm_startup_mark(L"show: UpdateWindow returned");
+    if (cloaked)
+        apply_window_cloak(hwnd_, false);
     SetForegroundWindow(hwnd_);
 }
 
@@ -8834,6 +8844,9 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         break;
 
     case WM_PAINT: {
+        static bool first_paint = true;
+        if (first_paint)
+            lm_startup_mark(L"WM_PAINT first enter");
         PAINTSTRUCT ps{};
         HDC dc = BeginPaint(hwnd_, &ps);
         RECT rect{};
@@ -8843,6 +8856,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             dirty = rect;
         paint(dc, rect.right - rect.left, rect.bottom - rect.top, dirty);
         EndPaint(hwnd_, &ps);
+        if (first_paint) {
+            first_paint = false;
+            lm_startup_mark(L"WM_PAINT first done");
+        }
         return 0;
     }
 

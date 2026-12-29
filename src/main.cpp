@@ -75,8 +75,12 @@ bool exe_name_is_dev()
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
 {
+    if (wcsstr(GetCommandLineW(), L"--startup-trace"))
+        lm_startup_trace_enable(true);
+    lm_startup_mark(L"wWinMain entry");
     enable_per_monitor_dpi();
     ComScope com;
+    lm_startup_mark(L"com+cmdline pending");
 
     bool start_minimized = false;
     bool start_silent = false;
@@ -179,6 +183,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         return 0;
     }
 
+    lm_startup_mark(L"single-instance checked");
     if (!text_init()) {
         MessageBoxW(nullptr, L"LightMusic could not initialize DirectWrite text rendering.",
                     L"LightMusic", MB_ICONERROR | MB_OK);
@@ -193,7 +198,9 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     {
         App app;
         lm_log(L"app", L"started");
+        lm_startup_mark(L"text_init done, App::init next");
         if (app.init(instance, start_minimized, start_silent)) {
+            lm_startup_mark(L"App::init returned, entering message loop");
             if (!open_paths.empty())
                 app.open_external_paths(open_paths);
             MSG msg{};
