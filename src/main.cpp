@@ -149,6 +149,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         const UINT show_message = app_show_main_message();
         HWND existing = FindWindowW(MainWindow::class_name(), nullptr);
+        // The first instance owns the mutex from process start, before its main
+        // window exists. A quick second launch (double-click or file open while
+        // the app is still starting) must wait briefly for that window instead
+        // of dropping the show/open-paths message and exiting silently.
+        if (!existing && (!start_silent || !open_paths.empty())) {
+            for (int attempt = 0; attempt < 100 && !existing; ++attempt) {
+                Sleep(40);
+                existing = FindWindowW(MainWindow::class_name(), nullptr);
+            }
+        }
         if (existing) {
             DWORD existing_pid = 0;
             GetWindowThreadProcessId(existing, &existing_pid);

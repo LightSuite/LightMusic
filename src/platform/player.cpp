@@ -227,6 +227,7 @@ struct Player::Impl {
     bool suspended_ = false;
     double suspended_position_ = 0.0;
     uint64_t paused_since_ms_ = 0;
+    int device_recoveries_ = 0; // consecutive reopen attempts for one play request
 
     uint64_t soft_frames_for(int ms) const
     {
@@ -260,14 +261,18 @@ struct Player::Impl {
                 lk.unlock();
 
                 std::wstring err;
+                device_recoveries_ = 0;
                 bool ok = start_playback(path, err, info);
                 lm_log(L"player", std::wstring(ok ? L"open ok " : L"open FAIL ") +
                                      log_path_of(path) +
                                      (ok ? std::wstring() : L" err=" + err));
 
                 lk.lock();
-                // Only the still-current request may publish its result.
-                if (play_req_id_ == my_id) {
+                // Only the still-current request may publish its result and
+                // start playback: a timed-out or superseded open that finishes
+                // late must be closed instead of playing under the new state.
+                const bool still_wanted = play_req_id_ == my_id;
+                if (still_wanted) {
                     play_ok_ = ok;
                     play_error_ = err;
                     play_done_id_ = my_id;
@@ -275,8 +280,18 @@ struct Player::Impl {
                 }
                 cv_.notify_all();
                 lk.unlock();
-                if (ok)
+                if (ok && still_wanted) {
                     run_playback();
+                } else if (ok) {
+                    release_playback();
+                    clear_source(true);
+                    lk.lock();
+                    state_ = PlayerState::Stopped;
+                    position_ = 0.0;
+                    error_.clear();
+                    ++error_seq_;
+                    lk.unlock();
+                }
                 lk.lock();
                 continue;
             }
@@ -771,6 +786,52 @@ struct Player::Impl {
             abort_playback(L"Audio playback error");
     }
 
+    // Default output changes (headphones/Bluetooth/USB) invalidate the active
+    // WASAPI client. Reopen the output on the new default device and resume at
+    // the same position instead of surfacing an error that makes App skip the
+    // track. Bounded per play request so a flapping endpoint still terminates.
+    bool try_recover_output()
+    {
+        if (device_recoveries_ >= 4 || current_path_.empty())
+            return false;
+        ++device_recoveries_;
+        double resume_sec = 0.0;
+        bool was_paused = false;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            resume_sec = position_ > 0.0 ? position_ : 0.0;
+            if (duration_ > 0.0 && resume_sec > duration_)
+                resume_sec = duration_;
+            was_paused = state_ == PlayerState::Paused;
+            pending_pause_ = was_paused;
+        }
+        const std::wstring path = current_path_;
+        const DecoderOpenInfo info = current_info_;
+        std::wstring err;
+        if (!start_playback(path, err, info))
+            return false;
+        if (resume_sec > 0.0 && decoder_ && !decoder_->seek(resume_sec))
+            return false;
+        clear_source();
+        base_sec_ = resume_sec;
+        written_frames_ = 0;
+        fade_frames_ = 0;
+        soft_lin_ = 0.0f;
+        soft_target_ = was_paused ? 0.0f : 1.0f;
+        std::lock_guard<std::mutex> lk(m_);
+        if (state_ != PlayerState::Stopped)
+            position_ = resume_sec;
+        return true;
+    }
+
+    bool handle_device_error(HRESULT hr)
+    {
+        if (hr == AUDCLNT_E_DEVICE_INVALIDATED && try_recover_output())
+            return true;
+        fail_device(hr);
+        return false;
+    }
+
     void run_playback()
     {
         for (;;) {
@@ -864,6 +925,7 @@ struct Player::Impl {
                 if (st == PlayerState::Playing) {
                     suspended_ = false;
                     paused_since_ms_ = 0;
+                    device_recoveries_ = 0;
                     const double resume_sec = suspended_position_;
                     suspended_position_ = 0.0;
                     std::wstring reopen_err;
@@ -893,8 +955,10 @@ struct Player::Impl {
                 }
                 if (st == PlayerState::Stopped)
                     return;
+                // Wait for resume/seek/stop/new play instead of polling: the
+                // suspended pause state must not wake the worker periodically.
                 std::unique_lock<std::mutex> lk(m_);
-                cv_.wait_for(lk, std::chrono::milliseconds(40), [this]() {
+                cv_.wait(lk, [this]() {
                     return quit_ || req_play_pending_ || req_stop_ || req_seek_ ||
                            state_ == PlayerState::Playing;
                 });
@@ -1002,7 +1066,8 @@ struct Player::Impl {
                 UINT32 pad = 0;
                 HRESULT hr = client_->GetCurrentPadding(&pad);
                 if (FAILED(hr)) {
-                    fail_device(hr);
+                    if (handle_device_error(hr))
+                        continue;
                     return;
                 }
                 UINT32 avail = buffer_frames_ > pad ? buffer_frames_ - pad : 0;
@@ -1010,14 +1075,16 @@ struct Player::Impl {
                     BYTE* dev = nullptr;
                     hr = render_->GetBuffer(avail, &dev);
                     if (FAILED(hr)) {
-                        fail_device(hr);
+                        if (handle_device_error(hr))
+                            continue;
                         return;
                     }
                     size_t bytes_per_frame = static_cast<size_t>(out_channels_) * (out_is_float_ ? 4u : out_bits_ / 8u);
                     std::memset(dev, 0, static_cast<size_t>(avail) * bytes_per_frame);
                     hr = render_->ReleaseBuffer(avail, 0);
                     if (FAILED(hr)) {
-                        fail_device(hr);
+                        if (handle_device_error(hr))
+                            continue;
                         return;
                     }
                 }
@@ -1033,7 +1100,8 @@ struct Player::Impl {
                     UINT32 pad = 0;
                     HRESULT hr = client_->GetCurrentPadding(&pad);
                     if (FAILED(hr)) {
-                        fail_device(hr);
+                        if (handle_device_error(hr))
+                            continue;
                         return;
                     }
                     if (pad == 0) {
@@ -1059,7 +1127,8 @@ struct Player::Impl {
             UINT32 pad = 0;
             HRESULT hr = client_->GetCurrentPadding(&pad);
             if (FAILED(hr)) {
-                fail_device(hr);
+                if (handle_device_error(hr))
+                    continue;
                 return;
             }
             UINT32 avail = buffer_frames_ > pad ? buffer_frames_ - pad : 0;
@@ -1083,7 +1152,8 @@ struct Player::Impl {
             BYTE* dev = nullptr;
             hr = render_->GetBuffer(produced, &dev);
             if (FAILED(hr)) {
-                fail_device(hr);
+                if (handle_device_error(hr))
+                    continue;
                 return;
             }
             const float target = target_vol * target_gain_mult;
@@ -1203,7 +1273,8 @@ struct Player::Impl {
             fade_frames_ += produced;
             hr = render_->ReleaseBuffer(produced, 0);
             if (FAILED(hr)) {
-                fail_device(hr);
+                if (handle_device_error(hr))
+                    continue;
                 return;
             }
             written_frames_ += produced;
@@ -1301,6 +1372,12 @@ bool Player::play_file_sync(const std::wstring& path, std::wstring& error, uint6
                             });
     }
     if (!impl_->play_done_ || impl_->play_done_id_ != my_id) {
+        // Abandon the request so a slow open that lands after this failure
+        // cannot start playing behind the caller's back.
+        if (!impl_->quit_ && impl_->play_req_id_ == my_id) {
+            impl_->req_play_pending_ = false;
+            ++impl_->play_req_id_;
+        }
         error = impl_->quit_ ? L"Player is shutting down" : L"Timed out opening audio file";
         return false;
     }
@@ -1378,20 +1455,26 @@ void Player::async_open_loop()
 
 void Player::pause()
 {
-    std::lock_guard<std::mutex> lk(impl_->m_);
-    if (impl_->state_ == PlayerState::Playing)
-        impl_->state_ = PlayerState::Paused;
-    // Sticky: if an async open is in flight, the fresh file starts paused.
-    impl_->pending_pause_ = true;
+    {
+        std::lock_guard<std::mutex> lk(impl_->m_);
+        if (impl_->state_ == PlayerState::Playing)
+            impl_->state_ = PlayerState::Paused;
+        // Sticky: if an async open is in flight, the fresh file starts paused.
+        impl_->pending_pause_ = true;
+    }
+    impl_->cv_.notify_all();
     lm_log(L"player", L"pause");
 }
 
 void Player::resume()
 {
-    std::lock_guard<std::mutex> lk(impl_->m_);
-    impl_->pending_pause_ = false;
-    if (impl_->state_ == PlayerState::Paused)
-        impl_->state_ = PlayerState::Playing;
+    {
+        std::lock_guard<std::mutex> lk(impl_->m_);
+        impl_->pending_pause_ = false;
+        if (impl_->state_ == PlayerState::Paused)
+            impl_->state_ = PlayerState::Playing;
+    }
+    impl_->cv_.notify_all();
     lm_log(L"player", L"resume");
 }
 
