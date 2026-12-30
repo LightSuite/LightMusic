@@ -777,6 +777,7 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
         autoplay_seed == synced_autoplay_seed_ &&
         autoplay_collapsed == synced_autoplay_collapsed_)
         return;
+    const size_t prev_autoplay_n = synced_autoplay_count_;
     synced_ = true;
     synced_revision_ = revision;
     synced_count_ = n;
@@ -902,6 +903,25 @@ void PlaylistSidebar::sync_rows(const QueueRowModel& model, uint64_t revision)
             row.autoplay_index = static_cast<int>(i);
             display_rows_.push_back(std::move(row));
         }
+    // When recommendations first arrive while the recommended header is
+    // already visible at the bottom of the sidebar, reveal the first row so
+    // the section never looks empty below its header.
+    if (prev_autoplay_n == 0 && autoplay_n > 0 && !autoplay_collapsed) {
+        int header_display = -1;
+        for (size_t i = 0; i < display_rows_.size(); ++i) {
+            if (display_rows_[i].autoplay_header) {
+                header_display = static_cast<int>(i);
+                break;
+            }
+        }
+        const int visible = visible_rows();
+        const int first_rec = header_display + 1;
+        if (visible > 0 && header_display >= first_row_ &&
+            header_display < first_row_ + visible && first_rec >= first_row_ + visible &&
+            first_rec < static_cast<int>(display_rows_.size())) {
+            first_row_ = first_rec - (visible - 1);
+        }
+    }
     first_row_ = std::clamp(first_row_, 0, max_first_row(n));
 }
 
@@ -1525,10 +1545,14 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 RECT tr{ text_left, y0 + S(8), text_right, mid + S(3) };
                 RECT sr{ text_left, mid - S(1), text_right, y1 - S(7) };
                 if (!narrow && tr.right > tr.left) {
+                    const std::wstring seed = model.autoplay_seed_title();
+                    const std::wstring sub =
+                        on ? (seed.empty() ? L"Plays when your queue ends"
+                                           : L"Based on " + seed)
+                           : L"Autoplay is off";
                     canvas.text(fonts.body_strong, L"Recommended for you", tr,
                                 DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
-                    canvas.text(fonts.small,
-                                on ? L"Plays when your queue ends" : L"Autoplay is off", sr,
+                    canvas.text(fonts.small, sub, sr,
                                 DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text2);
                 }
                 paint_switch(canvas, theme, autoplay_switch_rect_, on, true);

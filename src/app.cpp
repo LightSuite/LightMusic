@@ -9115,8 +9115,6 @@ void App::maybe_start_autoplay_prefetch(bool force)
     // never run the legacy per-track RD autoplay on top of it.
     if (queue_origin_is_youtube_home())
         return;
-    if (queue_.repeat() != RepeatMode::Off)
-        return;
     // Timer-driven generation only while actually playing/paused; the
     // natural queue end (force) is already stopped by definition.
     if (!force && player_.info_fast().state == PlayerState::Stopped)

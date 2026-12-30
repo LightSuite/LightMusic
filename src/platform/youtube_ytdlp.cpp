@@ -2207,18 +2207,43 @@ bool search_youtube_songs(const std::wstring& query,
         return false;
     }
     // Direct Innertube fast path (with continuation paging); yt-dlp below
-    // remains the fallback for any direct failure.
+    // remains the fallback for any direct failure. The search list standard
+    // is 25 rows per load: a single Innertube page often returns fewer
+    // (~17-19), so keep pulling continuation pages until the page is topped
+    // up to 25 (or the continuation runs out).
     {
         const std::wstring token_in = continuation_io ? *continuation_io : std::wstring();
         std::vector<DirectHit> hits;
-        std::wstring tok;
+        std::wstring token = token_in;
         std::wstring derr;
-        if (direct_youtube_search(query, false, token_in, hits, tok, derr)) {
+        const size_t target = token_in.empty()
+                                  ? static_cast<size_t>(std::max(1, end_index))
+                                  : size_t{25};
+        std::unordered_set<std::wstring> seen;
+        bool first_page_ok = false;
+        while (true) {
+            std::vector<DirectHit> page;
+            std::wstring next_token;
+            if (!direct_youtube_search(query, false, token, page, next_token, derr)) {
+                if (!first_page_ok)
+                    break;
+                break; // keep gathered rows; continuation stays for retry
+            }
+            first_page_ok = true;
+            for (DirectHit& hit : page) {
+                if (seen.insert(hit.id).second)
+                    hits.push_back(std::move(hit));
+            }
+            token = next_token;
+            if (hits.size() >= target || token.empty())
+                break;
+        }
+        if (first_page_ok) {
             for (const DirectHit& hit : hits)
                 results_out.push_back(YouTubeEntry{ hit.id, hit.title, hit.channel,
                                                     hit.duration_sec });
             if (continuation_io)
-                *continuation_io = tok;
+                *continuation_io = token;
             return true;
         }
         if (continuation_io)
@@ -2274,16 +2299,38 @@ bool search_youtube_playlists(const std::wstring& query,
     {
         const std::wstring token_in = continuation_io ? *continuation_io : std::wstring();
         std::vector<DirectHit> hits;
-        std::wstring tok;
+        std::wstring token = token_in;
         std::wstring derr;
-        if (direct_youtube_search(query, true, token_in, hits, tok, derr)) {
+        const size_t target = token_in.empty()
+                                  ? static_cast<size_t>(std::max(1, end_index))
+                                  : size_t{25};
+        std::unordered_set<std::wstring> seen;
+        bool first_page_ok = false;
+        while (true) {
+            std::vector<DirectHit> page;
+            std::wstring next_token;
+            if (!direct_youtube_search(query, true, token, page, next_token, derr)) {
+                if (!first_page_ok)
+                    break;
+                break; // keep gathered rows; continuation stays for retry
+            }
+            first_page_ok = true;
+            for (DirectHit& hit : page) {
+                if (seen.insert(hit.id).second)
+                    hits.push_back(std::move(hit));
+            }
+            token = next_token;
+            if (hits.size() >= target || token.empty())
+                break;
+        }
+        if (first_page_ok) {
             for (const DirectHit& hit : hits) {
                 results_out.push_back(YouTubeSearchResult{
                     hit.id, hit.title, hit.channel,
                     L"https://www.youtube.com/playlist?list=" + hit.id });
             }
             if (continuation_io)
-                *continuation_io = tok;
+                *continuation_io = token;
             return true;
         }
         if (continuation_io)
