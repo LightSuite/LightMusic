@@ -75,5 +75,4 @@ bool apply_profile_bundle(const ProfileBundle& bundle, const std::wstring& app_d
                           const KnownFolders& known, ProfileApplyResult& result,
                           std::wstring& error);
 
-std::wstring format_profile_apply_summary(const ProfileApplyResult& result, int scanned_tracks,
-                                          int scan_ms);
+

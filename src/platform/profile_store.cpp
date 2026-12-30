@@ -628,31 +628,4 @@ bool apply_profile_bundle(const ProfileBundle& bundle, const std::wstring& app_d
     return true;
 }
 
-std::wstring format_profile_apply_summary(const ProfileApplyResult& result, int scanned_tracks,
-                                          int scan_ms)
-{
-    wchar_t buf[512];
-    swprintf(buf, 512,
-             L"Profile imported.\r\n\r\n"
-             L"Applied: %d library roots (%d remapped), %d loose files, %d playlists, %d radio favorites, "
-             L"%d YouTube playlists (%d items).\r\n"
-             L"Ignored missing local paths: %d (%d missing roots, %d missing playlist entries).\r\n"
-             L"Library scan: %d tracks in %d ms.",
-             result.roots_applied, result.roots_remapped, result.imported_files_applied,
-             result.playlists_imported, result.user_radios, result.youtube_playlists,
-             result.youtube_entries, result.ignored_missing, result.roots_missing,
-             result.playlist_entries_missing, scanned_tracks, scan_ms);
-    std::wstring text = buf;
-    if (!result.missing_roots.empty()) {
-        text += L"\r\n\r\nUnresolved library roots (kept in profile-import-meta.txt):";
-        const size_t listed = std::min<size_t>(result.missing_roots.size(), 8);
-        for (size_t i = 0; i < listed; ++i)
-            text += L"\r\n• " + result.missing_roots[i];
-        if (result.missing_roots.size() > listed)
-            text += L"\r\n• +" + std::to_wstring(result.missing_roots.size() - listed) + L" more";
-        text += L"\r\nRe-add or re-link these folders from the library roots controls.";
-    }
-    if (!result.backup_dir.empty())
-        text += L"\r\n\r\nBackup: " + result.backup_dir;
-    return text;
-}
+

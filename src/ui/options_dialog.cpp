@@ -190,7 +190,8 @@ struct OptionsState {
     ProfileBundle pending_bundle;
     std::wstring pending_source_path;
     int profile_spin = 0;
-    int profile_hover_button = 0; // 1 = secondary/left (Export/Discard), 2 = primary/right (Import)
+    int profile_hover_button = 0; // 1 = secondary/left (Export/Discard), 2 = primary/right (Import/Apply)
+    bool skip_commit_on_close = false; // Apply already staged the imported profile
     std::array<bool, kAssocCount> assoc{};
     bool shortcut_start = false;
     bool shortcut_desktop = false;
@@ -658,20 +659,28 @@ void layout_dialog(OptionsState* state)
 
     auto add_profile_row = [&](int card_index, int col_x, int& y) {
         const int idx = push_row(card_index, col_x, y, RowKind::Profile, R_PROFILE,
-                                 L"Profile export / import", L"", true, 84);
+                                 L"Profile export / import", L"", true, 100);
         Row& r = state->rows[static_cast<size_t>(idx)];
         const int lx = inner_left(col_x);
         const int ir = inner_right(col_x);
-        r.label_rect = { lx, r.hit.top + S(4), ir, r.hit.top + S(22) };
-        r.desc_rect = { lx, r.hit.top + S(22), ir, r.hit.top + S(39) };
-        r.value_rect = { lx, r.hit.top + S(39), ir, r.hit.top + S(55) };
-        const int bw = S(84);
-        const int bh = S(26);
-        const int top = r.hit.top + S(56);
-        r.action_rect = { ir - bw, top, ir, top + bh };
-        r.secondary_rect = { ir - bw * 2 - S(6), top, ir - bw - S(6), top + bh };
-        const int progress_right = r.secondary_rect.left - S(10);
-        r.progress_rect = { lx, top + S(10), progress_right, top + S(14) };
+        r.label_rect = { lx, r.hit.top + S(7), ir, r.hit.top + S(26) };
+        r.desc_rect = { lx, r.hit.top + S(27), ir, r.hit.top + S(44) };
+        r.value_rect = { lx, r.hit.top + S(44), ir, r.hit.top + S(60) };
+        const int bh = S(28);
+        const int top = r.hit.top + S(66);
+        const int export_w = static_cast<int>(text_measure(state->fonts.button, L"Export...").cx);
+        const int discard_w = static_cast<int>(text_measure(state->fonts.button, L"Discard").cx);
+        const int import_w = static_cast<int>(text_measure(state->fonts.button, L"Import...").cx);
+        const int apply_w = static_cast<int>(text_measure(state->fonts.button, L"Apply").cx);
+        const int bw_secondary = std::max(S(88), std::max(export_w, discard_w) + S(26));
+        const int bw_primary = std::max(S(88), std::max(import_w, apply_w) + S(26));
+        r.action_rect = { ir - bw_primary, top, ir, top + bh };
+        r.secondary_rect = { r.action_rect.left - S(8) - bw_secondary, top,
+                             r.action_rect.left - S(8), top + bh };
+        const int progress_right = r.secondary_rect.left - S(12);
+        const int progress_h = S(4);
+        const int progress_top = top + (bh - progress_h) / 2;
+        r.progress_rect = { lx, progress_top, progress_right, progress_top + progress_h };
     };
 
     // Left column: Playback, Appearance, System.
@@ -790,6 +799,9 @@ void layout_dialog(OptionsState* state)
     }
 }
 
+int profile_button_at(const OptionsState* state, POINT pt);
+void request_close(OptionsState* state);
+
 int row_at_point(const OptionsState* state, POINT pt)
 {
     for (const Row& row : state->rows) {
@@ -817,6 +829,11 @@ int row_at_point(const OptionsState* state, POINT pt)
             continue; // edit child or its frame handles the click
         if (row.kind == RowKind::Update) {
             if (update_button_enabled(state) && point_in(row.action_rect, pt))
+                return row.id;
+            continue;
+        }
+        if (row.kind == RowKind::Profile) {
+            if (profile_button_at(state, pt) != 0)
                 return row.id;
             continue;
         }
@@ -1209,12 +1226,12 @@ void cancel_update_on_close(OptionsState* state)
 
 std::wstring profile_idle_status()
 {
-    return L"Export or import settings, playlists, radio, YouTube, history and seeds.";
+    return L"Export or import your profile.";
 }
 
 std::wstring profile_idle_detail()
 {
-    return L"Excludes caches, artwork, logs, downloads and network state.";
+    return L"Settings, playlists, radio, YouTube and history.";
 }
 
 bool profile_busy(const OptionsState* state)
@@ -1311,8 +1328,8 @@ void sync_profile_from_job(OptionsState* state)
             state->profile_phase = ProfilePhase::Pending;
             state->pending_bundle = std::move(bundle);
             state->pending_source_path = source;
-            state->profile_status = L"Pending: " + preview.summary_line;
-            state->profile_detail = preview.detail_line;
+            state->profile_status = L"Ready: " + preview.summary_line;
+            state->profile_detail = L"Press Apply to import \u00b7 Discard cancels";
         } else {
             state->profile_phase = ProfilePhase::Error;
             state->profile_status = error.empty() ? L"Profile import failed." : error;
@@ -1451,8 +1468,27 @@ void handle_profile_action(OptionsState* state, POINT pt)
         else
             start_profile_export(state);
     } else if (button == 2) {
-        if (state->profile_phase != ProfilePhase::Pending)
+        if (state->profile_phase == ProfilePhase::Pending) {
+            // Explicit confirm (standard): stage the import and close Options right away so the
+            // main window applies and reflects the imported profile immediately.
+            if (state->import_out) {
+                resolve_staged_import_on_close(true, state->pending_bundle,
+                                               state->pending_source_path, false,
+                                               *state->import_out);
+            }
+            state->skip_commit_on_close = true;
+            state->profile_phase = ProfilePhase::Done;
+            state->profile_status = L"Applying profile...";
+            state->profile_detail = L"Imported settings are being applied.";
+            state->pending_bundle = ProfileBundle{};
+            state->pending_source_path.clear();
+            if (state->hwnd) {
+                InvalidateRect(state->hwnd, nullptr, FALSE);
+                request_close(state);
+            }
+        } else {
             start_profile_import(state);
+        }
     }
 }
 
@@ -1534,8 +1570,9 @@ void paint_dialog(OptionsState* state, HDC dc)
             const bool busy = phase == ProfilePhase::Busy;
             const bool pending = phase == ProfilePhase::Pending;
             const std::wstring secondary_label = pending ? L"Discard" : L"Export...";
+            const std::wstring primary_label = pending ? L"Apply" : L"Import...";
             const bool secondary_enabled = !busy;
-            const bool primary_enabled = !busy && !pending;
+            const bool primary_enabled = !busy;
             auto paint_action = [&](const RECT& rect, const std::wstring& label, bool primary,
                                     bool enabled, bool hot) {
                 if (!enabled) {
@@ -1553,7 +1590,7 @@ void paint_dialog(OptionsState* state, HDC dc)
             const bool hot_sec = secondary_enabled && state->profile_hover_button == 1;
             const bool hot_pri = primary_enabled && state->profile_hover_button == 2;
             paint_action(row.secondary_rect, secondary_label, false, secondary_enabled, hot_sec);
-            paint_action(row.action_rect, L"Import...", true, primary_enabled, hot_pri);
+            paint_action(row.action_rect, primary_label, true, primary_enabled, hot_pri);
             if (busy && row.progress_rect.right > row.progress_rect.left) {
                 const int radius = S(2);
                 canvas.round_fill(row.progress_rect.left, row.progress_rect.top,
@@ -1749,13 +1786,11 @@ void destroy_profile_session(OptionsState* state)
 {
     if (state->hwnd)
         KillTimer(state->hwnd, kProfileTimerId);
-    if (state->import_out && state->profile_phase == ProfilePhase::Pending) {
-        resolve_staged_import_on_close(true, state->pending_bundle, state->pending_source_path,
-                                       false, *state->import_out);
-        state->profile_phase = ProfilePhase::Idle;
-        state->pending_bundle = ProfileBundle{};
-        state->pending_source_path.clear();
-    }
+    // Closing Options without pressing Apply discards a previewed profile (standard
+    // confirmation); only the explicit Apply button stages the import.
+    state->profile_phase = ProfilePhase::Idle;
+    state->pending_bundle = ProfileBundle{};
+    state->pending_source_path.clear();
     state->profile_job.reset();
 }
 
@@ -2092,7 +2127,7 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         }
         return 0;
     case WM_CLOSE:
-        if (commit_edits(state, true))
+        if (!state->skip_commit_on_close && commit_edits(state, true))
             notify_changed(state);
         cancel_update_on_close(state);
         destroy_profile_session(state);

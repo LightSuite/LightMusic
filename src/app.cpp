@@ -1745,11 +1745,9 @@ void App::finish_profile_import_summary()
     main_window_.invalidate_header();
     main_window_.invalidate_transport();
     _heapmin();
-    if (HWND hwnd = main_window_.hwnd()) {
-        dialog_alert(hwnd, theme_, L"Profile imported",
-                     format_profile_apply_summary(profile_import_result_, last_scan_tracks_,
-                                                  last_scan_ms_));
-    }
+    // Silent success: the window already refreshed to the imported profile; details stay in
+    // profile-import-meta.txt / the backup folder. Only apply failures raise a dialog.
+    status_note_ = L"Profile imported.";
 }
 
 void App::apply_tray_visibility()

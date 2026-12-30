@@ -106,9 +106,8 @@ std::vector<FakeCase> fake_cases()
     {
         FakeCase c{ L"profile-pending", base_settings(), {}, true, true };
         c.profile_phase = ProfilePhase::Pending;
-        c.profile_status =
-            L"Pending: v1.5.20 · 34 plists · 12 roots · 4 radio · 73 YT (7215 items)";
-        c.profile_detail = L"Close applies · Discard cancels · 2 missing, 1 remapped";
+        c.profile_status = L"Ready: v1.5.20 · 34 plists · 12 roots · 4 radio · 73 YT (7215 items)";
+        c.profile_detail = L"Press Apply to import · Discard cancels";
         cases.push_back(c);
     }
     {
