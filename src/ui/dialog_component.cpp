@@ -765,7 +765,10 @@ bool run_modal(ModalState& state)
         SendMessageW(state.edit, EM_SETSEL, 0, -1);
         SetFocus(state.edit);
     } else {
-        state.focus_id = state.destructive && state.has_cancel ? FocusCancel : FocusAction;
+        // No default button highlight on open: the destructive action keeps
+        // its solid accent fill and Cancel its subtle resting border. The
+        // focus ring appears only after Tab/arrow keyboard navigation.
+        state.focus_id = FocusNone;
         SetFocus(hwnd);
     }
 
@@ -887,9 +890,7 @@ void dialog_render_preview(HDC dc, int w, int h, const Theme& theme, int dpi,
         state.kind = ModalKind::Alert;
     }
     modal_prepare(state);
-    state.focus_id = state.kind == ModalKind::Prompt
-                         ? FocusEdit
-                         : (state.destructive && state.has_cancel ? FocusCancel : FocusAction);
+    state.focus_id = state.kind == ModalKind::Prompt ? FocusEdit : FocusNone;
     const COLORREF veil = blend_color(theme.bg, RGB(0, 0, 0), theme.dark ? 0.55 : 0.35);
     Canvas bg;
     if (bg.begin(dc, w, h, veil, dpi))
