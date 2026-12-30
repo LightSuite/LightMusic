@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 // Per-user Windows default-app association writer.
 //
@@ -30,5 +31,20 @@ bool set_default(const wchar_t* ext, const std::wstring& progid);
 // Removes the per-user default choice for ext only when it currently points at
 // progid, so the extension falls back to the system/registered default.
 bool clear_default(const wchar_t* ext, const std::wstring& progid);
+
+// Batched form: computes the current-user SID, hash scheme, machine id and
+// existing UserChoiceLatest verification ONCE for the whole list (cached per
+// process), skips no-op enable writes when the effective ProgID already
+// matches, applies every request in order and emits at most ONE SHChangeNotify
+// at the end (unless notify=false so the caller can emit its own refresh).
+// results is parallel to requests (enable: already/written successfully;
+// disable: key removed).
+struct DefaultRequest {
+    std::wstring ext;
+    std::wstring progid;
+    bool enable = true;
+};
+bool apply_defaults_batch(const std::vector<DefaultRequest>& requests,
+                          std::vector<bool>& results, bool notify = true);
 
 } // namespace assoc_hash

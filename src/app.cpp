@@ -43,6 +43,7 @@
 #include "tags.h"
 #include "text_fold.h"
 #include "utf8.h"
+#include "win_foreground.h"
 #include "youtube_ytdlp.h"
 
 namespace {
@@ -1082,6 +1083,7 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     if (settings_.shortcut_desktop)
         shell_integration::apply_shortcut(false, true);
     shell_integration::ensure_openwith_registration();
+    bool seed_associations_after_show = false;
     if (!lm_dev_mode()) {
         // Installer opt-in: seed default associations on first launch
         // after install (flag dropped by setup, consumed once here). The
@@ -1102,7 +1104,6 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
         }
         if (!already_seeded && file_exists(seed_flag)) {
             DeleteFileW(seed_flag.c_str()); // best effort (may need elevation)
-            shell_integration::seed_file_associations();
             if (HKEY key = nullptr; RegCreateKeyExW(HKEY_CURRENT_USER, L"Software\\LightMusic", 0,
                                                     nullptr, 0, KEY_SET_VALUE, nullptr, &key,
                                                     nullptr) == ERROR_SUCCESS) {
@@ -1111,7 +1112,10 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
                                reinterpret_cast<const BYTE*>(&value), sizeof(value));
                 RegCloseKey(key);
             }
-            lm_log(L"app", L"first-launch file associations seeded");
+            // Apply as one batch on a worker after the first frame is shown
+            // so seeding never blocks startup/paint.
+            seed_associations_after_show = true;
+            lm_log(L"app", L"first-launch file association seed queued");
         }
         // Same one-time installer moment: seed the curated default YouTube
         // playlists into existing profiles too (separate HKCU marker, so it
@@ -1162,6 +1166,15 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
 
     if (!start_minimized && !silent_)
         main_window_.show(settings_.window_maximized);
+    if (seed_associations_after_show) {
+        std::thread([]() {
+            const HRESULT com =
+                CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            shell_integration::seed_file_associations();
+            if (SUCCEEDED(com))
+                CoUninitialize();
+        }).detach();
+    }
     lm_startup_mark(L"init: window show returned");
     update_taskbar_buttons(true);
     lm_startup_mark(L"init: taskbar buttons updated");
@@ -1422,8 +1435,8 @@ void App::show_options_dialog()
             FindWindowW(lm_dev_mode() ? L"LightMusic-DEV.OptionsWindow"
                                       : L"LightMusic.OptionsWindow",
                         nullptr)) {
-        ShowWindow(existing, SW_SHOWNORMAL);
-        SetForegroundWindow(existing);
+        ShowWindow(existing, IsIconic(existing) ? SW_RESTORE : SW_SHOWNORMAL);
+        force_window_foreground(existing);
         return;
     }
     auto on_change = [this, hwnd](const AppSettings& next) {
@@ -11259,10 +11272,15 @@ void App::show_tray_menu()
     HWND hwnd = main_window_.hwnd();
     if (!hwnd)
         return;
-    constexpr int kIdShowQuickPanel = 1;
-    constexpr int kIdQuit = 2;
+    constexpr int kIdOpen = 1;
+    constexpr int kIdShowQuickPanel = 2;
+    constexpr int kIdStartup = 3;
+    constexpr int kIdQuit = 4;
+    const bool startup_on = shell_integration::autostart_enabled();
     const std::vector<ThemedMenuSpec> specs = {
+        { L"Open", kIdOpen },
         { L"Show quick panel", kIdShowQuickPanel, false, settings_.tray_quick_panel },
+        { L"Start with Windows", kIdStartup, false, startup_on },
         { L"", 0, true },
         { L"Quit", kIdQuit },
     };
@@ -11271,9 +11289,13 @@ void App::show_tray_menu()
     GetCursorPos(&pt);
     const int cmd = show_themed_menu(hwnd, theme_, main_window_.fonts(), main_window_.dpi(), pt, specs);
 
-    if (cmd == kIdShowQuickPanel) {
+    if (cmd == kIdOpen) {
+        show_main();
+    } else if (cmd == kIdShowQuickPanel) {
         settings_.tray_quick_panel = !settings_.tray_quick_panel;
         save_settings_now();
+    } else if (cmd == kIdStartup) {
+        shell_integration::apply_autostart(!startup_on);
     } else if (cmd == kIdQuit) {
         request_quit();
     }

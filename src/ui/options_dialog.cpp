@@ -13,11 +13,13 @@
 #include <vector>
 
 #include <commdlg.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #include "app_icon.h"
 #include "app_version.h"
+#include "assoc_support.h"
 #include "core/profile.h"
 #include "core/update_check.h"
 #include "dialog_chrome.h"
@@ -28,6 +30,7 @@
 #include "shell_integration.h"
 #include "text.h"
 #include "themed_edit.h"
+#include "win_foreground.h"
 
 namespace {
 
@@ -41,10 +44,8 @@ constexpr UINT kAssocRefreshMessage = WM_APP + 41;
 constexpr UINT kUpdateNotifyMessage = WM_APP + 42;
 constexpr UINT kProfileNotifyMessage = WM_APP + 43;
 constexpr UINT_PTR kProfileTimerId = 9;
-constexpr int kAssocCount = 10;
-const wchar_t* const kAssocExts[kAssocCount] = {
-    L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
-};
+constexpr int kAssocCount = lm::assoc::kCount;
+const auto& kAssocExts = lm::assoc::kExts;
 
 enum RowId {
     R_LOGVOL,
@@ -60,6 +61,7 @@ enum RowId {
     R_RG_USE_TAGS,
     R_RG_ALBUM,
     R_TRAY,
+    R_STARTUP,
     R_SHORTCUT_START,
     R_SHORTCUT_DESKTOP,
     R_CUE_REPLACE,
@@ -70,10 +72,22 @@ enum RowId {
     R_AUTOPLAY_YT,
     R_UPDATE,
     R_PROFILE,
+    R_ABOUT,
+    R_ABOUT_GITHUB,
     R_NONE = -1,
 };
 
-enum class RowKind { Toggle, Edit, EditToggle, Segmented, Slider, Assoc, Update, Profile };
+enum class RowKind {
+    Toggle,
+    Edit,
+    EditToggle,
+    Segmented,
+    Slider,
+    Assoc,
+    Update,
+    Profile,
+    About
+};
 
 struct Row {
     RowKind kind = RowKind::Toggle;
@@ -97,6 +111,8 @@ struct Row {
     RECT action_rect{};
     RECT secondary_rect{};
     RECT progress_rect{};
+    RECT credit1{};
+    RECT credit2{};
     bool enabled = true;
 };
 
@@ -108,7 +124,7 @@ struct Card {
 
 // Logical dialog geometry (see layout_dialog for the two-column grid).
 constexpr int kWinW = 760;
-constexpr int kWinH = 714;
+constexpr int kWinH = 862;
 constexpr int kCaptionH = 36;
 constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
@@ -126,6 +142,8 @@ constexpr int kSwitchW = 40;
 constexpr int kSwitchH = 20;
 constexpr int kEditH = 30;
 constexpr int kEditW = 56;
+constexpr wchar_t kAboutRepoLabel[] = L"LightMusic on GitHub";
+constexpr wchar_t kAboutRepoUrl[] = L"https://github.com/LightSuite/LightMusic";
 
 enum class UpdatePhase {
     Idle,
@@ -165,6 +183,15 @@ struct ProfileJob {
     ProfilePreview preview;
 };
 
+struct AssocJob {
+    std::mutex mutex;
+    unsigned seq = 0;
+    bool enable = false;
+    bool done = false;
+    std::vector<shell_integration::ExtToggle> changes;
+    std::vector<bool> states;
+};
+
 struct OptionsState {
     HWND hwnd = nullptr;
     HWND edits[4] = { nullptr, nullptr, nullptr, nullptr }; // fade, rg default, preamp analyse, preamp tags
@@ -195,6 +222,10 @@ struct OptionsState {
     std::array<bool, kAssocCount> assoc{};
     bool shortcut_start = false;
     bool shortcut_desktop = false;
+    bool startup = false;
+    bool assoc_busy = false;
+    unsigned assoc_seq = 0;
+    std::shared_ptr<AssocJob> assoc_job;
     bool suppress_edit_events = false;
     bool slider_drag = false;
     RECT drag_slider_track_screen{};
@@ -345,15 +376,37 @@ bool ext_associated_with_us(const wchar_t* ext)
     return shell_integration::ext_associated_with_us(ext);
 }
 
-bool set_ext_association(const wchar_t* ext, bool on)
-{
-    return shell_integration::set_ext_association(ext, on);
-}
-
 void refresh_assoc_flags(OptionsState* state)
 {
     for (int i = 0; i < kAssocCount; ++i)
         state->assoc[static_cast<size_t>(i)] = ext_associated_with_us(kAssocExts[i]);
+}
+
+void start_assoc_apply(OptionsState* state, std::vector<shell_integration::ExtToggle> changes,
+                       bool enable)
+{
+    if (!state->hwnd || state->assoc_busy || changes.empty())
+        return;
+    auto job = std::make_shared<AssocJob>();
+    job->seq = ++state->assoc_seq;
+    job->enable = enable;
+    job->changes = changes;
+    state->assoc_job = job;
+    state->assoc_busy = true;
+    const HWND hwnd = state->hwnd;
+    std::thread([job, hwnd]() {
+        const HRESULT com =
+            CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        std::vector<bool> states = shell_integration::apply_associations(job->changes);
+        if (SUCCEEDED(com))
+            CoUninitialize();
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->states = std::move(states);
+            job->done = true;
+        }
+        PostMessageW(hwnd, kAssocRefreshMessage, static_cast<WPARAM>(job->seq), 0);
+    }).detach();
 }
 
 // ---- Row metadata -----------------------------------------------------------
@@ -400,6 +453,7 @@ bool row_checked(const OptionsState* state, int id)
     case R_RG_ALBUM: return s.replaygain_album_source;
     case R_AUTOPLAY_YT: return s.autoplay_youtube;
     case R_TRAY: return s.tray_enabled;
+    case R_STARTUP: return state->startup;
     case R_SHORTCUT_START: return state->shortcut_start;
     case R_SHORTCUT_DESKTOP: return state->shortcut_desktop;
     default:
@@ -441,6 +495,7 @@ void toggle_row(OptionsState* state, int id)
     case R_RG_ALBUM: s.replaygain_album_source = !s.replaygain_album_source; break;
     case R_AUTOPLAY_YT: s.autoplay_youtube = !s.autoplay_youtube; break;
     case R_TRAY: s.tray_enabled = !s.tray_enabled; break;
+    case R_STARTUP: state->startup = !state->startup; break;
     case R_SHORTCUT_START: state->shortcut_start = !state->shortcut_start; break;
     case R_SHORTCUT_DESKTOP: state->shortcut_desktop = !state->shortcut_desktop; break;
     default:
@@ -707,6 +762,8 @@ void layout_dialog(OptionsState* state)
                       R_CUE_IGNORE);
         add_toggle(card, left_x, y_left, R_TRAY, L"Show tray icon",
                    L"Keep the LightMusic icon in the system tray.");
+        add_toggle(card, left_x, y_left, R_STARTUP, L"Start with Windows",
+                   L"Start minimized in the tray at sign-in.");
         add_toggle(card, left_x, y_left, R_SHORTCUT_START, L"Start menu shortcut",
                    L"Add LightMusic to the Windows Start menu.");
         add_toggle(card, left_x, y_left, R_SHORTCUT_DESKTOP, L"Desktop shortcut",
@@ -773,6 +830,38 @@ void layout_dialog(OptionsState* state)
         add_update_row(card, right_x, y_right);
         end_card(card, y_right);
     }
+    {
+        // Full-width About & credits card at the bottom of both columns.
+        const int card_right = left_x + col_w * 2 + S(kColGap);
+        const int top = std::max(y_left, y_right);
+        const int card = static_cast<int>(state->cards.size());
+        Card about;
+        about.rect = { left_x, top, card_right, top };
+        about.section = L"ABOUT & CREDITS";
+        state->cards.push_back(about);
+        int y = top + S(kCardTop + kSectionH + kSectionGap);
+        const int il = inner_left(left_x);
+        const int ir = card_right - S(kRowInset);
+        Row row;
+        row.kind = RowKind::About;
+        row.id = R_ABOUT;
+        row.label = std::wstring(L"LightMusic ") + LIGHTMUSIC_VERSION_WIDE;
+        row.desc =
+            L"Created by Daniel Khadour \u00B7 MIT License \u00B7 Local music player for Windows.";
+        const int bw = std::max(
+            S(96), static_cast<int>(text_measure(state->fonts.button, kAboutRepoLabel).cx) + S(24));
+        const int bh = S(32);
+        row.action_rect = { ir - bw, y, ir, y + bh };
+        const int text_right = row.action_rect.left - S(12);
+        row.label_rect = { il, y, text_right, y + S(20) };
+        row.desc_rect = { il, y + S(20), text_right, y + S(36) };
+        row.credit1 = { il, y + S(40), ir, y + S(56) };
+        row.credit2 = { il, y + S(56), ir, y + S(72) };
+        row.hit = { left_x + S(2), top, card_right - S(2), y + S(72) + S(10) };
+        state->rows.push_back(row);
+        y += S(72) + S(10);
+        state->cards[static_cast<size_t>(card)].rect.bottom = y;
+    }
 
     // Place EDIT children vertically centred inside their painted frames.
     for (const Row& row : state->rows) {
@@ -832,7 +921,12 @@ int row_at_point(const OptionsState* state, POINT pt)
                 return row.id;
             continue;
         }
-        if (row.kind == RowKind::Assoc && point_in(row.hit, pt))
+        if (row.kind == RowKind::About) {
+            if (point_in(row.action_rect, pt))
+                return R_ABOUT_GITHUB;
+            continue;
+        }
+        if (row.kind == RowKind::Assoc && !state->assoc_busy && point_in(row.hit, pt))
             return row.id;
     }
     return R_NONE;
@@ -1524,11 +1618,13 @@ void paint_dialog(OptionsState* state, HDC dc)
                     theme.text2);
     }
 
-    // File associations hint.
+    // File associations hint / busy status.
     if (state->rc_assoc_desc.right > state->rc_assoc_desc.left) {
-        canvas.text(state->fonts.small,
-                    L"Click a format to make LightMusic its default app.",
-                    state->rc_assoc_desc, DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+        const wchar_t* hint = state->assoc_busy
+                                  ? L"Applying association changes..."
+                                  : L"Click a format to make LightMusic its default app.";
+        canvas.text(state->fonts.small, hint, state->rc_assoc_desc,
+                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     }
 
     // Row separators.
@@ -1596,6 +1692,35 @@ void paint_dialog(OptionsState* state, HDC dc)
                     canvas.round_fill(draw_l, row.progress_rect.top, draw_r, row.progress_rect.bottom,
                                       radius, theme.accent);
                 }
+            }
+            continue;
+        }
+
+        if (row.kind == RowKind::About) {
+            canvas.text(state->fonts.body_strong, row.label, row.label_rect,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, theme.text);
+            canvas.text(state->fonts.small_strong, row.desc, row.desc_rect,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, theme.text);
+            canvas.text(state->fonts.small,
+                        L"Audio decoding: Windows Media Foundation, stb_vorbis, libopus/opusfile, "
+                        L"libogg. YouTube: yt-dlp.",
+                        row.credit1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        theme.text2);
+            canvas.text(state->fonts.small,
+                        L"Default-app hashing adapted from cssxn/UserChoiceLatestHash and Danysys "
+                        L"PS-SFTA (MIT).",
+                        row.credit2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        theme.text2);
+            const bool hot = row.enabled && state->hover_row == R_ABOUT_GITHUB;
+            const bool down = hot && state->pressed_row == R_ABOUT_GITHUB;
+            if (!row.enabled) {
+                canvas.boxed(row.action_rect.left, row.action_rect.top, row.action_rect.right,
+                             row.action_rect.bottom, S(4), theme.control, theme.border);
+                canvas.text(state->fonts.button, kAboutRepoLabel, row.action_rect, DT_CENTER,
+                            style_disabled(theme));
+            } else {
+                paint_neutral_button(canvas, theme, state->fonts.button, row.action_rect,
+                                     kAboutRepoLabel, hot, down, S(4));
             }
             continue;
         }
@@ -1688,7 +1813,7 @@ void paint_dialog(OptionsState* state, HDC dc)
             paint_checkbox(canvas, theme, state->fonts.icons_small, box,
                            row_checked(state, row.id), S(4));
             canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
+                        state->assoc_busy ? style_disabled(theme) : theme.text);
             continue;
         }
 
@@ -1838,14 +1963,61 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_ACTIVATE:
         if (LOWORD(wparam) != WA_INACTIVE) {
-            refresh_assoc_flags(state);
+            if (!state->assoc_busy)
+                refresh_assoc_flags(state);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         break;
-    case kAssocRefreshMessage:
-        refresh_assoc_flags(state);
+    case kAssocRefreshMessage: {
+        if (wparam != 0) {
+            const unsigned seq = static_cast<unsigned>(wparam);
+            if (state->assoc_job && seq == state->assoc_seq) {
+                std::vector<bool> results;
+                std::vector<shell_integration::ExtToggle> changes;
+                bool enable = false;
+                bool done = false;
+                {
+                    std::lock_guard<std::mutex> lock(state->assoc_job->mutex);
+                    if (state->assoc_job->seq == seq && state->assoc_job->done) {
+                        results = state->assoc_job->states;
+                        changes = state->assoc_job->changes;
+                        enable = state->assoc_job->enable;
+                        done = true;
+                    }
+                }
+                if (done) {
+                    state->assoc_busy = false;
+                    state->assoc_job.reset();
+                    refresh_assoc_flags(state);
+                    int failed_index = -1;
+                    if (enable) {
+                        for (size_t i = 0; i < changes.size() && i < results.size(); ++i) {
+                            if (results[i])
+                                continue;
+                            for (int k = 0; k < kAssocCount; ++k) {
+                                if (lm::assoc::same_ext(kAssocExts[static_cast<size_t>(k)],
+                                                        changes[i].ext)) {
+                                    failed_index = k;
+                                    break;
+                                }
+                            }
+                            if (failed_index >= 0)
+                                break;
+                        }
+                    }
+                    if (failed_index >= 0) {
+                        shell_integration::open_default_app_picker_async(
+                            hwnd, kAssocRefreshMessage,
+                            kAssocExts[static_cast<size_t>(failed_index)]);
+                    }
+                }
+            }
+        } else if (!state->assoc_busy) {
+            refresh_assoc_flags(state);
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
+    }
     case kUpdateNotifyMessage:
         sync_update_from_job(state);
         InvalidateRect(hwnd, nullptr, FALSE);
@@ -2026,32 +2198,35 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 handle_update_action(state);
             } else if (pressed == R_PROFILE) {
                 handle_profile_action(state, pt);
+            } else if (pressed == R_ABOUT_GITHUB) {
+                if (!lm_dev_mode())
+                    ShellExecuteW(nullptr, L"open", kAboutRepoUrl, nullptr, nullptr,
+                                  SW_SHOWNORMAL);
             } else if (pressed == R_ASSOC_ALL) {
-                const bool want = !all_formats_associated(state);
-                int fallback_index = -1;
-                for (int i = 0; i < kAssocCount; ++i) {
-                    const size_t slot = static_cast<size_t>(i);
-                    if (state->assoc[slot] == want)
-                        continue;
-                    const bool now = set_ext_association(kAssocExts[i], want);
-                    state->assoc[slot] = now;
-                    if (want && !now && fallback_index < 0)
-                        fallback_index = i;
-                }
-                refresh_assoc_flags(state);
-                if (fallback_index >= 0) {
-                    shell_integration::open_default_app_picker_async(
-                        hwnd, kAssocRefreshMessage, kAssocExts[fallback_index]);
+                if (!state->assoc_busy) {
+                    const bool want = !all_formats_associated(state);
+                    std::vector<shell_integration::ExtToggle> changes;
+                    for (int i = 0; i < kAssocCount; ++i) {
+                        const size_t slot = static_cast<size_t>(i);
+                        if (state->assoc[slot] == want)
+                            continue;
+                        state->assoc[slot] = want;
+                        changes.push_back(
+                            shell_integration::ExtToggle{ kAssocExts[static_cast<size_t>(i)],
+                                                          want });
+                    }
+                    start_assoc_apply(state, std::move(changes), want);
                 }
             } else if (pressed >= R_ASSOC0 && pressed < R_ASSOC0 + kAssocCount) {
-                const int index = pressed - R_ASSOC0;
-                const size_t slot = static_cast<size_t>(index);
-                const bool want = !state->assoc[slot];
-                const bool now = set_ext_association(kAssocExts[index], want);
-                state->assoc[slot] = now;
-                if (want && !now) {
-                    shell_integration::open_default_app_picker_async(hwnd, kAssocRefreshMessage,
-                                                                     kAssocExts[index]);
+                if (!state->assoc_busy) {
+                    const int index = pressed - R_ASSOC0;
+                    const size_t slot = static_cast<size_t>(index);
+                    const bool want = !state->assoc[slot];
+                    state->assoc[slot] = want;
+                    std::vector<shell_integration::ExtToggle> changes;
+                    changes.push_back(shell_integration::ExtToggle{
+                        kAssocExts[static_cast<size_t>(index)], want });
+                    start_assoc_apply(state, std::move(changes), want);
                 }
             } else {
                 const bool theme_clicked = is_theme_option(pressed);
@@ -2067,7 +2242,9 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                             InvalidateRect(edit, nullptr, TRUE);
                     }
                 }
-                if (pressed == R_SHORTCUT_START) {
+                if (pressed == R_STARTUP) {
+                    state->startup = shell_integration::apply_autostart(state->startup);
+                } else if (pressed == R_SHORTCUT_START) {
                     state->shortcut_start =
                         shell_integration::apply_shortcut(true, state->shortcut_start);
                 } else if (pressed == R_SHORTCUT_DESKTOP) {
@@ -2178,6 +2355,7 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     state.on_change = on_change;
     state.update_phase = lm_dev_mode() ? UpdatePhase::DevDisabled : UpdatePhase::Idle;
     refresh_assoc_flags(&state);
+    state.startup = shell_integration::autostart_enabled();
     state.shortcut_start = shell_integration::shortcut_is_current(true);
     state.shortcut_desktop = shell_integration::shortcut_is_current(false);
     sync_shortcut_settings(&state);
@@ -2269,7 +2447,7 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     // its owner and comes back to the front when clicked.
     ShowWindow(hwnd, SW_SHOWNORMAL);
     UpdateWindow(hwnd);
-    SetForegroundWindow(hwnd);
+    force_window_foreground(hwnd);
     if (state.edits[0])
         SetFocus(state.edits[0]);
 

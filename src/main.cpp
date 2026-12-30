@@ -149,11 +149,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     if (mutex && GetLastError() == ERROR_ALREADY_EXISTS) {
         const UINT show_message = app_show_main_message();
         HWND existing = FindWindowW(MainWindow::class_name(), nullptr);
-        if (existing && show_message && !start_silent) {
-            if (IsIconic(existing))
-                ShowWindow(existing, SW_RESTORE);
-            PostMessageW(existing, show_message, 0, 0);
+        if (existing) {
+            DWORD existing_pid = 0;
+            GetWindowThreadProcessId(existing, &existing_pid);
+            if (existing_pid)
+                AllowSetForegroundWindow(existing_pid);
         }
+        if (existing && show_message && !start_silent)
+            PostMessageW(existing, show_message, 0, 0);
         if (existing && !open_paths.empty()) {
             // Forward the paths to the running instance (WM_COPYDATA):
             // header {magic, count} followed by NUL-separated wide paths.

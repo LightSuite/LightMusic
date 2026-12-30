@@ -18,9 +18,9 @@ DEV mode set first, output under gitignored `build\qa\`):
   library-vol100, player-populated, player-long, player-empty,
   library-playing-narrow, library-liked-playing-narrow,
   library-liked-paused-narrow).
-- `rdlg:<case>` - `--render-dialogs build\qa\renders` (7 cases x 4 = 28 PNG; includes `profile-pending` and `profile-importing`).
+- `rdlg:<case>` - `--render-dialogs build\qa\renders` (8 cases x 4 = 32 PNG; includes `profile-pending`, `profile-importing` and `assoc-busy`; `extremes` has Start with Windows ON).
 - `rtray:<case>` - `--render-tray build\qa\renders` (11 cases x 4 = 44 PNG).
-- `unit:` - pure logic tests in `LightMusic-tests.exe` (3674 checks; includes `test_profile` serialize/validate/remap/staged-close/apply-missing-roots/export-files/single-walk scan).
+- `unit:` - pure logic tests in `LightMusic-tests.exe` (3867 checks; includes `test_profile` serialize/validate/remap/staged-close/apply-missing-roots/export-files/single-walk scan; `test_assoc_hash` shared ext list + startup Run command formatting).
 
 Status values: **tested** (a harness item drives the real handler/painter
 and asserts state or pixels), **fails** (known defect), **NC** (not
@@ -176,7 +176,7 @@ possible but not written yet).
 
 | Dialog | Code | Status |
 |---|---|---|
-| Options dialog (Appearance/theme, playback, autoplay, fade, columns, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, zoom-min, profile-pending, profile-importing; text guard + dependent edit asserts); interactive clicks = **NC** (modal window loop) |
+| Options dialog (Appearance/theme, playback, autoplay, fade, columns, Start with Windows toggle, async file associations, About & credits card with version/author/MIT/credits/single `LightMusic on GitHub` standard button, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, assoc-busy, zoom-min, profile-pending, profile-importing; text guard + dependent edit asserts; About card inspected light-96 in normal/extremes); association toggles/all run one batch on a worker with busy state + seq token (state/backup logic in `shell_integration::apply_associations`; live registry writes = **NC**); About product button click launches `ShellExecuteW` (DEV no-op) = **NC** (external browser); interactive clicks = **NC** (modal window loop) |
 | Options Profile export / staged import (pending preview + Discard, busy/loading bar, disabled buttons, apply on close) | `RowKind::Profile`, `start_profile_export/import`, `sync_profile_from_job`, `destroy_profile_session`, `App::apply_staged_profile` | painted states tested `rdlg:profile-pending`, `rdlg:profile-importing`; staged-close/path-remap/apply/backup/missing-root/export round-trip unit `test_profile`; native save/open dialogs and live Options click-through = **NC** (shell modal dialogs) |
 | Playlist prompt (New/Rename text entry, long-name fit, empty/duplicate validation) | `playlist_prompt.cpp`, `saved_playlist_rename_error` | modal window **NC**; validation tested `ux:D.saved_playlist_rename_f2_dblclick_validates` (prompt hook + unit error paths) |
 | Confirm/error dialogs (delete playlist/track, M3U errors) | `playlist_prompt.cpp` confirm/error → native `TaskDialogIndirect` (runtime-resolved ComCtl32 v6; themed card fallback when v6 absent) | **NC** (modal); preview cards still covered by `rdlg:confirm/destructive/error` |
@@ -189,7 +189,7 @@ possible but not written yet).
 | Surface | Code | Status |
 |---|---|---|
 | Tray icon + tooltip (themed) | `tray.cpp`, `apply_themed_icons` | **NC** (Shell_NotifyIcon, taskbar) |
-| Tray right-click menu / taskbar thumbnail buttons | `on_tray_message`, `on_taskbar_command` | **NC** (native popup menu / taskbar commands) |
+| Tray right-click menu (Open, Show quick panel, Start with Windows, Quit) / left single click quick panel / double click main / taskbar thumbnail buttons | `on_tray_message`, `show_tray_menu`, `on_taskbar_command` | **NC** (native popup menu / taskbar commands) |
 | Tray panel paint (playing, paused, volume popover, radio/live, no queue, long texts, long duration, liked, muted; 324px) | `tray_panel.cpp` | pixels tested `rtray:*` (44 PNG, text guard + assertions) |
 | Tray panel interactions (controls, volume popover slider, open, placement, DPI per-monitor, rounded corners) | `tray_panel.cpp` wndproc | **NC** (real popup window / mouse capture / monitor) |
 | Tray snapshot model (title/artist/origin/status/live/liked/can_play/can_prev/can_next) | `App::tray_panel_state` | tested `ux:B.local_tray_snapshot_playing`, `B.yt_transport_and_tray_strings`, `B.radio_live_transport_and_tray`, `B.restored_origin_tray_stopped_fallback`, `E.empty_queue_controls_safe` |
@@ -218,7 +218,7 @@ possible but not written yet).
 
 | Surface | Code | Status |
 |---|---|---|
-| Setup pages (welcome, progress, done), Install/Cancel/Finish buttons, uninstaller | `src\setup\setup.cpp`, `resources\LightMusicSetup.rc` | **pending** (no render/flow harness in tests exe; only `--unattended` CLI documented in AGENTS; elevated install = **NC** in this phase) |
+| Setup pages (welcome, progress, done), Desktop/Start Menu/Launch/Associate audio files/Start with Windows (minimized to tray) checkboxes, Install/Cancel/Finish buttons, uninstaller (removes Run value, restores association backup) | `src\setup\setup.cpp`, `resources\LightMusicSetup.rc` | **pending** (no render/flow harness in tests exe; `--startup`/`--no-startup` + preserve-on-update covered by shared `startup_support` unit checks; elevated install/real registry + uninstaller UI = **NC**) |
 
 ## 7. Other app-level surfaces
 

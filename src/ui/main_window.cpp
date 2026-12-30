@@ -1,4 +1,5 @@
 #include "main_window.h"
+#include "win_foreground.h"
 #include "app_icon.h"
 #include "platform/action_log.h"
 #include "platform/util.h"
@@ -473,7 +474,7 @@ void MainWindow::show(bool maximized)
     lm_startup_mark(L"show: UpdateWindow returned");
     if (cloaked)
         apply_window_cloak(hwnd_, false);
-    SetForegroundWindow(hwnd_);
+    force_window_foreground(hwnd_);
 }
 
 void MainWindow::hide()

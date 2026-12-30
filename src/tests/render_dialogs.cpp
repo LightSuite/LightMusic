@@ -25,6 +25,8 @@ struct FakeCase {
     std::array<bool, kAssocCount> assoc{};
     bool shortcut_start = false;
     bool shortcut_desktop = false;
+    bool startup = false;
+    bool assoc_busy = false;
     ProfilePhase profile_phase = ProfilePhase::Idle;
     const wchar_t* profile_status = L"";
     const wchar_t* profile_detail = L"";
@@ -93,6 +95,14 @@ std::vector<FakeCase> fake_cases()
         c.settings.replaygain_album_source = true;
         c.settings.cue_import_mode = 2;
         c.assoc.fill(true);
+        c.startup = true;
+        cases.push_back(c);
+    }
+    {
+        // Async association apply in progress (rows disabled + status text).
+        FakeCase c{ L"assoc-busy", base_settings(), {}, true, false };
+        c.assoc = { true, true, false, true, false, false, true, false, false, true };
+        c.assoc_busy = true;
         cases.push_back(c);
     }
     {
@@ -240,6 +250,8 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     st.assoc = fc.assoc;
     st.shortcut_start = fc.shortcut_start;
     st.shortcut_desktop = fc.shortcut_desktop;
+    st.startup = fc.startup;
+    st.assoc_busy = fc.assoc_busy;
     st.profile_phase = fc.profile_phase;
     st.profile_status = fc.profile_status;
     st.profile_detail = fc.profile_detail;

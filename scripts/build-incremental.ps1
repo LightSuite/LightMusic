@@ -264,14 +264,15 @@ if ($setupResStale) {
 }
 $setupUiObjs = @('src\ui\theme.cpp', 'src\ui\text.cpp', 'src\ui\gfx.cpp',
                  'src\ui\app_icon.cpp') | ForEach-Object { Get-ObjPath $_ }
+$setupAssocObj = Get-ObjPath 'src\platform\assoc_hash.cpp'
 $setupExe = 'build\LightMusicSetup.exe'
 $setupLibs = @('-lgdiplus', '-ldwrite', '-lgdi32', '-luser32', '-lshell32', '-lshlwapi',
                '-lcomdlg32', '-lcomctl32', '-lole32', '-loleaut32', '-luuid', '-ladvapi32',
                '-ldwmapi')
-if ($setupCompiled -or (Test-NeedsLink $setupExe (@($setupObj) + $setupUiObjs) @($setupRes))) {
+if ($setupCompiled -or (Test-NeedsLink $setupExe (@($setupObj, $setupAssocObj) + $setupUiObjs) @($setupRes))) {
     Write-Host '  LINK build\LightMusicSetup.exe'
     & g++ @cxxflags -municode -mwindows "-specs=$root\scripts\no-default-manifest.specs" `
-        -static -static-libgcc -static-libstdc++ -o $setupExe $setupObj @setupUiObjs $setupRes @setupLibs
+        -static -static-libgcc -static-libstdc++ -o $setupExe $setupObj $setupAssocObj @setupUiObjs $setupRes @setupLibs
     if ($LASTEXITCODE -ne 0) { exit 1 }
 } else {
     Write-Host 'setup up to date'

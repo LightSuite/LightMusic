@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -985,33 +986,83 @@ std::string compute_legacy_hash(const std::wstring& base_info)
     return hash_from_packed(units);
 }
 
-bool set_default(const wchar_t* ext, const std::wstring& progid)
+namespace {
+
+struct MachineContext {
+    std::wstring sid;
+    std::wstring machine_id;
+    DWORD version = 0;
+    bool valid = false;
+};
+
+bool compute_machine_context(MachineContext& ctx)
 {
-    if (!ext || !*ext || progid.empty())
+    ctx = MachineContext{};
+    ctx.sid = current_user_sid();
+    if (ctx.sid.empty())
         return false;
-    const std::wstring sid = current_user_sid();
-    if (sid.empty())
-        return false;
-    const DWORD version = hash_scheme_version(sid);
-    if (version > 1)
+    ctx.version = hash_scheme_version(ctx.sid);
+    if (ctx.version > 1)
         return false; // Unknown future scheme: never write a wrong hash.
-    bool ok = false;
-    if (version >= 1) {
-        const std::wstring machine_id = read_machine_id();
-        if (machine_id.empty())
+    if (ctx.version >= 1) {
+        ctx.machine_id = read_machine_id();
+        if (ctx.machine_id.empty())
             return false;
-        if (verify_existing_ucl(sid, machine_id) == 1)
+        if (verify_existing_ucl(ctx.sid, ctx.machine_id) == 1)
             return false; // Live hashes do not match this implementation.
-        ok = write_ucl(ext, progid, sid, machine_id);
-    } else {
-        ok = write_legacy(ext, progid, sid);
     }
-    if (ok)
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
-    return ok;
+    ctx.valid = true;
+    return true;
 }
 
-bool clear_default(const wchar_t* ext, const std::wstring& progid)
+// Cache the verified machine context for the process (one SID/scheme/machine
+// id lookup and one UserChoiceLatest verification scan per process instead of
+// per extension). Failures are not cached.
+bool init_machine_context(MachineContext& ctx)
+{
+    static std::mutex mutex;
+    static MachineContext cached;
+    static bool have_cached = false;
+    std::lock_guard<std::mutex> lock(mutex);
+    if (have_cached) {
+        ctx = cached;
+        return true;
+    }
+    MachineContext fresh;
+    if (!compute_machine_context(fresh))
+        return false;
+    cached = fresh;
+    have_cached = true;
+    ctx = fresh;
+    return true;
+}
+
+std::wstring effective_progid(const wchar_t* ext)
+{
+    const std::wstring name(ext ? ext : L"");
+    const std::wstring fe =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + name;
+    std::wstring value;
+    if (reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest\\ProgId", L"ProgId", value) ||
+        reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest", L"ProgId", value) ||
+        reg_read_sz(HKEY_CURRENT_USER, fe + L"\\UserChoice", L"ProgId", value) ||
+        reg_read_sz(HKEY_CURRENT_USER, L"Software\\Classes\\" + name, L"", value) ||
+        reg_read_sz(HKEY_CLASSES_ROOT, name, L"", value))
+        return value;
+    return {};
+}
+
+bool write_default_internal(const wchar_t* ext, const std::wstring& progid,
+                            const MachineContext& ctx)
+{
+    if (!ext || !*ext || progid.empty() || !ctx.valid)
+        return false;
+    if (ctx.version >= 1)
+        return write_ucl(ext, progid, ctx.sid, ctx.machine_id);
+    return write_legacy(ext, progid, ctx.sid);
+}
+
+bool clear_default_internal(const wchar_t* ext, const std::wstring& progid)
 {
     if (!ext || !*ext || progid.empty())
         return false;
@@ -1031,9 +1082,71 @@ bool clear_default(const wchar_t* ext, const std::wstring& progid)
         RegDeleteTreeW(HKEY_CURRENT_USER, (base + L"\\UserChoice").c_str());
         changed = true;
     }
+    return changed;
+}
+
+} // namespace
+
+bool set_default(const wchar_t* ext, const std::wstring& progid)
+{
+    if (!ext || !*ext || progid.empty())
+        return false;
+    MachineContext ctx;
+    if (!init_machine_context(ctx))
+        return false;
+    const bool ok = write_default_internal(ext, progid, ctx);
+    if (ok)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+    return ok;
+}
+
+bool clear_default(const wchar_t* ext, const std::wstring& progid)
+{
+    const bool changed = clear_default_internal(ext, progid);
     if (changed)
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
     return changed;
+}
+
+bool apply_defaults_batch(const std::vector<DefaultRequest>& requests,
+                          std::vector<bool>& results, bool notify)
+{
+    results.assign(requests.size(), false);
+    std::vector<bool> skip(requests.size(), false);
+    bool needs_context = false;
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const DefaultRequest& r = requests[i];
+        if (!r.enable || r.ext.empty() || r.progid.empty())
+            continue;
+        const std::wstring current = effective_progid(r.ext.c_str());
+        if (!current.empty() && _wcsicmp(current.c_str(), r.progid.c_str()) == 0) {
+            skip[i] = true;
+            results[i] = true;
+        } else {
+            needs_context = true;
+        }
+    }
+    MachineContext ctx;
+    if (needs_context && !init_machine_context(ctx))
+        ctx.valid = false; // enables fail; disables below can still clear keys
+    bool any_changed = false;
+    for (size_t i = 0; i < requests.size(); ++i) {
+        const DefaultRequest& r = requests[i];
+        if (r.enable) {
+            if (skip[i])
+                continue;
+            const bool ok = write_default_internal(r.ext.c_str(), r.progid, ctx);
+            results[i] = ok;
+            any_changed = any_changed || ok;
+        } else {
+            const bool ok = clear_default_internal(r.ext.c_str(), r.progid);
+            results[i] = ok;
+            any_changed = any_changed || ok;
+        }
+    }
+    if (notify && any_changed)
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+    return any_changed;
 }
 
 } // namespace assoc_hash

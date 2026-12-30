@@ -46,7 +46,10 @@
 
 #include "app_icon.h"
 #include "app_version.h"
+#include "assoc_hash.h"
+#include "assoc_support.h"
 #include "gfx.h"
+#include "startup_support.h"
 #include "text.h"
 #include "theme.h"
 #include "ui_style.h"
@@ -60,10 +63,6 @@ constexpr wchar_t kRepoUrl[] = L"https://github.com/LightSuite/LightMusic";
 constexpr wchar_t kUninstallKey[] =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LightMusic";
 
-const wchar_t* const kAssocExts[] = {
-    L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
-};
-
 struct Options {
     bool uninstall_mode = false;
     bool elevated = false;
@@ -74,6 +73,8 @@ struct Options {
     bool no_startmenu = false;
     bool no_launch = false;
     bool no_assoc = false;
+    bool startup = false;
+    bool no_startup = false;
     std::wstring dir_override;
     std::wstring uninstall_dir;
     bool uninstall_remove_data = false;
@@ -94,6 +95,7 @@ struct SetupState {
     bool opt_start_menu = true;
     bool opt_launch = true;
     bool opt_assoc = true;
+    bool opt_startup = false;
     bool opt_remove_data = false;
     bool installed_before = false;
     bool install_ok = false;
@@ -106,7 +108,7 @@ struct SetupState {
     UiFonts fonts;
     int dpi = 96;
     HICON icon = nullptr;
-    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_opt4{}, rc_primary{}, rc_secondary{};
+    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_opt4{}, rc_opt5{}, rc_primary{}, rc_secondary{};
     bool hover_primary = false, hover_secondary = false;
     int s(int v) const { return MulDiv(v, dpi, 96); }
 };
@@ -394,6 +396,126 @@ void reg_delete_tree(HKEY root, const wchar_t* subkey)
     RegDeleteTreeW(root, subkey);
 }
 
+bool reg_get_string(HKEY root, const wchar_t* subkey, const wchar_t* name, std::wstring& out)
+{
+    wchar_t buf[2048] = L"";
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(root, subkey, name, RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+        return false;
+    out = buf;
+    return true;
+}
+
+void reg_delete_value(HKEY root, const wchar_t* subkey, const wchar_t* name)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_SET_VALUE | KEY_WOW64_64KEY, &key) == ERROR_SUCCESS) {
+        RegDeleteValueW(key, name);
+        RegCloseKey(key);
+    }
+}
+
+bool run_startup_present()
+{
+    std::wstring value;
+    return reg_get_string(HKEY_CURRENT_USER, lm::startup::kRunKey, lm::startup::kRunValue, value) &&
+           lm::startup::is_lightmusic_command(value);
+}
+
+void apply_run_startup(const std::wstring& exe, bool on)
+{
+    if (on)
+        reg_set_string(HKEY_CURRENT_USER, lm::startup::kRunKey, lm::startup::kRunValue,
+                       lm::startup::run_command(exe));
+    else
+        reg_delete_value(HKEY_CURRENT_USER, lm::startup::kRunKey, lm::startup::kRunValue);
+}
+
+std::wstring backup_ini_path()
+{
+    std::wstring roaming = known_folder(FOLDERID_RoamingAppData);
+    if (roaming.empty())
+        roaming = env_value(L"APPDATA");
+    if (roaming.empty())
+        return std::wstring();
+    return join_ws(join_ws(roaming, kAppName), L"assoc-backup.ini");
+}
+
+bool read_backup_entry(const std::wstring& ini, const wchar_t* key, std::wstring& out)
+{
+    wchar_t buf[512] = L"";
+    const DWORD n = GetPrivateProfileStringW(L"Assoc", key, L"\x1", buf,
+                                             static_cast<DWORD>(std::size(buf)), ini.c_str());
+    if (n == 1 && buf[0] == L'\x1')
+        return false;
+    out = buf;
+    return true;
+}
+
+bool is_our_progid_for(const wchar_t* ext, const std::wstring& value)
+{
+    if (value.empty())
+        return false;
+    const std::wstring ours = std::wstring(L"LightMusic") + ext;
+    return _wcsicmp(value.c_str(), ours.c_str()) == 0 ||
+           _wcsicmp(value.c_str(), L"Applications\\LightMusic.exe") == 0;
+}
+
+// Restores the previous effective handler recorded by the app before its
+// first association change (only when the extension is still ours).
+void restore_associations_from_backup()
+{
+    const std::wstring ini = backup_ini_path();
+    if (ini.empty() || !file_exists(ini))
+        return;
+    std::vector<assoc_hash::DefaultRequest> requests;
+    for (const wchar_t* ext : lm::assoc::kExts) {
+        std::wstring previous;
+        const std::wstring key(ext + 1);
+        if (!read_backup_entry(ini, key.c_str(), previous))
+            continue;
+        const std::wstring fe =
+            std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") +
+            ext;
+        std::wstring choice;
+        bool choice_ours = false;
+        if (reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoiceLatest\\ProgId").c_str(),
+                           L"ProgId", choice) ||
+            reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoiceLatest").c_str(), L"ProgId",
+                           choice) ||
+            reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoice").c_str(), L"ProgId",
+                           choice)) {
+            choice_ours = is_our_progid_for(ext, choice);
+        }
+        if (choice_ours) {
+            assoc_hash::DefaultRequest req;
+            req.ext = ext;
+            if (!previous.empty() && !is_our_progid_for(ext, previous)) {
+                req.progid = previous;
+                req.enable = true;
+            } else {
+                req.progid = std::wstring(L"LightMusic") + ext;
+                req.enable = false;
+            }
+            requests.push_back(std::move(req));
+        }
+        const std::wstring ext_key = std::wstring(L"Software\\Classes\\") + ext;
+        std::wstring classes_value;
+        if (reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", classes_value) &&
+            is_our_progid_for(ext, classes_value)) {
+            if (!previous.empty() && !is_our_progid_for(ext, previous))
+                reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", previous);
+            else
+                reg_delete_value(HKEY_CURRENT_USER, ext_key.c_str(), L"");
+        }
+    }
+    if (!requests.empty()) {
+        std::vector<bool> results;
+        assoc_hash::apply_defaults_batch(requests, results, /*notify=*/true);
+    }
+    delete_file_if_exists(ini);
+}
+
 bool dir_exists(const std::wstring& p)
 {
     const DWORD a = GetFileAttributesW(p.c_str());
@@ -449,8 +571,8 @@ void close_running_app()
 }
 
 bool install_product(const std::wstring& dir, bool create_desktop, bool create_startmenu,
-                     bool seed_associations, bool elevated_allowed_system, std::wstring& status,
-                     bool& error)
+                     bool seed_associations, bool opt_startup, bool elevated_allowed_system,
+                     std::wstring& status, bool& error)
 {
     error = false;
     auto fail = [&](const std::wstring& msg) {
@@ -473,6 +595,8 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
         if (!CopyFileW(self.c_str(), uninst.c_str(), FALSE))
             return fail(L"Could not install the uninstaller to " + uninst);
     }
+    if (!g_opt.no_system)
+        apply_run_startup(exe, opt_startup);
     if (seed_associations) {
         // First-launch marker: the app seeds default file associations
         // for the interactive user (HKCU) on its next start, then deletes it.
@@ -529,7 +653,7 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
 
 void remove_openwith_registration()
 {
-    for (const wchar_t* ext : kAssocExts) {
+    for (const wchar_t* ext : lm::assoc::kExts) {
         const std::wstring progid = std::wstring(L"LightMusic") + ext;
         const std::wstring ow_key =
             std::wstring(L"Software\\Classes\\") + ext + L"\\OpenWithProgids";
@@ -606,6 +730,10 @@ bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool remove_sy
             ok = false;
         else
             notify_shell_item(SHCNE_DELETE, startmenu);
+    }
+    if (remove_system) {
+        restore_associations_from_backup();
+        apply_run_startup(std::wstring(), false);
     }
     remove_openwith_registration();
     if (remove_system)
@@ -950,6 +1078,10 @@ void paint_setup(SetupState& st)
     y += st.s(26);
     st.rc_opt4 = RECT{ left, y, right, y + st.s(26) };
     checkbox(st.rc_opt4, L"Associate audio files with LightMusic", st.opt_assoc);
+    y += st.s(26);
+    st.rc_opt5 = RECT{ left, y, right, y + st.s(26) };
+    checkbox(st.rc_opt5, L"Start with Windows (minimized to tray)", st.opt_startup);
+    y += st.s(26);
     y += st.s(10);
     if (!st.status.empty()) {
         draw_wrapped(c, st.fonts.small_strong, st.status,
@@ -978,7 +1110,8 @@ void do_install(SetupState& st)
     UpdateWindow(st.hwnd);
     const bool system = !g_opt.no_system && g_opt.elevated;
     const bool ok = install_product(st.install_dir, st.opt_desktop, st.opt_start_menu,
-                                    st.opt_assoc, system, st.status, st.status_error);
+                                    st.opt_assoc, st.opt_startup, system, st.status,
+                                    st.status_error);
     st.install_ok = ok;
     st.stage = SetupState::Stage::Done;
     InvalidateRect(st.hwnd, nullptr, FALSE);
@@ -1097,6 +1230,11 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (in_row(st->rc_opt5)) {
+                st->opt_startup = !st->opt_startup;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (in(st->rc_primary)) {
                 if (!g_opt.elevated && !g_opt.no_system) {
                     std::wstring extra;
@@ -1108,6 +1246,7 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                         extra += L" --no-launch";
                     if (!st->opt_assoc)
                         extra += L" --no-assoc";
+                    extra += st->opt_startup ? L" --startup" : L" --no-startup";
                     if (!g_opt.dir_override.empty())
                         extra += L" --dir \"" + g_opt.dir_override + L"\"";
                     extra += L" --auto-install";
@@ -1183,6 +1322,10 @@ Options parse_options()
             o.relaunch = true;
         else if (a == L"--no-assoc")
             o.no_assoc = true;
+        else if (a == L"--startup")
+            o.startup = true;
+        else if (a == L"--no-startup")
+            o.no_startup = true;
         else if (a == L"--remove-data")
             o.uninstall_remove_data = true;
         else if (a == L"--uninstall-continue")
@@ -1251,11 +1394,17 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         }
         const std::wstring dir =
             g_opt.dir_override.empty() ? default_install_dir() : g_opt.dir_override;
+        const bool installed_before = file_exists(join_ws(dir, L"LightMusic.exe"));
+        const bool opt_startup = g_opt.startup
+                                     ? true
+                                     : g_opt.no_startup
+                                           ? false
+                                           : (installed_before && run_startup_present());
         std::wstring status;
         bool error = false;
         const bool ok = install_product(dir, !g_opt.no_shortcuts, !g_opt.no_shortcuts,
-                                        !g_opt.no_assoc, !g_opt.no_system && g_opt.elevated,
-                                        status, error);
+                                        !g_opt.no_assoc, opt_startup,
+                                        !g_opt.no_system && g_opt.elevated, status, error);
         if (ok && g_opt.relaunch)
             launch_app_unelevated(join_ws(dir, L"LightMusic.exe"));
         return ok ? 0 : 1;
@@ -1281,6 +1430,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         st->opt_start_menu = !g_opt.no_startmenu && !g_opt.no_shortcuts;
         st->opt_launch = !g_opt.no_launch;
         st->opt_assoc = !g_opt.no_assoc;
+        st->opt_startup = g_opt.startup
+                              ? true
+                              : g_opt.no_startup
+                                    ? false
+                                    : (st->installed_before && run_startup_present());
     }
     st->opt_remove_data = g_opt.uninstall_remove_data;
 
@@ -1295,7 +1449,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     wc.lpszClassName = L"LightMusic.Setup";
     RegisterClassExW(&wc);
 
-    const int cw = st->s(560), ch = st->s(396);
+    const int cw = st->s(560), ch = st->s(432);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;

@@ -1,6 +1,8 @@
 #include "shell_integration.h"
 
 #include "assoc_hash.h"
+#include "assoc_support.h"
+#include "startup_support.h"
 #include "util.h"
 
 #include <windows.h>
@@ -13,6 +15,9 @@
 #include <shlobj.h>
 #include <shobjidl.h>
 
+#include <cstring>
+#include <map>
+#include <mutex>
 #include <thread>
 
 namespace {
@@ -88,9 +93,160 @@ bool reg_read_string(HKEY root, const std::wstring& sub_key, const wchar_t* valu
     return !out.empty();
 }
 
-const wchar_t* const kExts[] = {
-    L".mp3", L".flac", L".wav", L".aac", L".m4a", L".wma", L".mp2", L".ogg", L".opus", L".aiff",
-};
+const wchar_t* const* const kExts = lm::assoc::kExts;
+constexpr int kExtCount = lm::assoc::kCount;
+
+bool reg_write_string_if_changed(HKEY base, const std::wstring& sub_key,
+                                 const wchar_t* value_name, const std::wstring& value,
+                                 DWORD type = REG_SZ)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(base, sub_key.c_str(), 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+        DWORD existing_type = 0;
+        DWORD existing_size = 0;
+        const bool same = RegQueryValueExW(key, value_name, nullptr, &existing_type, nullptr,
+                                           &existing_size) == ERROR_SUCCESS &&
+                          existing_type == type &&
+                          existing_size == (value.size() + 1) * sizeof(wchar_t);
+        if (same) {
+            std::vector<wchar_t> buf(value.size() + 1, L'\0');
+            DWORD size = existing_size;
+            if (RegQueryValueExW(key, value_name, nullptr, &existing_type,
+                                 reinterpret_cast<BYTE*>(buf.data()), &size) == ERROR_SUCCESS &&
+                size == existing_size &&
+                std::memcmp(buf.data(), value.c_str(), size) == 0) {
+                RegCloseKey(key);
+                return true;
+            }
+        }
+        RegCloseKey(key);
+    }
+    return reg_write_string(base, sub_key, value_name, value, type);
+}
+
+bool reg_write_none_if_missing(HKEY base, const std::wstring& sub_key, const wchar_t* value_name)
+{
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(base, sub_key.c_str(), 0, KEY_QUERY_VALUE, &key) == ERROR_SUCCESS) {
+        DWORD type = 0;
+        DWORD size = 0;
+        const bool present =
+            RegQueryValueExW(key, value_name, nullptr, &type, nullptr, &size) == ERROR_SUCCESS;
+        RegCloseKey(key);
+        if (present)
+            return true;
+    }
+    return reg_write_none(base, sub_key, value_name);
+}
+
+bool reg_delete_default_value_if_equals(HKEY base, const std::wstring& sub_key,
+                                        const std::wstring& expected)
+{
+    std::wstring current;
+    if (!reg_read_string(base, sub_key, L"", current) ||
+        _wcsicmp(current.c_str(), expected.c_str()) != 0)
+        return false;
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(base, sub_key.c_str(), 0, KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+        return false;
+    RegDeleteValueW(key, L"");
+    RegCloseKey(key);
+    return true;
+}
+
+bool is_our_progid(const wchar_t* ext, const std::wstring& value)
+{
+    if (value.empty())
+        return false;
+    const std::wstring ours = progid_for(ext);
+    const std::wstring app_progid = L"Applications\\" + exe_name();
+    return _wcsicmp(value.c_str(), ours.c_str()) == 0 ||
+           _wcsicmp(value.c_str(), app_progid.c_str()) == 0;
+}
+
+bool read_effective_progid(const wchar_t* ext, std::wstring& out)
+{
+    out.clear();
+    if (!ext || !*ext)
+        return false;
+    const std::wstring fe =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\" + std::wstring(ext);
+    if (reg_read_string(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest\\ProgId", L"ProgId", out) ||
+        reg_read_string(HKEY_CURRENT_USER, fe + L"\\UserChoiceLatest", L"ProgId", out) ||
+        reg_read_string(HKEY_CURRENT_USER, fe + L"\\UserChoice", L"ProgId", out) ||
+        reg_read_string(HKEY_CURRENT_USER, classes_key(ext), L"", out))
+        return !out.empty();
+    return reg_read_string(HKEY_CLASSES_ROOT, ext, L"", out);
+}
+
+std::wstring backup_key_for(const wchar_t* ext)
+{
+    if (!ext)
+        return std::wstring();
+    return ext[0] == L'.' ? std::wstring(ext + 1) : std::wstring(ext);
+}
+
+std::wstring assoc_backup_path()
+{
+    return join_path(app_data_dir(), L"assoc-backup.ini");
+}
+
+std::map<std::wstring, std::wstring> load_assoc_backup()
+{
+    std::map<std::wstring, std::wstring> out;
+    const std::wstring path = assoc_backup_path();
+    if (path.empty())
+        return out;
+    std::vector<wchar_t> buf(32768, L'\0');
+    const DWORD n = GetPrivateProfileSectionW(L"Assoc", buf.data(),
+                                              static_cast<DWORD>(buf.size()), path.c_str());
+    if (n == 0)
+        return out;
+    const wchar_t* p = buf.data();
+    while (*p) {
+        const std::wstring line(p);
+        const size_t eq = line.find(L'=');
+        if (eq != std::wstring::npos)
+            out[line.substr(0, eq)] = line.substr(eq + 1);
+        p += line.size() + 1;
+    }
+    return out;
+}
+
+void save_assoc_backup(const std::map<std::wstring, std::wstring>& values)
+{
+    const std::wstring path = assoc_backup_path();
+    if (path.empty())
+        return;
+    std::wstring section;
+    for (const auto& kv : values) {
+        section += kv.first;
+        section += L'=';
+        section += kv.second;
+        section.push_back(L'\0');
+    }
+    if (section.empty())
+        section.push_back(L'\0');
+    else
+        section.push_back(L'\0');
+    WritePrivateProfileSectionW(L"Assoc", section.c_str(), path.c_str());
+}
+
+std::wstring run_value()
+{
+    wchar_t buf[2048] = {};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, lm::startup::kRunKey, lm::startup::kRunValue,
+                     RRF_RT_REG_SZ, nullptr, buf, &size) != ERROR_SUCCESS)
+        return std::wstring();
+    return std::wstring(buf);
+}
+
+std::mutex& assoc_apply_mutex()
+{
+    static std::mutex mutex;
+    return mutex;
+}
 
 std::wstring shortcut_path(bool start_menu)
 {
@@ -293,76 +449,185 @@ void ensure_openwith_registration()
         return;
     const std::wstring exe = exe_path();
     const std::wstring app_key = classes_key(L"Applications\\" + exe_name());
-    reg_write_string(HKEY_CURRENT_USER, app_key, L"FriendlyAppName", L"LightMusic");
-    reg_write_string(HKEY_CURRENT_USER, app_key + L"\\shell\\open\\command", L"",
-                     L"\"" + exe + L"\" \"%1\"");
-    reg_write_string(HKEY_CURRENT_USER, app_key + L"\\DefaultIcon", L"",
-                     L"\"" + exe + L"\",0", REG_EXPAND_SZ);
+    reg_write_string_if_changed(HKEY_CURRENT_USER, app_key, L"FriendlyAppName", L"LightMusic");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, app_key + L"\\shell\\open\\command", L"",
+                                L"\"" + exe + L"\" \"%1\"");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, app_key + L"\\DefaultIcon", L"",
+                                L"\"" + exe + L"\",0", REG_EXPAND_SZ);
 
     const std::wstring cap_key = L"Software\\LightMusic\\Capabilities";
-    reg_write_string(HKEY_CURRENT_USER, cap_key, L"ApplicationName", L"LightMusic");
-    reg_write_string(HKEY_CURRENT_USER, cap_key, L"ApplicationDescription",
-                     L"LightMusic audio player");
-    reg_write_string(HKEY_CURRENT_USER, cap_key, L"ApplicationIcon",
-                     L"\"" + exe + L"\",0");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, cap_key, L"ApplicationName", L"LightMusic");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, cap_key, L"ApplicationDescription",
+                                L"LightMusic audio player");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, cap_key, L"ApplicationIcon",
+                                L"\"" + exe + L"\",0");
 
-    for (const wchar_t* ext : kExts) {
+    for (int i = 0; i < kExtCount; ++i) {
+        const wchar_t* ext = kExts[i];
         const std::wstring progid = progid_for(ext);
-        reg_write_none(HKEY_CURRENT_USER, app_key + L"\\SupportedTypes", ext);
-        reg_write_none(HKEY_CURRENT_USER, classes_key(std::wstring(ext) + L"\\OpenWithProgids"),
-                       progid.c_str());
-        reg_write_string(HKEY_CURRENT_USER, classes_key(progid), L"", L"Music file");
-        reg_write_string(HKEY_CURRENT_USER, classes_key(progid), L"AppUserModelID",
-                         L"LightSuite.LightMusic");
-        reg_write_string(HKEY_CURRENT_USER, classes_key(progid + L"\\shell\\open\\command"), L"",
-                         L"\"" + exe + L"\" \"%1\"");
-        reg_write_string(HKEY_CURRENT_USER, classes_key(progid + L"\\DefaultIcon"), L"",
-                         L"\"" + exe + L"\",0", REG_EXPAND_SZ);
-        reg_write_string(HKEY_CURRENT_USER, cap_key + L"\\FileAssociations", ext, progid);
+        reg_write_none_if_missing(HKEY_CURRENT_USER, app_key + L"\\SupportedTypes", ext);
+        reg_write_none_if_missing(HKEY_CURRENT_USER,
+                                  classes_key(std::wstring(ext) + L"\\OpenWithProgids"),
+                                  progid.c_str());
+        reg_write_string_if_changed(HKEY_CURRENT_USER, classes_key(progid), L"",
+                                    L"Music file");
+        reg_write_string_if_changed(HKEY_CURRENT_USER, classes_key(progid), L"AppUserModelID",
+                                    L"LightSuite.LightMusic");
+        reg_write_string_if_changed(HKEY_CURRENT_USER,
+                                    classes_key(progid + L"\\shell\\open\\command"), L"",
+                                    L"\"" + exe + L"\" \"%1\"");
+        reg_write_string_if_changed(HKEY_CURRENT_USER, classes_key(progid + L"\\DefaultIcon"),
+                                    L"", L"\"" + exe + L"\",0", REG_EXPAND_SZ);
+        reg_write_string_if_changed(HKEY_CURRENT_USER, cap_key + L"\\FileAssociations", ext,
+                                    progid);
     }
-    reg_write_string(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", L"LightMusic",
-                     L"Software\\LightMusic\\Capabilities");
+    reg_write_string_if_changed(HKEY_CURRENT_USER, L"Software\\RegisteredApplications",
+                                L"LightMusic", L"Software\\LightMusic\\Capabilities");
+}
+
+std::vector<bool> apply_associations(const std::vector<ExtToggle>& changes)
+{
+    std::vector<bool> states;
+    states.reserve(changes.size());
+    for (const ExtToggle& c : changes)
+        states.push_back(c.ext ? ext_associated_with_us(c.ext) : false);
+    if (changes.empty())
+        return states;
+    if (lm_dev_mode())
+        return states;
+
+    std::lock_guard<std::mutex> lock(assoc_apply_mutex());
+    bool any_enable = false;
+    bool any_request = false;
+    std::map<std::wstring, std::wstring> backup;
+    bool backup_loaded = false;
+    bool backup_changed = false;
+
+    std::vector<assoc_hash::DefaultRequest> requests;
+    // Per change: [disable ours] and optionally [restore saved previous].
+    struct ChangePlan {
+        const wchar_t* ext = nullptr;
+        bool on = false;
+        bool has_saved = false;
+        std::wstring saved;
+        size_t change_index = 0;
+    };
+    std::vector<ChangePlan> plans;
+    plans.reserve(changes.size());
+
+    for (size_t ci = 0; ci < changes.size(); ++ci) {
+        const ExtToggle& c = changes[ci];
+        if (!c.ext || !*c.ext)
+            continue;
+        ChangePlan plan;
+        plan.ext = c.ext;
+        plan.on = c.on;
+        plan.change_index = ci;
+        if (c.on) {
+            any_enable = true;
+            if (!backup_loaded) {
+                backup = load_assoc_backup();
+                backup_loaded = true;
+            }
+            const std::wstring key = backup_key_for(c.ext);
+            if (backup.find(key) == backup.end()) {
+                std::wstring previous;
+                if (read_effective_progid(c.ext, previous) && !is_our_progid(c.ext, previous))
+                    backup[key] = previous;
+                else
+                    backup[key] = L"";
+                backup_changed = true;
+            }
+            assoc_hash::DefaultRequest req;
+            req.ext = c.ext;
+            req.progid = progid_for(c.ext);
+            req.enable = true;
+            requests.push_back(std::move(req));
+            any_request = true;
+        } else {
+            const std::wstring saved_key = backup_key_for(c.ext);
+            if (!backup_loaded) {
+                backup = load_assoc_backup();
+                backup_loaded = true;
+            }
+            auto it = backup.find(saved_key);
+            if (it != backup.end()) {
+                plan.has_saved = true;
+                plan.saved = it->second;
+            }
+            assoc_hash::DefaultRequest clear_req;
+            clear_req.ext = c.ext;
+            clear_req.progid = progid_for(c.ext);
+            clear_req.enable = false;
+            requests.push_back(std::move(clear_req));
+            any_request = true;
+            if (plan.has_saved && !plan.saved.empty() && !is_our_progid(c.ext, plan.saved)) {
+                assoc_hash::DefaultRequest restore_req;
+                restore_req.ext = c.ext;
+                restore_req.progid = plan.saved;
+                restore_req.enable = true;
+                requests.push_back(std::move(restore_req));
+            }
+        }
+        plans.push_back(std::move(plan));
+    }
+    if (!any_request)
+        return states;
+
+    // Register ProgID/OpenWith/Capabilities once for the whole apply.
+    if (any_enable)
+        ensure_openwith_registration();
+
+    std::vector<bool> results;
+    assoc_hash::apply_defaults_batch(requests, results, /*notify=*/false);
+
+    // Per-extension HKCU\Software\Classes\<ext> default (only when changed).
+    for (const ChangePlan& plan : plans) {
+        const std::wstring ext_key = classes_key(plan.ext);
+        if (plan.on) {
+            reg_write_string_if_changed(HKEY_CURRENT_USER, ext_key, L"", progid_for(plan.ext));
+        } else {
+            std::wstring current;
+            if (reg_read_string(HKEY_CURRENT_USER, ext_key, L"", current) &&
+                _wcsicmp(current.c_str(), progid_for(plan.ext).c_str()) == 0) {
+                if (plan.has_saved && !plan.saved.empty())
+                    reg_write_string_if_changed(HKEY_CURRENT_USER, ext_key, L"", plan.saved);
+                else
+                    reg_delete_default_value_if_equals(HKEY_CURRENT_USER, ext_key,
+                                                       progid_for(plan.ext));
+            }
+        }
+    }
+    if (backup_changed)
+        save_assoc_backup(backup);
+
+    // One association refresh for the whole batch.
+    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+
+    for (const ChangePlan& plan : plans)
+        states[plan.change_index] = ext_associated_with_us(plan.ext);
+    // results are advisory here: the returned states are re-read from Windows.
+    (void)results;
+    return states;
 }
 
 void seed_file_associations()
 {
     if (lm_dev_mode())
         return;
-    for (const wchar_t* ext : kExts)
-        set_ext_association(ext, true);
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+    std::vector<ExtToggle> changes;
+    changes.reserve(kExtCount);
+    for (int i = 0; i < kExtCount; ++i)
+        changes.push_back(ExtToggle{ kExts[i], true });
+    apply_associations(changes);
 }
 
 bool set_ext_association(const wchar_t* ext, bool on)
 {
     if (!ext || !*ext)
         return false;
-    if (lm_dev_mode())
-        return ext_associated_with_us(ext);
-    const std::wstring progid = progid_for(ext);
-    if (on) {
-        // Candidate registration first so the ProgID exists for the choice.
-        ensure_openwith_registration();
-        reg_write_string(HKEY_CURRENT_USER, classes_key(ext), L"", progid);
-        assoc_hash::set_default(ext, progid);
-    } else {
-        assoc_hash::clear_default(ext, progid);
-        // Remove the legacy per-user extension default only when it is ours.
-        wchar_t value[256] = {};
-        DWORD size = sizeof(value);
-        if (RegGetValueW(HKEY_CURRENT_USER, classes_key(ext).c_str(), L"", RRF_RT_REG_SZ, nullptr,
-                         value, &size) == ERROR_SUCCESS &&
-            std::wstring(value) == progid) {
-            HKEY key = nullptr;
-            if (RegOpenKeyExW(HKEY_CURRENT_USER, classes_key(ext).c_str(), 0, KEY_SET_VALUE,
-                              &key) == ERROR_SUCCESS) {
-                RegDeleteValueW(key, L"");
-                RegCloseKey(key);
-            }
-        }
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
-    }
-    return ext_associated_with_us(ext);
+    const std::vector<bool> states = apply_associations({ ExtToggle{ ext, on } });
+    return !states.empty() ? states[0] : ext_associated_with_us(ext);
 }
 
 void open_default_app_picker_async(HWND notify_hwnd, UINT notify_msg, const wchar_t* ext)
@@ -373,6 +638,32 @@ void open_default_app_picker_async(HWND notify_hwnd, UINT notify_msg, const wcha
         if (notify_hwnd && notify_msg && IsWindow(notify_hwnd))
             PostMessageW(notify_hwnd, notify_msg, 0, 0);
     }).detach();
+}
+
+bool autostart_enabled()
+{
+    const std::wstring value = run_value();
+    return !value.empty() && lm::startup::is_lightmusic_command(value);
+}
+
+bool apply_autostart(bool on)
+{
+    if (lm_dev_mode())
+        return autostart_enabled();
+    if (on) {
+        const std::wstring command = lm::startup::run_command(exe_path());
+        if (run_value() != command)
+            reg_write_string(HKEY_CURRENT_USER, lm::startup::kRunKey, lm::startup::kRunValue,
+                             command);
+        return autostart_enabled();
+    }
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, lm::startup::kRunKey, 0, KEY_SET_VALUE, &key) ==
+        ERROR_SUCCESS) {
+        RegDeleteValueW(key, lm::startup::kRunValue);
+        RegCloseKey(key);
+    }
+    return autostart_enabled();
 }
 
 bool shortcut_is_current(bool start_menu)

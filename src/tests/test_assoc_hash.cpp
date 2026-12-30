@@ -3,6 +3,8 @@
 #include <string>
 
 #include "assoc_hash.h"
+#include "assoc_support.h"
+#include "startup_support.h"
 
 void run_assoc_hash_tests()
 {
@@ -33,4 +35,14 @@ void run_assoc_hash_tests()
     CHECK_EQ(compute_legacy_hash(legacy), std::string("U6Es7iiWOJU="));
     CHECK_EQ(compute_legacy_hash(L""), std::string());
     CHECK_EQ(compute_legacy_hash(L"ab"), std::string());
+
+    // Shared supported-extension list and startup Run command formatting.
+    CHECK_EQ(lm::assoc::kCount, 10);
+    CHECK(lm::assoc::is_supported_ext(L".mp3"));
+    CHECK(lm::assoc::is_supported_ext(L".FLAC"));
+    CHECK(!lm::assoc::is_supported_ext(L".txt"));
+    const std::wstring run_cmd = lm::startup::run_command(L"C:\\Program Files\\LightMusic\\LightMusic.exe");
+    CHECK_EQ(run_cmd, std::wstring(L"\"C:\\Program Files\\LightMusic\\LightMusic.exe\" --minimized"));
+    CHECK(lm::startup::is_lightmusic_command(run_cmd));
+    CHECK(!lm::startup::is_lightmusic_command(L"\"C:\\Other\\app.exe\" --minimized"));
 }
