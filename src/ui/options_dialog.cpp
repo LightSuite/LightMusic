@@ -208,7 +208,6 @@ struct OptionsState {
     DialogChromeHit chrome_pressed = DialogChromeHit::None;
     bool tracking = false;
     RECT rc_assoc_desc{};
-    RECT rc_hint{};
     HICON caption_icon = nullptr;
     // Windowless render size (tests harness only): when hwnd is null,
     // layout/paint use these instead of GetClientRect.
@@ -774,10 +773,6 @@ void layout_dialog(OptionsState* state)
         add_update_row(card, right_x, y_right);
         end_card(card, y_right);
     }
-
-    const int content_bottom = std::max(y_left, y_right) - S(kCardGap);
-    state->rc_hint = { S(kPad) + S(4), content_bottom + S(8), w - S(kPad),
-                       content_bottom + S(8) + S(16) };
 
     // Place EDIT children vertically centred inside their painted frames.
     for (const Row& row : state->rows) {
@@ -1527,13 +1522,6 @@ void paint_dialog(OptionsState* state, HDC dc)
                  card.rect.right - S(kRowInset), card.rect.top + S(10) + S(kSectionH) };
         canvas.text(state->fonts.small_strong, card.section, sr, DT_LEFT | DT_END_ELLIPSIS,
                     theme.text2);
-    }
-
-    // Footer hint (native title bar carries the window title and controls).
-    if (state->rc_hint.right > state->rc_hint.left) {
-        canvas.text(state->fonts.small,
-                    L"Changes apply immediately and are saved automatically.", state->rc_hint,
-                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     }
 
     // File associations hint.

@@ -816,6 +816,63 @@ void YoutubeRefusalMemory::clear()
     entries_.clear();
 }
 
+const std::vector<std::wstring>& youtube_cache_extensions()
+{
+    static const std::vector<std::wstring> kExtensions = {
+        L".opus", L".m4a", L".webm", L".mp4",
+    };
+    return kExtensions;
+}
+
+std::wstring youtube_ytdlp_resolve_format_selector()
+{
+    return L"251/140/bestaudio[acodec=opus]/bestaudio[ext=m4a]/bestaudio";
+}
+
+std::wstring youtube_ytdlp_download_format_selector(bool opus_cache_safe)
+{
+    if (opus_cache_safe)
+        return youtube_ytdlp_resolve_format_selector();
+    return L"140/bestaudio[ext=m4a]/bestaudio[ext=mp4]";
+}
+
+std::vector<std::wstring> youtube_ytdlp_download_extra_args(
+    bool opus_cache_safe, const std::wstring& ffmpeg_location)
+{
+    if (!opus_cache_safe)
+        return {};
+    std::vector<std::wstring> args = { L"--remux-video", L"opus" };
+    if (!ffmpeg_location.empty()) {
+        args.push_back(L"--ffmpeg-location");
+        args.push_back(ffmpeg_location);
+    }
+    return args;
+}
+
+bool youtube_visionos_should_retry(YoutubeErrorKind kind,
+                                   const std::wstring& playability_status)
+{
+    if (kind == YoutubeErrorKind::BotCheck || kind == YoutubeErrorKind::Network)
+        return true;
+    const std::wstring status = lower_ascii_copy(playability_status);
+    return status == L"login_required" || status == L"unplayable";
+}
+
+bool youtube_native_botcheck_refusal(YoutubeErrorKind kind)
+{
+    return kind == YoutubeErrorKind::BotCheck || kind == YoutubeErrorKind::Network;
+}
+
+bool youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind native_kind,
+                                            YoutubeErrorKind first_kind, bool cancelled)
+{
+    if (cancelled || !youtube_native_botcheck_refusal(native_kind))
+        return false;
+    return first_kind == YoutubeErrorKind::BotCheck ||
+           first_kind == YoutubeErrorKind::Network ||
+           first_kind == YoutubeErrorKind::Other;
+}
+
 std::vector<std::wstring> youtube_ytdlp_extractor_args(const std::wstring& player_clients)
 {
     const std::wstring clients =

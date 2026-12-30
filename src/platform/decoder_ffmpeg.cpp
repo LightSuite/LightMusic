@@ -592,6 +592,11 @@ private:
 
 } // namespace
 
+std::wstring ffmpeg_executable_path()
+{
+    return find_ffmpeg();
+}
+
 void abort_pending_audio_opens()
 {
     g_abort_gen.fetch_add(1);

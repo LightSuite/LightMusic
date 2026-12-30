@@ -16,6 +16,8 @@ void lmVorbisClose(void* handle);
 
 std::unique_ptr<AudioDecoder> make_mf_decoder();
 std::unique_ptr<AudioDecoder> make_ffmpeg_decoder();
+// Resolved ffmpeg.exe path (beside exe, tools dir, or PATH), empty if absent.
+std::wstring ffmpeg_executable_path();
 std::unique_ptr<AudioDecoder> make_vorbis_decoder();
 std::unique_ptr<AudioDecoder> make_aiff_decoder();
 std::unique_ptr<AudioDecoder> make_wav_decoder();

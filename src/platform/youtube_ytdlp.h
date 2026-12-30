@@ -73,4 +73,12 @@ using YoutubePlayerHttpHook = std::function<bool(const std::string& body,
                                                  const std::wstring& proxy_url,
                                                  std::string& response, int& status_out)>;
 void youtube_set_player_http_hook_for_tests(YoutubePlayerHttpHook hook);
+// Test seam: overrides the egress endpoint list so retry routing is
+// deterministic without touching host adapters. Entries: ""/"default" =
+// default route, "proxy:<url>" = explicit proxy, otherwise a source IP.
+void youtube_set_egress_endpoints_for_tests(const std::vector<std::wstring>& endpoints);
+// Test seam: runs only the native visionOS resolver (no yt-dlp fallback).
+bool youtube_test_try_visionos_resolve(const std::wstring& video_id,
+                                       YoutubeStreamInfo& info_out,
+                                       YoutubeErrorKind& kind_out, std::wstring& error_out);
 void youtube_reset_runtime_state_for_tests();

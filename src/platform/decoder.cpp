@@ -125,12 +125,27 @@ std::unique_ptr<AudioDecoder> open_audio_decoder(const std::wstring& path, std::
         return nullptr;
     }
     if (ext == L"opus") {
-        std::wstring e_opus, e_mf;
+        std::wstring e_opus, e_mf, e_ff;
         if (auto d = try_open(make_opus_decoder, path, e_opus, info))
             return d;
         if (auto d = try_open(make_mf_decoder, path, e_mf, info))
             return d;
-        error = pick_error(e_opus, e_mf);
+        if (auto d = try_open(make_ffmpeg_decoder, path, e_ff, info))
+            return d;
+        error = pick_error(e_opus, pick_error(e_mf, e_ff));
+        return nullptr;
+    }
+    if (ext == L"webm" || ext == L"mka") {
+        // YouTube Opus 251 downloads use WebM; Media Foundation handles it
+        // when Web Media Extensions are present, otherwise try ffmpeg.
+        std::wstring e_mf, e_ff;
+        if (auto d = try_open(make_mf_decoder, path, e_mf, info))
+            return d;
+        if (auto d = try_open(make_ffmpeg_decoder, path, e_ff, info))
+            return d;
+        error = pick_error(e_mf, e_ff);
+        if (error.empty() || error == L"No decoder available")
+            error = L"No decoder available for ." + ext;
         return nullptr;
     }
     if (ext == L"aif" || ext == L"aiff") {

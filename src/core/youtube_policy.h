@@ -20,6 +20,7 @@ inline constexpr const wchar_t* kVisionosUserAgent =
 inline constexpr int kYtWebClientId = 1;
 inline constexpr int kYtVisionosClientId = 101;
 inline constexpr const wchar_t* kYtDlpPlayerClients = L"default,web_safari";
+inline constexpr const wchar_t* kYtDlpAltPlayerClients = L"web_safari,tv";
 inline constexpr uint64_t kYtDlpMaxAgeSec = 7ull * 24ull * 3600ull;
 
 // ---- InnerTube search -------------------------------------------------
@@ -116,6 +117,30 @@ private:
     };
     std::vector<Entry> entries_;
 };
+
+// ---- yt-dlp audio format / cache / retry policy -----------------------
+// Cache file extensions searched for a downloaded video id, preferred first.
+const std::vector<std::wstring>& youtube_cache_extensions();
+// Format selectors prefer Opus (251) then AAC (140), then any best audio.
+// Progressive streaming always prefers Opus (FFmpeg decodes WebM/Opus);
+// cache downloads only request Opus when the local Ogg Opus remux path is
+// available, otherwise they keep the safe AAC/m4a fallback.
+std::wstring youtube_ytdlp_resolve_format_selector();
+std::wstring youtube_ytdlp_download_format_selector(bool opus_cache_safe);
+std::vector<std::wstring> youtube_ytdlp_download_extra_args(
+    bool opus_cache_safe, const std::wstring& ffmpeg_location);
+
+// ---- visionOS / yt-dlp refusal retry policy ---------------------------
+// True when a native visionOS failure is bot-check/refusal-like and should
+// get one fresh-visitor retry on another egress route before yt-dlp.
+bool youtube_visionos_should_retry(YoutubeErrorKind kind,
+                                   const std::wstring& playability_status);
+// True when the native path ended in a bot-check/egress refusal.
+bool youtube_native_botcheck_refusal(YoutubeErrorKind kind);
+// True when the yt-dlp fallback should retry once with the alternative
+// player-client set after its first failure.
+bool youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind native_kind,
+                                            YoutubeErrorKind first_kind, bool cancelled);
 
 // ---- yt-dlp hygiene ---------------------------------------------------
 std::vector<std::wstring> youtube_ytdlp_extractor_args(const std::wstring& player_clients);

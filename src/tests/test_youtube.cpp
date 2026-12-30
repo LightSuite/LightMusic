@@ -1,5 +1,6 @@
 #include "test_util.h"
 
+#include <algorithm>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -643,6 +644,158 @@ void test_youtube_policy_ytdlp_prefetch()
     CHECK(d.start_download);
 }
 
+void test_youtube_policy_format_cache()
+{
+    const std::vector<std::wstring>& exts = youtube_cache_extensions();
+    CHECK_EQ(exts.size(), size_t{4});
+    CHECK_EQ(exts[0], std::wstring(L".opus"));
+    CHECK(std::find(exts.begin(), exts.end(), L".webm") != exts.end());
+    CHECK(std::find(exts.begin(), exts.end(), L".m4a") != exts.end());
+    CHECK(std::find(exts.begin(), exts.end(), L".mp4") != exts.end());
+
+    const std::wstring resolve = youtube_ytdlp_resolve_format_selector();
+    CHECK(resolve.rfind(L"251/140/", 0) == 0);
+    CHECK(resolve.find(L"bestaudio[acodec=opus]") != std::wstring::npos);
+    CHECK(resolve.find(L"bestaudio[ext=m4a]") != std::wstring::npos);
+    CHECK_EQ(youtube_ytdlp_download_format_selector(true), resolve);
+    const std::wstring safe = youtube_ytdlp_download_format_selector(false);
+    CHECK(safe.rfind(L"140/", 0) == 0);
+    CHECK(safe.find(L"251") == std::wstring::npos);
+
+    const std::vector<std::wstring> extra =
+        youtube_ytdlp_download_extra_args(true, L"C:\\ff\\ffmpeg.exe");
+    CHECK_EQ(extra.size(), size_t{4});
+    CHECK_EQ(extra[0], std::wstring(L"--remux-video"));
+    CHECK_EQ(extra[1], std::wstring(L"opus"));
+    CHECK_EQ(extra[2], std::wstring(L"--ffmpeg-location"));
+    CHECK_EQ(extra[3], std::wstring(L"C:\\ff\\ffmpeg.exe"));
+    CHECK_EQ(youtube_ytdlp_download_extra_args(true, L"").size(), size_t{2});
+    CHECK(youtube_ytdlp_download_extra_args(false, L"C:\\ff\\ffmpeg.exe").empty());
+
+    CHECK_EQ(youtube_ytdlp_extractor_args(kYtDlpAltPlayerClients)[1],
+             std::wstring(L"youtube:player_client=web_safari,tv"));
+
+    CHECK(youtube_visionos_should_retry(YoutubeErrorKind::BotCheck, L""));
+    CHECK(youtube_visionos_should_retry(YoutubeErrorKind::Network, L""));
+    CHECK(youtube_visionos_should_retry(YoutubeErrorKind::NeedsAccount, L"LOGIN_REQUIRED"));
+    CHECK(youtube_visionos_should_retry(YoutubeErrorKind::NotAvailable, L"UNPLAYABLE"));
+    CHECK(!youtube_visionos_should_retry(YoutubeErrorKind::NeedsAccount, L"OK"));
+    CHECK(!youtube_visionos_should_retry(YoutubeErrorKind::NotAvailable, L"ERROR"));
+    CHECK(!youtube_visionos_should_retry(YoutubeErrorKind::Cipher, L""));
+    CHECK(youtube_native_botcheck_refusal(YoutubeErrorKind::BotCheck));
+    CHECK(youtube_native_botcheck_refusal(YoutubeErrorKind::Network));
+    CHECK(!youtube_native_botcheck_refusal(YoutubeErrorKind::NeedsAccount));
+    CHECK(youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind::BotCheck,
+                                                 YoutubeErrorKind::BotCheck, false));
+    CHECK(youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind::Network,
+                                                 YoutubeErrorKind::Other, false));
+    CHECK(!youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind::BotCheck,
+                                                  YoutubeErrorKind::BotCheck, true));
+    CHECK(!youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind::BotCheck,
+                                                  YoutubeErrorKind::NeedsAccount, false));
+    CHECK(!youtube_ytdlp_should_retry_alt_clients(YoutubeErrorKind::NeedsAccount,
+                                                  YoutubeErrorKind::BotCheck, false));
+}
+
+void test_youtube_policy_visionos_retry()
+{
+    const std::string bot_json =
+        "{\"playabilityStatus\":{\"status\":\"LOGIN_REQUIRED\","
+        "\"reason\":\"Sign in to confirm you're not a bot\"}}";
+    const std::string ok_json =
+        "{\"playabilityStatus\":{\"status\":\"OK\"},"
+        "\"videoDetails\":{\"lengthSeconds\":\"213\"},"
+        "\"streamingData\":{\"adaptiveFormats\":["
+        "{\"itag\":140,\"url\":\"https://rr1.googlevideo.com/aac\",\"mimeType\":\"audio/mp4\"},"
+        "{\"itag\":251,\"url\":\"https://rr1.googlevideo.com/opus\",\"mimeType\":\"audio/webm\"}]}}";
+
+    // Bot check -> one retry with fresh visitorData on IPv6, then success.
+    youtube_reset_runtime_state_for_tests();
+    youtube_set_egress_endpoints_for_tests({ L"127.0.0.1", L"::1" });
+    std::vector<std::pair<std::string, std::wstring>> calls;
+    youtube_set_player_http_hook_for_tests(
+        [&](const std::string& body, const std::wstring& proxy, std::string& response,
+            int& status) {
+            calls.emplace_back(body, proxy);
+            response = calls.size() == 1 ? bot_json : ok_json;
+            status = 200;
+            return true;
+        });
+    YoutubeStreamInfo info;
+    YoutubeErrorKind kind = YoutubeErrorKind::Other;
+    std::wstring error;
+    CHECK(youtube_test_try_visionos_resolve(L"vidRetry", info, kind, error));
+    CHECK(kind == YoutubeErrorKind::None);
+    CHECK_EQ(calls.size(), size_t{2});
+    CHECK(calls[0].first.find("test-visitor-data") != std::string::npos);
+    CHECK(calls[0].first.find("test-visitor-data-fresh") == std::string::npos);
+    CHECK(calls[1].first.find("test-visitor-data-fresh") != std::string::npos);
+    CHECK(!calls[0].second.empty());
+    CHECK(!calls[1].second.empty());
+    CHECK(calls[0].second != calls[1].second);
+    CHECK_EQ(info.url, std::wstring(L"https://rr1.googlevideo.com/opus"));
+    CHECK_EQ(info.source_address, std::wstring(L"::1"));
+    youtube_reset_runtime_state_for_tests();
+
+    // Success on the first attempt: no retry loop.
+    youtube_set_egress_endpoints_for_tests({ L"127.0.0.1", L"::1" });
+    size_t success_calls = 0;
+    youtube_set_player_http_hook_for_tests(
+        [&](const std::string&, const std::wstring&, std::string& response, int& status) {
+            ++success_calls;
+            response = ok_json;
+            status = 200;
+            return true;
+        });
+    info = YoutubeStreamInfo{};
+    kind = YoutubeErrorKind::Other;
+    error.clear();
+    CHECK(youtube_test_try_visionos_resolve(L"vidOnce", info, kind, error));
+    CHECK_EQ(success_calls, size_t{1});
+    CHECK_EQ(info.source_address, std::wstring(L"127.0.0.1"));
+    youtube_reset_runtime_state_for_tests();
+
+    // Two refusals: bounded to exactly one retry.
+    youtube_set_egress_endpoints_for_tests({ L"127.0.0.1", L"::1" });
+    size_t bot_calls = 0;
+    youtube_set_player_http_hook_for_tests(
+        [&](const std::string&, const std::wstring&, std::string& response, int& status) {
+            ++bot_calls;
+            response = bot_json;
+            status = 200;
+            return true;
+        });
+    info = YoutubeStreamInfo{};
+    kind = YoutubeErrorKind::Other;
+    error.clear();
+    CHECK(!youtube_test_try_visionos_resolve(L"vidBounded", info, kind, error));
+    CHECK_EQ(bot_calls, size_t{2});
+    CHECK(kind == YoutubeErrorKind::BotCheck);
+    CHECK(error.find(L"not a bot") != std::wstring::npos);
+    youtube_reset_runtime_state_for_tests();
+
+    // UNPLAYABLE refusal also retries once with a fresh visitor.
+    const std::string unplayable =
+        "{\"playabilityStatus\":{\"status\":\"UNPLAYABLE\",\"reason\":\"Refused\"}}";
+    youtube_set_egress_endpoints_for_tests({ L"127.0.0.1", L"::1" });
+    calls.clear();
+    youtube_set_player_http_hook_for_tests(
+        [&](const std::string& body, const std::wstring& proxy, std::string& response,
+            int& status) {
+            calls.emplace_back(body, proxy);
+            response = calls.size() == 1 ? unplayable : ok_json;
+            status = 200;
+            return true;
+        });
+    info = YoutubeStreamInfo{};
+    kind = YoutubeErrorKind::Other;
+    error.clear();
+    CHECK(youtube_test_try_visionos_resolve(L"vidUnplayable", info, kind, error));
+    CHECK_EQ(calls.size(), size_t{2});
+    CHECK(calls[1].first.find("test-visitor-data-fresh") != std::string::npos);
+    youtube_reset_runtime_state_for_tests();
+}
+
 } // namespace
 
 void test_youtube_thumbnails()
@@ -715,4 +868,6 @@ void run_youtube_tests()
     test_youtube_policy_player();
     test_youtube_policy_refusals();
     test_youtube_policy_ytdlp_prefetch();
+    test_youtube_policy_format_cache();
+    test_youtube_policy_visionos_retry();
 }

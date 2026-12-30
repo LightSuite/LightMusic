@@ -25,6 +25,7 @@
 #include <tlhelp32.h>
 
 #include "platform/action_log.h"
+#include "platform/decoder_internal.h"
 #include "platform/egress_proxy.h"
 #include "json.h"
 #include "utf8.h"
@@ -687,8 +688,18 @@ struct EgressEndpoint {
     std::wstring value; // proxy URL, or local source IP literal
 };
 
+// Test seam: deterministic endpoint list (empty = host discovery).
+std::mutex g_test_egress_mutex;
+bool g_test_egress_active = false;
+std::vector<EgressEndpoint> g_test_egress_endpoints;
+
 std::vector<EgressEndpoint> load_endpoints()
 {
+    {
+        std::lock_guard<std::mutex> lock(g_test_egress_mutex);
+        if (g_test_egress_active)
+            return g_test_egress_endpoints;
+    }
     std::vector<EgressEndpoint> endpoints;
     std::vector<std::wstring> v4;
     std::vector<std::wstring> v6;
@@ -861,6 +872,41 @@ uint64_t egress_mark_failure(const EgressEndpoint& ep, bool botgate)
     health.cooldown_until = egress_now_sec() + base * factor;
     g_egress_health_dirty = true;
     return base * factor;
+}
+
+bool egress_is_healthy(const EgressEndpoint& ep)
+{
+    const uint64_t now = egress_now_sec();
+    std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+    const auto it = g_egress_health.find(egress_key(ep));
+    return it == g_egress_health.end() || it->second.cooldown_until <= now;
+}
+
+bool egress_is_ipv6_literal(const EgressEndpoint& ep)
+{
+    return !ep.is_proxy && ep.value.find(L':') != std::wstring::npos;
+}
+
+// Retry route after a refusal: prefer a healthy IPv6 route (IPv4 reputation
+// is classically worse), else the next healthy route, else the same route
+// once with a fresh visitorData.
+size_t pick_retry_egress_index(const std::vector<EgressEndpoint>& endpoints, size_t current)
+{
+    const size_t n = endpoints.size();
+    if (n == 0)
+        return 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (i == current || !egress_is_ipv6_literal(endpoints[i]))
+            continue;
+        if (egress_is_healthy(endpoints[i]))
+            return i;
+    }
+    for (size_t off = 1; off < n; ++off) {
+        const size_t i = (current + off) % n;
+        if (egress_is_healthy(endpoints[i]))
+            return i;
+    }
+    return current;
 }
 
 // Returns the first route at/after `start` whose cooldown has expired, or
@@ -1584,7 +1630,7 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
 }
 
 
-std::vector<std::wstring> base_args()
+std::vector<std::wstring> base_args(const std::wstring& player_clients = kYtDlpPlayerClients)
 {
     std::vector<std::wstring> args = { L"--ignore-config", L"--no-warnings", L"--no-progress" };
     // Deliberate JS runtime + player-client policy instead of relying on
@@ -1598,7 +1644,7 @@ std::vector<std::wstring> base_args()
         runtimes.push_back(L"quickjs");
     for (const std::wstring& arg : youtube_js_runtime_args(runtimes))
         args.push_back(arg);
-    for (const std::wstring& arg : youtube_ytdlp_extractor_args(kYtDlpPlayerClients))
+    for (const std::wstring& arg : youtube_ytdlp_extractor_args(player_clients))
         args.push_back(arg);
     const EgressEndpoint endpoint = current_endpoint(load_endpoints());
     if (endpoint.is_proxy) {
@@ -2064,7 +2110,7 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id)
     const std::wstring cache = youtube_cache_dir();
     if (cache.empty())
         return std::wstring();
-    for (const wchar_t* ext : { L".m4a", L".mp4", L".webm" }) {
+    for (const std::wstring& ext : youtube_cache_extensions()) {
         const std::wstring path = join_path(cache, video_id + ext);
         if (file_exists(path))
             return path;
@@ -2295,11 +2341,19 @@ bool download_youtube_audio(const std::wstring& video_id, std::wstring& file_out
         error_out = L"YouTube: could not create the cache folder.";
         return false;
     }
+    // Opus 251 (WebM) is remuxed to Ogg Opus when ffmpeg is available so the
+    // cached file plays through the native Opus decoder; without ffmpeg the
+    // selector keeps the safe AAC/m4a cache format.
+    const std::wstring ffmpeg = ffmpeg_executable_path();
+    const bool opus_cache_safe = !ffmpeg.empty();
     auto build_args = [&]() {
         std::vector<std::wstring> args = base_args();
         args.push_back(L"--no-playlist");
         args.push_back(L"-f");
-        args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
+        args.push_back(youtube_ytdlp_download_format_selector(opus_cache_safe));
+        for (const std::wstring& extra :
+             youtube_ytdlp_download_extra_args(opus_cache_safe, ffmpeg))
+            args.push_back(extra);
         args.push_back(L"-o");
         args.push_back(join_path(cache, video_id + L".%(ext)s"));
         args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
@@ -2377,20 +2431,20 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
     error_out.clear();
     const std::vector<EgressEndpoint> endpoints = load_endpoints();
     const size_t n = endpoints.size();
-    const size_t max_attempts = std::min<size_t>(n, 4) + 1; // + fresh-visitor retry
-    size_t cursor = n > 0 ? g_egress_index.load() % n : 0;
+    size_t current_idx = n > 0 ? g_egress_index.load() % n : 0;
     size_t ran = 0;
-    bool any_attempt = false;
     bool fresh_visitor_retried = false;
     YoutubeErrorKind last_kind = YoutubeErrorKind::Other;
     std::wstring last_error;
-    while (ran < max_attempts) {
+    // Primary attempt + at most one fresh-visitor retry on another egress
+    // route; only then does the caller fall through to yt-dlp.
+    while (ran < 2) {
         EgressEndpoint endpoint;
         if (n > 0) {
-            uint64_t remaining_ms = 0;
-            const size_t idx = egress_select(endpoints, cursor, remaining_ms);
-            if (idx >= n) {
-                if (!any_attempt) {
+            if (ran == 0) {
+                uint64_t remaining_ms = 0;
+                const size_t idx = egress_select(endpoints, current_idx, remaining_ms);
+                if (idx >= n) {
                     const unsigned long long secs = std::max<unsigned long long>(
                         1, (remaining_ms + 999) / 1000);
                     error_out =
@@ -2398,15 +2452,14 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
                         L"Connect WARP/VPN or configure proxies.txt (retry in " +
                         std::to_wstring(secs) + L"s).";
                     kind_out = YoutubeErrorKind::Network;
+                    return false;
                 }
-                break;
+                current_idx = idx;
             }
-            g_egress_index.store(idx);
-            endpoint = endpoints[idx];
-            cursor = (idx + 1) % n;
+            g_egress_index.store(current_idx);
+            endpoint = endpoints[current_idx];
         }
         ++ran;
-        any_attempt = true;
         LocalEgressProxy local;
         std::wstring proxy_url;
         if (endpoint.is_proxy) {
@@ -2415,7 +2468,12 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
             if (!local.start(endpoint.value)) {
                 last_error = L"YouTube: could not start the local egress proxy.";
                 last_kind = YoutubeErrorKind::Network;
-                continue;
+                if (!fresh_visitor_retried && n > 0) {
+                    fresh_visitor_retried = true;
+                    current_idx = pick_retry_egress_index(endpoints, current_idx);
+                    continue;
+                }
+                break;
             }
             proxy_url = local.url();
         }
@@ -2424,9 +2482,15 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
             std::lock_guard<std::mutex> lock(g_player_hook_mutex);
             hook_active = static_cast<bool>(g_player_http_hook);
         }
+        // Test hook mode has no network scrape; expose the retry's fresh
+        // visitor deterministically in the request body/headers.
         const YtClientContext ctx =
-            hook_active ? YtClientContext{ kVisionosClientVersion, L"test-visitor-data", 0, true }
-                        : load_yt_client_context(false);
+            hook_active
+                ? YtClientContext{ kVisionosClientVersion,
+                                   fresh_visitor_retried ? L"test-visitor-data-fresh"
+                                                         : L"test-visitor-data",
+                                   0, true }
+                : load_yt_client_context(false);
         const std::string body =
             build_innertube_player_body(video_id, kVisionosClientVersion, ctx.visitor);
         const std::wstring headers =
@@ -2435,6 +2499,8 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
         int status = 0;
         const bool transport_ok =
             visionos_player_fetch(body, headers, proxy_url, response, status);
+        bool retryable = false;
+        bool blames_egress = false;
         if (transport_ok && status == 200 && !response.empty()) {
             YoutubeStreamChoice choice;
             parse_youtube_player_response(utf8_to_wide(response), choice);
@@ -2456,47 +2522,50 @@ bool try_visionos_resolve(const std::wstring& video_id, YoutubeStreamInfo& info_
             kind_out = choice.error_kind == YoutubeErrorKind::None ? YoutubeErrorKind::Other
                                                                   : choice.error_kind;
             last_kind = kind_out;
-            if (kind_out == YoutubeErrorKind::BotCheck) {
-                if (!ctx.visitor.empty() && !fresh_visitor_retried) {
-                    fresh_visitor_retried = true;
-                    invalidate_yt_visitor_only();
-                } else {
-                    invalidate_yt_client_context();
-                }
-                if (n > 0)
-                    egress_mark_failure(endpoint, true);
+            retryable = youtube_visionos_should_retry(kind_out, choice.status);
+            blames_egress = youtube_error_blames_egress(kind_out);
+            if (kind_out == YoutubeErrorKind::BotCheck)
                 last_error = L"YouTube: Sign in to confirm you're not a bot.";
-                continue;
-            }
-            if (kind_out == YoutubeErrorKind::Network) {
-                if (n > 0)
-                    egress_mark_failure(endpoint, false);
+            else if (kind_out == YoutubeErrorKind::Network)
                 last_error = L"YouTube: player request failed.";
-                continue;
+            else
+                last_error = choice.reason.empty() ? L"YouTube: player response not playable."
+                                                   : L"YouTube: " + choice.reason;
+            if (!retryable) {
+                error_out = last_error;
+                return false;
             }
-            // Account/permanent/cipher/other: not an egress fault, no rotation.
-            error_out = choice.reason.empty() ? L"YouTube: player response not playable."
-                                              : L"YouTube: " + choice.reason;
-            return false;
-        }
-        if (status == 0 || status == 403 || status == 429 || status >= 500) {
-            if (n > 0)
-                egress_mark_failure(endpoint, status == 403 || status == 429);
+        } else if (status == 0 || status == 403 || status == 429 || status >= 500) {
             last_kind = YoutubeErrorKind::Network;
+            retryable = true;
+            blames_egress = true;
             last_error = status != 0
                              ? L"YouTube: player request failed (HTTP " +
                                    std::to_wstring(status) + L")."
                              : L"YouTube: player request failed.";
-            continue;
-        }
-        if (transport_ok && status == 200) {
+        } else if (transport_ok && status == 200) {
             last_kind = YoutubeErrorKind::Other;
             last_error = L"YouTube: could not parse player response.";
             break;
+        } else {
+            last_kind = YoutubeErrorKind::Other;
+            last_error =
+                L"YouTube: player request failed (HTTP " + std::to_wstring(status) + L").";
+            break;
         }
-        last_kind = YoutubeErrorKind::Other;
-        last_error = L"YouTube: player request failed (HTTP " + std::to_wstring(status) + L").";
-        break;
+        if (blames_egress && n > 0) {
+            const bool botgate = last_kind == YoutubeErrorKind::BotCheck ||
+                                 status == 403 || status == 429;
+            egress_mark_failure(endpoint, botgate);
+        }
+        if (!retryable || fresh_visitor_retried)
+            break;
+        fresh_visitor_retried = true;
+        // Drop the refused visitorData so the retry scrapes a fresh one.
+        if (!hook_active)
+            invalidate_yt_visitor_only();
+        if (n > 0)
+            current_idx = pick_retry_egress_index(endpoints, current_idx);
     }
     kind_out = last_kind;
     error_out = last_error.empty() ? L"YouTube: player resolve failed." : last_error;
@@ -2552,8 +2621,8 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
-    auto build_args = [&]() {
-        std::vector<std::wstring> args = base_args();
+    auto build_args = [&](const std::wstring& player_clients) {
+        std::vector<std::wstring> args = base_args(player_clients);
         args.push_back(L"--no-playlist");
         args.push_back(L"--print");
         args.push_back(L"urls");
@@ -2562,33 +2631,56 @@ bool resolve_youtube_stream_info(const std::wstring& video_id, YoutubeStreamInfo
         args.push_back(L"--print");
         args.push_back(L"DUR\t%(duration)s");
         args.push_back(L"-f");
-        args.push_back(L"bestaudio[ext=m4a]/bestaudio[ext=mp4]");
+        args.push_back(youtube_ytdlp_resolve_format_selector());
         args.push_back(L"https://www.youtube.com/watch?v=" + video_id);
         return args;
+    };
+    auto is_stream_ok = [](const ProcessResult& r) {
+        std::wstring url;
+        return r.started && !r.timed_out && r.exit_code == 0 &&
+               parse_youtube_stream_url(r.out, url);
+    };
+    auto run_attempt = [&](const std::wstring& clients, EgressEndpoint& used) {
+        return run_capture_rotating(
+            exe, [&]() { return build_args(clients); }, 25000, JobKind::Resolve,
+            is_stream_ok, &used);
     };
     // On failure (e.g. botgate on the current egress IP) rotate through
     // the egress endpoints, one attempt each.
     EgressEndpoint used;
-    const ProcessResult res = run_capture_rotating(
-        exe, build_args, 25000, JobKind::Resolve,
-        [](const ProcessResult& r) {
-            std::wstring url;
-            return r.started && !r.timed_out && r.exit_code == 0 &&
-                   parse_youtube_stream_url(r.out, url);
-        },
-        &used);
+    ProcessResult res = run_attempt(kYtDlpPlayerClients, used);
     if (!res.started) {
         error_out = res.err.empty() ? L"YouTube: unable to start yt-dlp." : res.err;
         return false;
     }
-    if (res.timed_out || res.exit_code != 0 ||
-        !parse_youtube_stream_url(res.out, info_out.url)) {
+    bool resolved = !res.timed_out && res.exit_code == 0 &&
+                    parse_youtube_stream_url(res.out, info_out.url);
+    if (!resolved) {
+        const ProcessResult first = res;
+        const std::wstring first_raw = first.err.empty() ? youtube_error_from(first) : first.err;
+        YoutubeErrorKind first_kind = YoutubeErrorKind::None;
+        youtube_error_user_message(first_raw, &first_kind);
+        if (first_kind == YoutubeErrorKind::None || first_kind == YoutubeErrorKind::Other)
+            first_kind = classify_youtube_error(youtube_error_from(first));
+        if (youtube_ytdlp_should_retry_alt_clients(vision_kind, first_kind, first.cancelled)) {
+            lm_log(L"egress", L"yt-dlp fallback retry with alt player clients");
+            EgressEndpoint alt_used;
+            ProcessResult alt = run_attempt(kYtDlpAltPlayerClients, alt_used);
+            if (alt.started && !alt.timed_out && alt.exit_code == 0 &&
+                parse_youtube_stream_url(alt.out, info_out.url)) {
+                res = alt;
+                used = alt_used;
+                resolved = true;
+            } else if (alt.started) {
+                res = alt;
+                used = alt_used;
+            }
+        }
+    }
+    if (!resolved) {
         const std::wstring raw = res.err.empty() ? youtube_error_from(res) : res.err;
         YoutubeErrorKind kind = YoutubeErrorKind::None;
-        YoutubeErrorKind fallback_kind = YoutubeErrorKind::None;
-        const std::wstring message =
-            youtube_error_user_message(raw, &fallback_kind);
-        kind = fallback_kind;
+        const std::wstring message = youtube_error_user_message(raw, &kind);
         if (kind == YoutubeErrorKind::None || kind == YoutubeErrorKind::Other)
             kind = classify_youtube_error(youtube_error_from(res));
         refusal_mark(video_id, YoutubeSource::YtDlp, kind);
@@ -2631,6 +2723,28 @@ void youtube_set_player_http_hook_for_tests(YoutubePlayerHttpHook hook)
     g_player_http_hook = std::move(hook);
 }
 
+bool youtube_test_try_visionos_resolve(const std::wstring& video_id,
+                                       YoutubeStreamInfo& info_out,
+                                       YoutubeErrorKind& kind_out, std::wstring& error_out)
+{
+    return try_visionos_resolve(video_id, info_out, kind_out, error_out);
+}
+
+void youtube_set_egress_endpoints_for_tests(const std::vector<std::wstring>& endpoints)
+{
+    std::lock_guard<std::mutex> lock(g_test_egress_mutex);
+    g_test_egress_endpoints.clear();
+    g_test_egress_active = !endpoints.empty();
+    for (const std::wstring& raw : endpoints) {
+        if (raw.rfind(L"proxy:", 0) == 0)
+            g_test_egress_endpoints.push_back(EgressEndpoint{ true, raw.substr(6) });
+        else if (raw == L"default")
+            g_test_egress_endpoints.push_back(EgressEndpoint{ false, std::wstring() });
+        else
+            g_test_egress_endpoints.push_back(EgressEndpoint{ false, raw });
+    }
+}
+
 void youtube_reset_runtime_state_for_tests()
 {
     {
@@ -2641,4 +2755,15 @@ void youtube_reset_runtime_state_for_tests()
         std::lock_guard<std::mutex> lock(g_refusal_mutex);
         g_refusals.clear();
     }
+    {
+        std::lock_guard<std::mutex> lock(g_test_egress_mutex);
+        g_test_egress_active = false;
+        g_test_egress_endpoints.clear();
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_egress_health_mutex);
+        g_egress_health.clear();
+        g_egress_health_dirty = false;
+    }
+    g_egress_index.store(0);
 }
