@@ -505,6 +505,20 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     if (fc.youtube_view) {
         app.view_mode_ = ViewMode::YouTubeSearch;
         app.youtube_query_ = fc.youtube_query;
+        if (!fc.youtube_query.empty()) {
+            app.youtube_search_title_ = fc.youtube_query;
+            for (int i = 0; i < 25; ++i) {
+                YouTubeEntry entry;
+                entry.id = L"searchVid" + std::to_wstring(1000 + i);
+                entry.title = (L"Search Song " + std::to_wstring(i + 1)).c_str();
+                entry.channel = L"Search Channel";
+                entry.duration_sec = 180.0 + i;
+                app.youtube_search_tracks_.push_back(
+                    youtube_entry_to_track(entry, std::wstring()));
+            }
+            app.youtube_search_shown_ = 25;
+            app.recompute_view();
+        }
     }
     if (fc.youtube_home) {
         YouTubePlaylist liked;

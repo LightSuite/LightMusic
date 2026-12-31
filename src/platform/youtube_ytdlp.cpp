@@ -1212,8 +1212,10 @@ YtClientContext load_yt_client_context(bool force)
         }
     }
 
-    // Scrape the live ytcfg from YT Music (then youtube.com fallback).
-    for (const wchar_t* host : { L"music.youtube.com", L"www.youtube.com" }) {
+    // Scrape the live ytcfg from www.youtube.com first: its WEB client version
+    // matches the search endpoint, while music.youtube.com lags behind (old
+    // version returns legacy song pages and empty playlist results).
+    for (const wchar_t* host : { L"www.youtube.com", L"music.youtube.com" }) {
         std::string html;
         int status = 0;
         std::wstring err;
@@ -1312,7 +1314,7 @@ struct DirectScanner {
             std::wstring key;
             if (!p.parse_string(key) || !p.consume(L':'))
                 return false;
-            if (key == L"simpleText") {
+            if (key == L"simpleText" || key == L"content") {
                 std::wstring v;
                 if (!p.parse_string(v))
                     return false;
@@ -1380,6 +1382,118 @@ struct DirectScanner {
         }
     }
 
+    // metadataParts[0].text.content = channel of a lockup entry.
+    bool parse_part_text(std::wstring& out)
+    {
+        if (!p.consume(L'{'))
+            return false;
+        for (;;) {
+            if (p.consume(L'}'))
+                return true;
+            std::wstring key;
+            if (!p.parse_string(key) || !p.consume(L':'))
+                return false;
+            if (key == L"text" && out.empty()) {
+                if (!parse_text_field(true, out))
+                    return false;
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L'}'))
+                return true;
+            return false;
+        }
+    }
+
+    bool parse_first_part_text(std::wstring& out)
+    {
+        if (!p.consume(L'['))
+            return false;
+        bool first = true;
+        for (;;) {
+            if (p.consume(L']'))
+                return true;
+            if (first) {
+                first = false;
+                if (!parse_part_text(out))
+                    return false;
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L']'))
+                return true;
+            return false;
+        }
+    }
+
+    // Walk a lockupViewModel subtree collecting playlist contentId, title
+    // (lockupMetadataViewModel.title) and first metadata row channel.
+    bool scan_lockup_value(DirectHit& hit, bool in_metadata, int depth)
+    {
+        if (depth > 80)
+            return p.skip_value();
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c == L'{') {
+            if (!p.consume(L'{'))
+                return false;
+            for (;;) {
+                if (p.consume(L'}'))
+                    return true;
+                std::wstring key;
+                if (!p.parse_string(key) || !p.consume(L':'))
+                    return false;
+                const bool child_meta = in_metadata || key == L"lockupMetadataViewModel";
+                if (key == L"contentId" && hit.id.empty()) {
+                    std::wstring v;
+                    if (!p.parse_string(v))
+                        return false;
+                    if (v.compare(0, 2, L"PL") == 0)
+                        hit.id = std::move(v);
+                } else if (in_metadata && key == L"title" && hit.title.empty()) {
+                    if (!parse_text_field(true, hit.title))
+                        return false;
+                } else if (key == L"metadataParts" && hit.channel.empty()) {
+                    if (!parse_first_part_text(hit.channel))
+                        return false;
+                } else if (!scan_lockup_value(hit, child_meta, depth + 1)) {
+                    return false;
+                }
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L'}'))
+                    return true;
+                return false;
+            }
+        }
+        if (c == L'[') {
+            if (!p.consume(L'['))
+                return false;
+            for (;;) {
+                if (p.consume(L']'))
+                    return true;
+                if (!scan_lockup_value(hit, in_metadata, depth + 1))
+                    return false;
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L']'))
+                    return true;
+                return false;
+            }
+        }
+        return p.skip_value();
+    }
+
+    bool parse_lockup(DirectHit& hit)
+    {
+        return scan_lockup_value(hit, false, 0);
+    }
+
     bool parse_renderer(DirectHit& hit)
     {
         if (!p.consume(L'{'))
@@ -1431,7 +1545,7 @@ struct DirectScanner {
                 std::wstring key;
                 if (!p.parse_string(key) || !p.consume(L':'))
                     return false;
-                if (key == L"token" && token.empty()) {
+                if ((key == L"token" || key == L"continuation") && token.empty()) {
                     if (!p.parse_string(token))
                         return false;
                 } else if (!scan_for_token(depth + 1)) {
@@ -1493,6 +1607,18 @@ struct DirectScanner {
                 } else if (key == L"continuationItemRenderer") {
                     if (!scan_for_token(depth + 1))
                         return false;
+                } else if (key == L"nextContinuationData") {
+                    // Legacy search replies carry the next-page token here
+                    // instead of a continuationItemRenderer.
+                    if (!scan_for_token(depth + 1))
+                        return false;
+                } else if (playlists && key == L"lockupViewModel") {
+                    // Modern playlist search entries use lockupViewModel.
+                    DirectHit hit;
+                    if (!parse_lockup(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
                 } else if (!scan_value(depth + 1)) {
                     return false;
                 }
@@ -2193,6 +2319,28 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
         return false;
     }
     return true;
+}
+
+void youtube_test_parse_direct_search(const std::wstring& response, bool playlists,
+                                      std::vector<std::wstring>& ids_out,
+                                      std::vector<std::wstring>& titles_out,
+                                      std::vector<std::wstring>& channels_out,
+                                      std::wstring& token_out)
+{
+    ids_out.clear();
+    titles_out.clear();
+    channels_out.clear();
+    token_out.clear();
+    jsonmini::JsonParser parser(response);
+    DirectScanner scanner{ parser, playlists, {}, L"" };
+    if (!scanner.scan_value(0))
+        return;
+    for (const DirectHit& hit : scanner.hits) {
+        ids_out.push_back(hit.id);
+        titles_out.push_back(hit.title);
+        channels_out.push_back(hit.channel);
+    }
+    token_out = scanner.token;
 }
 
 bool search_youtube_songs(const std::wstring& query,

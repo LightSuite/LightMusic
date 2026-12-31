@@ -3194,14 +3194,12 @@ std::pair<std::wstring, std::wstring> MainWindow::pane_header_meta_texts() const
                   (app_->view_count() == 1 ? L" station" : L" stations")
         : app_->view_mode() == ViewMode::RadioSearch
             ? format_number(app_->view_count()) +
-                  (app_->view_count() == 1 ? L" station" : L" stations") +
-                  L" \u00B7 Press Enter to search again"
+                  (app_->view_count() == 1 ? L" station" : L" stations")
         : app_->view_mode() == ViewMode::YouTubeSearch
             ? format_number(app_->view_count()) +
                   (app_->youtube_search_songs()
                        ? (app_->view_count() == 1 ? L" song" : L" songs")
-                       : (app_->view_count() == 1 ? L" playlist" : L" playlists")) +
-                  L" \u00B7 Press Enter to search again"
+                       : (app_->view_count() == 1 ? L" playlist" : L" playlists"))
             : format_number(app_->view_count()) + L" tracks \u00B7 " +
                   format_total_duration(app_->view_duration_sec());
     const std::wstring scan = app_->youtube_search_running() ? L"Searching YouTube..."
@@ -3356,10 +3354,10 @@ void MainWindow::paint_header_actions(Canvas& canvas, const Theme& theme) const
     paint(rc_header_action1_, header_action1_label_, ID_HEADER_ACTION1);
     paint(rc_header_action2_, header_action2_label_, ID_HEADER_ACTION2);
     if (rc_header_refresh_.right > rc_header_refresh_.left) {
-        const bool hot = hover_id_ == ID_SEARCH_REFRESH;
-        const bool down = hot && pressed_id_ == ID_SEARCH_REFRESH;
+        // Static glyph: no hover fill or tooltip; only the click press shows.
         paint_ghost_icon_button(canvas, theme, fonts_.icons, rc_header_refresh_,
-                                glyph::kRefresh, hot, down, true,
+                                glyph::kRefresh, false,
+                                pressed_id_ == ID_SEARCH_REFRESH, true,
                                 canvas.s(ui_metrics::kRadiusControl), true);
     }
 }
@@ -3483,16 +3481,15 @@ TrackListEmptyState MainWindow::compute_empty_state() const
                   : set(L"Search YouTube playlists",
                         L"Type a query in the search box and press Enter.");
         else
-            songs ? set(L"No songs found", L"Press Enter in the search box to search again.")
-                  : set(L"No playlists found",
-                        L"Press Enter in the search box to search again.");
+            songs ? set(L"No songs found", L"Use the refresh icon to search again.")
+                  : set(L"No playlists found", L"Use the refresh icon to search again.");
         return empty;
     }
     if (app_->view_mode() == ViewMode::RadioSearch) {
         if (app_->radio_query().empty())
             set(L"Search radio stations", L"Type a query in the search box and press Enter.");
         else
-            set(L"No stations found", L"Press Enter in the search box to search again.");
+            set(L"No stations found", L"Use the refresh icon to search again.");
         return empty;
     }
     if (app_->view_mode() == ViewMode::SavedPlaylist) {
@@ -3713,27 +3710,6 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             RECT tt{ left + pad_x, top, left + tw - pad_x, top + th };
             canvas.text(fonts_.small, tip, tt, DT_LEFT | DT_VCENTER, theme.text);
         }
-    }
-
-    // Simple hover tooltip for the results-header refresh button.
-    if (hover_id_ == ID_SEARCH_REFRESH && rc_header_refresh_.right > rc_header_refresh_.left) {
-        const std::wstring tip = L"Refresh results (F5)";
-        const SIZE ts = canvas.text_size(fonts_.small, tip);
-        const int pad_x = canvas.s(8);
-        const int pad_y = canvas.s(4);
-        const int tw = static_cast<int>(ts.cx) + pad_x * 2;
-        const int th = static_cast<int>(ts.cy) + pad_y * 2;
-        const int min_left = static_cast<int>(clip.left) + canvas.s(4);
-        const int max_left = std::max(min_left, width - tw - canvas.s(4));
-        int left = std::clamp(static_cast<int>(rc_header_refresh_.left) +
-                                  (static_cast<int>(rc_header_refresh_.right - rc_header_refresh_.left) - tw) / 2,
-                              min_left, max_left);
-        int top = static_cast<int>(rc_header_refresh_.bottom) + canvas.s(4);
-        if (top + th > height - canvas.s(4))
-            top = static_cast<int>(rc_header_refresh_.top) - canvas.s(4) - th;
-        canvas.boxed(left, top, left + tw, top + th, canvas.s(6), theme.card, theme.border);
-        RECT tt{ left + pad_x, top, left + tw - pad_x, top + th };
-        canvas.text(fonts_.small, tip, tt, DT_LEFT | DT_VCENTER, theme.text);
     }
 
     canvas.end(static_cast<int>(clip.left), static_cast<int>(clip.top));
@@ -4393,6 +4369,10 @@ void MainWindow::set_search_focus(bool focused)
 
 void MainWindow::on_mouse_leave()
 {
+    if (drag_ == DRAG_LIST_MIDDLE && !autoscroll_held_) {
+        cancel_list_autoscroll();
+        return;
+    }
     if (list_pressed_ || marquee_active_) {
         reset_interaction_state(kResetListPress | kResetReleaseCapture);
         invalidate_list();
@@ -5722,14 +5702,18 @@ void MainWindow::on_mouse_move(POINT pt)
     }
     case DRAG_LIST_MIDDLE: {
         // No hold-drag: ignore pointer motion until the wheel button has been
-        // released (a plain middle click arms autoscroll).
+        // released (a plain middle click arms autoscroll). Cursor feedback is
+        // limited to the track list so it never leaks over other windows/tray.
+        const bool in_list = point_in(track_list_.bounds(), pt);
         if (autoscroll_held_) {
-            SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
+            if (in_list)
+                SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));
             return;
         }
         autoscroll_cur_x_ = pt.x;
         autoscroll_cur_y_ = pt.y;
-        SetCursor(LoadCursorW(nullptr, cursor_for_point(pt)));
+        if (in_list)
+            SetCursor(LoadCursorW(nullptr, cursor_for_point(pt)));
         return;
     }
     case DRAG_PLAYLIST_THUMB: {
@@ -8546,6 +8530,11 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
 {
     if (!app_)
         return IDC_ARROW;
+    if (hwnd_) {
+        RECT client{};
+        if (GetClientRect(hwnd_, &client) && !point_in(client, pt))
+            return IDC_ARROW;
+    }
     if (rc_caption_mode_.right > rc_caption_mode_.left && point_in(rc_caption_mode_, pt))
         return IDC_HAND;
     if (rc_chip_.right > rc_chip_.left && point_in(rc_chip_, pt))
@@ -8566,6 +8555,8 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     }
     if (drag_ == DRAG_LIST_MIDDLE) {
         // System scroll cursors: 4-way at rest, axis cursor while autoscrolling.
+        if (!point_in(track_list_.bounds(), pt))
+            return IDC_ARROW;
         if (autoscroll_held_)
             return IDC_SIZEALL;
         const int dx = pt.x - drag_start_x_;
@@ -8839,6 +8830,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
 
     case WM_ACTIVATE:
         if (LOWORD(wparam) == WA_INACTIVE) {
+            cancel_list_autoscroll();
             cancel_list_press();
             // Hidden/background windows stop animating the progress strip:
             // drop the full-window paint DIB instead of keeping ~6 MB alive.
@@ -8895,9 +8887,16 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
 
+    case WM_SHOWWINDOW:
+        if (!wparam)
+            cancel_list_autoscroll();
+        return 0;
+
     case WM_SIZE:
-        if (wparam == SIZE_MINIMIZED)
+        if (wparam == SIZE_MINIMIZED) {
+            cancel_list_autoscroll();
             Canvas::release_thread_cache();
+        }
         if (wparam != SIZE_MINIMIZED) {
             // A marquee rect is in old coordinates; resize invalidates it.
             cancel_list_press();
@@ -9049,6 +9048,12 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 KillTimer(hwnd_, 8);
                 return 0;
             }
+            const POINT cur{ autoscroll_cur_x_, autoscroll_cur_y_ };
+            if (!hwnd_ || !point_in(track_list_.bounds(), cur)) {
+                autoscroll_rows_acc_ = 0.0;
+                autoscroll_x_acc_ = 0.0;
+                return 0;
+            }
             const uint64_t now = qpc_ticks();
             const uint64_t freq = qpc_ms_ticks(1000);
             double dt = freq > 0 ? static_cast<double>(now - autoscroll_last_qpc_) /
@@ -9057,12 +9062,11 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             autoscroll_last_qpc_ = now;
             dt = std::clamp(dt, 0.0, 0.05);
             const int dead = s(10);
-            const int dx = autoscroll_cur_x_ - drag_start_x_;
-            const int dy = autoscroll_cur_y_ - drag_start_y_;
+            const int dx = cur.x - drag_start_x_;
+            const int dy = cur.y - drag_start_y_;
             const int adx = std::abs(dx);
             const int ady = std::abs(dy);
-            SetCursor(LoadCursorW(nullptr, cursor_for_point(
-                                              POINT{ autoscroll_cur_x_, autoscroll_cur_y_ })));
+            SetCursor(LoadCursorW(nullptr, cursor_for_point(cur)));
             bool scrolled = false;
             if (ady > dead) {
                 const double rows_per_sec = std::min(60.0, 2.0 + (ady - dead) * 0.10);
@@ -9184,6 +9188,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_KILLFOCUS:
+        cancel_list_autoscroll();
         cancel_list_press();
         set_search_focus(false);
         return 0;
@@ -9324,9 +9329,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             autoscroll_held_ = false;
             const int dx = GET_X_LPARAM(lparam) - drag_start_x_;
             const int dy = GET_Y_LPARAM(lparam) - drag_start_y_;
+            const POINT up{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
             // Holding the wheel button and dragging is not a scroll drag; only
-            // a plain click (small movement) arms autoscroll.
-            if (dx * dx + dy * dy > 36) {
+            // a plain click (small movement) inside the list arms autoscroll.
+            if (dx * dx + dy * dy > 36 || !point_in(track_list_.bounds(), up)) {
                 cancel_list_autoscroll();
             } else {
                 autoscroll_cur_x_ = drag_start_x_;
@@ -9336,6 +9342,9 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                 SetTimer(hwnd_, 8, 16, nullptr);
             }
         }
+        // Autoscroll works inside the list without holding global capture.
+        if (drag_ == DRAG_LIST_MIDDLE && GetCapture() == hwnd_)
+            ReleaseCapture();
         return 0;
     }
 
@@ -9372,7 +9381,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
 
     case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(lparam) != hwnd_) {
+        // Releasing capture on middle-button up intentionally keeps the armed
+        // autoscroll alive; any other loss cancels the interaction state.
+        if (drag_ == DRAG_LIST_MIDDLE && !autoscroll_held_) {
+        } else if (reinterpret_cast<HWND>(lparam) != hwnd_) {
             reset_interaction_state(kResetDrag | kResetPlaylistDragVisual | kResetPressed |
                                     kResetWidgetScrollbars | kResetSidebarHot | kResetListPress);
             InvalidateRect(hwnd_, nullptr, FALSE);

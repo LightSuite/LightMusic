@@ -904,6 +904,7 @@ private:
         std::vector<Track> results;
         std::wstring error;
         int end_index = 0; // page fetches only: prefix length requested
+        bool had_token = false; // page fetch was issued with a continuation token
         std::wstring continuation; // direct-search token for the next page
     };
     std::shared_ptr<YouTubePendingSearch> youtube_search_state_;

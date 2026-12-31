@@ -1,5 +1,7 @@
 # Agent Memory — LightMusic
 
+2026-12-31 | YouTube search 25-row paged batches + header refresh polish (v1.5.34) | Client context now scrapes www.youtube.com first (music.youtube.com's old WEB version gave 18-row legacy song pages and empty playlist search) and cache magic bumped to LMYTCLIENT 2; DirectScanner captures modern continuationItemRenderer token + legacy nextContinuationData token and parses modern playlist lockupViewModel entries (contentId PL..., title, first metadata row channel); page paging stops when a token page appends nothing / token is exhausted; new seam youtube_test_parse_direct_search + 16 checks (TEST_OK 3883); header search subtitle drops the false "Press Enter to search again" hint (Enter is play/pause) and refresh glyph is static (no hover fill/tooltip); render_main youtube-search-text populates 25 rows, render-main 21/0 inspected; live DEV verified songs search korn = 25 shown first batch then scroll batches (40-row pages appended); playlists live UI not re-run after fix (parser covered by fixture from real response); release-local v1.5.34 (TEST_OK 3883, BUILD_OK), install-local hash EADCE36289CC8D1AC62BC57F2B995425698E21DFC7DC59D75E3DFFFB99A50E13 == build, PID 9772; GitHub release v1.5.34 | pending
+
 2026-12-31 | Document local production release workflow | README documents `scripts\release-local-run.ps1` for build, install, SHA-256 verification, and launch | pending
 
 Floating memory: newest entries first. Format: `date | user intent | summary of work done | commit`.

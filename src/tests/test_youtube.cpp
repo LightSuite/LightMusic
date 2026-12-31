@@ -853,6 +853,65 @@ void test_youtube_thumbnails()
     CHECK(!youtube_thumbnail_acceptable(L"mqdefault", 0, 0));
 }
 
+void test_youtube_direct_search_parse()
+{
+    std::vector<std::wstring> ids, titles, channels;
+    std::wstring token;
+    // Modern songs page: videoRenderer entries + continuationItemRenderer token.
+    const std::wstring songs =
+        L"{\"contents\":{\"a\":{\"videoRenderer\":{\"videoId\":\"VID1\","
+        L"\"title\":{\"runs\":[{\"text\":\"Song One\"}]},"
+        L"\"ownerText\":{\"runs\":[{\"text\":\"Chan A\"}]},"
+        L"\"lengthText\":{\"simpleText\":\"3:05\"}}},"
+        L"\"b\":{\"videoRenderer\":{\"videoId\":\"VID2\","
+        L"\"title\":{\"runs\":[{\"text\":\"Song Two\"}]},"
+        L"\"ownerText\":{\"runs\":[{\"text\":\"Chan B\"}]}}},"
+        L"\"c\":{\"continuationItemRenderer\":{\"trigger\":\"CONTINUATION_TRIGGER_ON_ITEM_SHOWN\","
+        L"\"continuationEndpoint\":{\"continuationCommand\":{\"token\":\"TOK_NEXT\"}}}}}}";
+    youtube_test_parse_direct_search(songs, false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{2});
+    CHECK_EQ(ids[0], std::wstring(L"VID1"));
+    CHECK_EQ(titles[0], std::wstring(L"Song One"));
+    CHECK_EQ(channels[0], std::wstring(L"Chan A"));
+    CHECK_EQ(ids[1], std::wstring(L"VID2"));
+    CHECK_EQ(token, std::wstring(L"TOK_NEXT"));
+
+    // Legacy reply: continuations[].nextContinuationData.continuation token.
+    const std::wstring legacy =
+        L"{\"contents\":{\"videoRenderer\":{\"videoId\":\"VIDL\","
+        L"\"title\":{\"simpleText\":\"Legacy Song\"},"
+        L"\"ownerText\":{\"runs\":[{\"text\":\"Chan L\"}]}}},"
+        L"\"continuations\":[{\"nextContinuationData\":{\"continuation\":\"LEG_TOK\","
+        L"\"clickTrackingParams\":\"x\"}}]}";
+    youtube_test_parse_direct_search(legacy, false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{1});
+    CHECK_EQ(ids[0], std::wstring(L"VIDL"));
+    CHECK_EQ(token, std::wstring(L"LEG_TOK"));
+
+    // Modern playlist page: lockupViewModel entries (contentId, title, channel).
+    const std::wstring playlists =
+        L"{\"contents\":{\"a\":{\"lockupViewModel\":{"
+        L"\"contentImage\":{\"x\":{\"title\":{\"content\":\"Wrong\"}}},"
+        L"\"metadata\":{\"lockupMetadataViewModel\":{\"title\":{\"content\":\"Korn Mix\"},"
+        L"\"metadata\":{\"contentMetadataViewModel\":{\"metadataRows\":["
+        L"{\"metadataParts\":[{\"text\":{\"content\":\"KornVEVO\",\"commandRuns\":[]}}]},"
+        L"{\"metadataParts\":[{\"text\":{\"content\":\"Byline\",\"commandRuns\":[{\"onTap\":"
+        L"{\"innertubeCommand\":{\"watchEndpoint\":{\"playlistId\":\"PLOTHER\"}}}}]}}]}"
+        L"]}}}},\"contentId\":\"PLabc123\",\"contentType\":\"LOCKUP_CONTENT_TYPE_PLAYLIST\"}},"
+        L"\"b\":{\"continuationItemRenderer\":{\"continuationEndpoint\":"
+        L"{\"continuationCommand\":{\"token\":\"PL_TOK\"}}}}}}";
+    youtube_test_parse_direct_search(playlists, true, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{1});
+    CHECK_EQ(ids[0], std::wstring(L"PLabc123"));
+    CHECK_EQ(titles[0], std::wstring(L"Korn Mix"));
+    CHECK_EQ(channels[0], std::wstring(L"KornVEVO"));
+    CHECK_EQ(token, std::wstring(L"PL_TOK"));
+    // Lockups are ignored in the songs scanner.
+    youtube_test_parse_direct_search(playlists, false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{0});
+    CHECK_EQ(token, std::wstring(L"PL_TOK"));
+}
+
 void run_youtube_tests()
 {
     test_youtube_urls();
@@ -864,6 +923,7 @@ void run_youtube_tests()
     test_youtube_stream_url();
     test_youtube_thumbnails();
     test_youtube_policy_search_context();
+    test_youtube_direct_search_parse();
     test_youtube_policy_errors();
     test_youtube_policy_player();
     test_youtube_policy_refusals();

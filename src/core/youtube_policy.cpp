@@ -503,7 +503,7 @@ bool parse_ytcfg_from_html(const std::wstring& html, std::wstring& client_versio
 std::string serialize_yt_client_context(const std::wstring& client_version,
                                         const std::wstring& visitor_data, uint64_t fetched_at)
 {
-    std::string out = "LMYTCLIENT 1\n";
+    std::string out = "LMYTCLIENT 2\n";
     out += std::to_string(fetched_at);
     out += "\n";
     out += wide_to_utf8(client_version);
@@ -521,7 +521,7 @@ bool parse_yt_client_context(const std::string& text, uint64_t now_sec, uint64_t
     visitor_data_out.clear();
     fetched_at_out = 0;
     const std::vector<std::wstring> lines = split_lines(text);
-    if (lines.size() < 4 || lines[0] != L"LMYTCLIENT 1")
+    if (lines.size() < 4 || lines[0] != L"LMYTCLIENT 2")
         return false;
     uint64_t fetched = 0;
     if (lines[1].empty())

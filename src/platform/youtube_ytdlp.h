@@ -77,6 +77,13 @@ void youtube_set_player_http_hook_for_tests(YoutubePlayerHttpHook hook);
 // deterministic without touching host adapters. Entries: ""/"default" =
 // default route, "proxy:<url>" = explicit proxy, otherwise a source IP.
 void youtube_set_egress_endpoints_for_tests(const std::vector<std::wstring>& endpoints);
+// Test seam: parses one direct Innertube search reply with the production
+// scanner (no network) and returns extracted ids, titles, channels and token.
+void youtube_test_parse_direct_search(const std::wstring& response, bool playlists,
+                                      std::vector<std::wstring>& ids_out,
+                                      std::vector<std::wstring>& titles_out,
+                                      std::vector<std::wstring>& channels_out,
+                                      std::wstring& token_out);
 // Test seam: runs only the native visionOS resolver (no yt-dlp fallback).
 bool youtube_test_try_visionos_resolve(const std::wstring& video_id,
                                        YoutubeStreamInfo& info_out,

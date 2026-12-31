@@ -10245,6 +10245,7 @@ void App::launch_youtube_page(YouTubeSearchKind kind)
     state->kind = kind;
     state->query = youtube_query_;
     state->end_index = end_index;
+    state->had_token = !youtube_continuation_[ki].empty();
     youtube_page_state_ = state;
     const std::wstring query = youtube_query_;
     lm_log(L"search", L"page start kind=" +
@@ -10293,6 +10294,7 @@ void App::drain_youtube_page()
     std::wstring error;
     std::wstring continuation;
     std::vector<Track> results;
+    bool had_token = false;
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if (!state->done)
@@ -10303,6 +10305,7 @@ void App::drain_youtube_page()
         error = std::move(state->error);
         continuation = state->continuation;
         results = std::move(state->results);
+        had_token = state->had_token;
     }
     youtube_page_state_.reset();
     youtube_continuation_[static_cast<int>(kind)] = continuation;
@@ -10334,9 +10337,14 @@ void App::drain_youtube_page()
             ++appended;
         }
     }
-    // Direct pages continue while a token remains; prefix refetches
-    // continue as long as a page appended new playable entries.
-    youtube_has_more_[ki] = !continuation.empty() || appended > 0;
+    // Direct token paging continues while a token remains and the page brought
+    // new entries; yt-dlp prefix refetches (no token) continue while new rows
+    // are appended.
+    youtube_has_more_[ki] =
+        had_token ? (!continuation.empty() && appended > 0) : (appended > 0);
+    lm_log(L"search", L"page append added=" + std::to_wstring(appended) +
+                          L" total=" + std::to_wstring(cache.size()) +
+                          L" more=" + (youtube_has_more_[ki] ? L"1" : L"0"));
     const bool active = kind == youtube_search_kind_ && query == youtube_query_ &&
                         view_mode_ == ViewMode::YouTubeSearch;
     if (active && appended > 0) {
