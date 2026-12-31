@@ -186,6 +186,7 @@ private:
     void recreate_fonts();
     void destroy_fonts();
     void layout();
+    void sync_track_list_autoplay();
     void init_artwork_ready_callback();
     void paint(HDC target, int width, int height, const RECT& dirty);
     void paint_caption(Canvas& canvas, const Theme& theme);
@@ -317,6 +318,10 @@ private:
     void show_youtube_playlist_menu(POINT screen_pt, int index);
     void open_playlist_picker(const Track& track, POINT screen_anchor,
                               bool open_above_right = false);
+    // Applies an "Add to playlist" picker result: Done selections, or the
+    // picker's New playlist row (prompt + create + add the track).
+    void apply_playlist_picker_result(const Track& track, bool youtube, bool create_new,
+                                      const std::vector<int>& selected_ids);
     void prompt_new_saved_playlist();
     void prompt_rename_saved_playlist(int index);
     void prompt_add_user_radio();
@@ -429,6 +434,9 @@ private:
     bool history_suppressed_ = false;
     bool queue_all_youtube_ = false; // Format column hidden in the queue
     int hover_row_ = -1;
+    int hover_autoplay_row_ = -1;
+    bool hover_autoplay_header_ = false;
+    bool hover_autoplay_like_ = false;
     int hover_header_col_ = -1;
     int hover_playlist_row_ = -1;
     bool scrollbar_hot_ = false;

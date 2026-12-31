@@ -380,13 +380,37 @@ void TrackList::set_sections(const std::vector<TrackListSection>& sections, size
     rebuild_display_rows(row_count);
 }
 
+void TrackList::set_autoplay_section(bool visible, bool enabled, bool collapsed,
+                                     const std::wstring& subtitle, size_t count,
+                                     size_t row_count)
+{
+    const bool same = autoplay_visible_ == visible && autoplay_enabled_ == enabled &&
+                      autoplay_collapsed_ == collapsed && autoplay_subtitle_ == subtitle &&
+                      autoplay_count_ == count;
+    if (same && row_count == mapped_rows_)
+        return;
+    autoplay_visible_ = visible;
+    autoplay_enabled_ = enabled;
+    autoplay_collapsed_ = collapsed;
+    autoplay_subtitle_ = subtitle;
+    autoplay_count_ = count;
+    rebuild_display_rows(row_count);
+}
+
 void TrackList::rebuild_display_rows(size_t row_count)
 {
     mapped_rows_ = row_count;
     display_rows_.clear();
     row_to_display_.clear();
-    if (sections_.empty() || row_count == 0)
+    shown_autoplay_ = 0;
+    autoplay_header_display_ = -1;
+    autoplay_first_display_ = -1;
+    const bool show_autoplay = autoplay_visible_ && row_count > 0;
+    if (sections_.empty() && !show_autoplay) {
+        if (hover_autoplay_ != -1)
+            hover_autoplay_ = -1;
         return;
+    }
     row_to_display_.assign(row_count, -1);
     size_t next_section = 0;
     for (int row = 0; row < static_cast<int>(row_count); ++row) {
@@ -404,6 +428,26 @@ void TrackList::rebuild_display_rows(size_t row_count)
         row_to_display_[static_cast<size_t>(row)] = static_cast<int>(display_rows_.size());
         display_rows_.push_back(std::move(display_row));
     }
+    if (show_autoplay) {
+        DisplayRow header;
+        header.autoplay_header = true;
+        autoplay_header_display_ = static_cast<int>(display_rows_.size());
+        display_rows_.push_back(std::move(header));
+        if (!autoplay_collapsed_) {
+            autoplay_first_display_ = static_cast<int>(display_rows_.size());
+            shown_autoplay_ = static_cast<int>(autoplay_count_);
+            for (int i = 0; i < shown_autoplay_; ++i) {
+                DisplayRow ar;
+                ar.autoplay = true;
+                ar.autoplay_index = i;
+                display_rows_.push_back(std::move(ar));
+            }
+        }
+    }
+    if (hover_autoplay_ >= shown_autoplay_)
+        hover_autoplay_ = -1;
+    if (!show_autoplay)
+        hover_autoplay_header_ = false;
     const int total = static_cast<int>(display_rows_.size());
     const int max_first = std::max(0, total - visible_rows());
     first_row_ = std::clamp(first_row_, 0, max_first);
@@ -434,6 +478,9 @@ void TrackList::set_explorer_mode(bool on)
     display_rows_.clear();
     row_to_display_.clear();
     mapped_rows_ = 0;
+    shown_autoplay_ = 0;
+    autoplay_header_display_ = -1;
+    autoplay_first_display_ = -1;
     relayout();
 }
 
@@ -467,6 +514,9 @@ void TrackList::set_list_mode(bool on)
     display_rows_.clear();
     row_to_display_.clear();
     mapped_rows_ = 0;
+    shown_autoplay_ = 0;
+    autoplay_header_display_ = -1;
+    autoplay_first_display_ = -1;
     relayout();
 }
 
@@ -955,6 +1005,16 @@ void TrackList::set_hover(int row)
     hover_ = row;
 }
 
+void TrackList::set_hover_autoplay(int index)
+{
+    hover_autoplay_ = index;
+}
+
+void TrackList::set_hover_autoplay_header(bool hover)
+{
+    hover_autoplay_header_ = hover;
+}
+
 void TrackList::set_scroll_row(int row, size_t row_count)
 {
     const int total = total_rows(row_count);
@@ -984,7 +1044,7 @@ void TrackList::scroll_to_show(int row, size_t row_count)
 
 void TrackList::clamp(size_t row_count, bool reset_scroll)
 {
-    if (row_count != mapped_rows_ && !sections_.empty())
+    if (row_count != mapped_rows_ && (!sections_.empty() || autoplay_visible_))
         rebuild_display_rows(row_count);
     const int count = static_cast<int>(row_count);
     if (reset_scroll)
@@ -1001,6 +1061,8 @@ void TrackList::clamp(size_t row_count, bool reset_scroll)
     }
     if (hover_ >= count)
         hover_ = -1;
+    if (hover_autoplay_ >= shown_autoplay_)
+        hover_autoplay_ = -1;
 }
 
 void TrackList::reset()
@@ -1009,6 +1071,8 @@ void TrackList::reset()
     focus_ = -1;
     anchor_ = -1;
     hover_ = -1;
+    hover_autoplay_ = -1;
+    hover_autoplay_header_ = false;
     first_row_ = 0;
     scrollbar_hot_ = false;
     scrollbar_drag_ = false;
@@ -1026,7 +1090,7 @@ int TrackList::column_at_x(int x) const
     return -1;
 }
 
-int TrackList::row_at_y(int y) const
+int TrackList::display_row_at_y(int y) const
 {
     const RECT rows = rows_rect();
     if (y < rows.top || y >= rows.bottom || row_h_ <= 0)
@@ -1036,8 +1100,20 @@ int TrackList::row_at_y(int y) const
         return display;
     if (display < 0 || display >= static_cast<int>(display_rows_.size()))
         return -1;
+    return display;
+}
+
+int TrackList::row_at_y(int y) const
+{
+    const int display = display_row_at_y(y);
+    if (display < 0)
+        return -1;
+    if (display_rows_.empty())
+        return display;
     const DisplayRow& row = display_rows_[static_cast<size_t>(display)];
-    return row.header ? -1 : row.row;
+    if (row.header || row.autoplay || row.autoplay_header)
+        return -1;
+    return row.row;
 }
 
 RECT TrackList::row_rect(int row) const
@@ -1059,13 +1135,21 @@ RECT TrackList::column_text_rect(int column) const
     return r;
 }
 
-RECT TrackList::like_button_rect(int row) const
+RECT TrackList::display_row_rect(int display) const
 {
     const RECT rows = rows_rect();
-    const int display = display_index_for_row(row);
-    if (display < 0 || display < first_row_ || display >= first_row_ + visible_rows())
+    if (display < 0 || display < first_row_ || display >= first_row_ + visible_rows() ||
+        (!display_rows_.empty() && display >= static_cast<int>(display_rows_.size())))
         return RECT{};
     const int y0 = rows.top + (display - first_row_) * row_h_;
+    return RECT{ bounds_.left, y0, bounds_.right, y0 + row_h_ };
+}
+
+RECT TrackList::like_rect_for_display(int display) const
+{
+    const RECT rr = display_row_rect(display);
+    if (rr.right <= rr.left)
+        return RECT{};
     const int size = like_size_px();
     // Fixed anchor: 8px (scaled) left of the Duration column (else
     // Format). No anchor column visible -> right-edge fallback.
@@ -1080,8 +1164,62 @@ RECT TrackList::like_button_rect(int row) const
         right = gutter_left - MulDiv(14, dpi_, 96);
     }
     const int left = right - size;
-    const int top = y0 + (row_h_ - size) / 2;
+    const int top = rr.top + (row_h_ - size) / 2;
     return RECT{ left, top, right, top + size };
+}
+
+RECT TrackList::like_button_rect(int row) const
+{
+    return like_rect_for_display(display_index_for_row(row));
+}
+
+RECT TrackList::autoplay_header_rect() const
+{
+    return display_row_rect(autoplay_header_display_);
+}
+
+RECT TrackList::autoplay_switch_rect_for_display(int display) const
+{
+    const RECT rr = display_row_rect(display);
+    if (rr.right <= rr.left)
+        return RECT{};
+    const int sw_w = MulDiv(40, dpi_, 96);
+    const int sw_h = MulDiv(20, dpi_, 96);
+    const int content_right = bounds_.right - gutter_ - MulDiv(4, dpi_, 96);
+    const int sw_right = content_right - MulDiv(8, dpi_, 96);
+    const int cy = (rr.top + rr.bottom) / 2;
+    return RECT{ sw_right - sw_w, cy - sw_h / 2, sw_right, cy + sw_h / 2 };
+}
+
+RECT TrackList::autoplay_switch_rect() const
+{
+    return autoplay_switch_rect_for_display(autoplay_header_display_);
+}
+
+RECT TrackList::autoplay_row_rect(int index) const
+{
+    if (index < 0 || index >= shown_autoplay_ || autoplay_first_display_ < 0)
+        return RECT{};
+    return display_row_rect(autoplay_first_display_ + index);
+}
+
+RECT TrackList::autoplay_like_rect(int index) const
+{
+    if (index < 0 || index >= shown_autoplay_ || autoplay_first_display_ < 0)
+        return RECT{};
+    return like_rect_for_display(autoplay_first_display_ + index);
+}
+
+int TrackList::autoplay_like_button_at(POINT pt) const
+{
+    for (int i = 0; i < shown_autoplay_; ++i) {
+        const RECT b = autoplay_like_rect(i);
+        if (b.right <= b.left)
+            continue;
+        if (pt.x >= b.left && pt.x < b.right && pt.y >= b.top && pt.y < b.bottom)
+            return i;
+    }
+    return -1;
 }
 
 int TrackList::like_button_row_at(POINT pt, size_t row_count) const
@@ -1146,10 +1284,39 @@ TrackListHit TrackList::hit_test(POINT pt, size_t row_count) const
         return hit;
     }
 
-    const int row = row_at_y(pt.y);
-    if (row >= 0 && row < static_cast<int>(row_count)) {
+    const int display = display_row_at_y(pt.y);
+    if (display < 0)
+        return hit;
+    if (display_rows_.empty()) {
+        if (display >= 0 && display < static_cast<int>(row_count)) {
+            hit.kind = TrackListHit::Row;
+            hit.row = display;
+        }
+        return hit;
+    }
+    if (display >= static_cast<int>(display_rows_.size()))
+        return hit;
+    const DisplayRow& dr = display_rows_[static_cast<size_t>(display)];
+    if (dr.autoplay_header) {
+        const RECT sw = autoplay_switch_rect();
+        if (sw.right > sw.left && pt.x >= sw.left && pt.x < sw.right && pt.y >= sw.top &&
+            pt.y < sw.bottom) {
+            hit.kind = TrackListHit::AutoplayToggle;
+            hit.row = 0;
+        } else {
+            hit.kind = TrackListHit::AutoplayHeader;
+            hit.row = 0;
+        }
+        return hit;
+    }
+    if (dr.autoplay) {
+        hit.kind = TrackListHit::AutoplayRow;
+        hit.row = dr.autoplay_index;
+        return hit;
+    }
+    if (!dr.header && dr.row >= 0 && dr.row < static_cast<int>(row_count)) {
         hit.kind = TrackListHit::Row;
-        hit.row = row;
+        hit.row = dr.row;
     }
     return hit;
 }
@@ -1412,11 +1579,9 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         paint_row_background(canvas, theme, content_left, y0, content_right, y1, state);
     };
 
-    auto paint_like_button = [&](int r, bool row_hover) {
-        const RECT b = like_button_rect(r);
+    auto paint_like_at = [&](const RECT& b, bool liked, bool row_hover) {
         if (b.right <= b.left || b.bottom <= b.top)
             return;
-        const bool liked = model.row_is_liked(static_cast<size_t>(r));
         if (!liked && !row_hover)
             return;
         const int radius = (b.bottom - b.top) / 2;
@@ -1436,6 +1601,49 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         ir.top += canvas.s(1);
         canvas.text(fonts.icons_small, glyph::kAdd, ir, DT_CENTER, theme.text2);
     };
+    auto paint_like_button = [&](int r, bool row_hover) {
+        paint_like_at(like_button_rect(r), model.row_is_liked(static_cast<size_t>(r)),
+                      row_hover);
+    };
+    auto paint_autoplay_header = [&](int y0, int y1) {
+        const bool on = autoplay_enabled_;
+        const bool hovered = hover_autoplay_header_;
+        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y1 - canvas.s(1),
+                         style_header_bg(theme));
+        if (hovered) {
+            canvas.round_fill(content_left, y0 + canvas.s(1), content_right, y1 - canvas.s(1),
+                              canvas.s(4),
+                              blend_color(style_header_bg(theme), theme.text, 0.05));
+        }
+        canvas.fill_rect(content_left, y0 + canvas.s(1), content_right, y0 + canvas.s(2),
+                         theme.border);
+        const RECT sw = autoplay_switch_rect();
+        // 32x32 accent-soft tile with a large accent infinity; gray when off.
+        const int box_sz = canvas.s(32);
+        const int box_left = content_left + canvas.s(6);
+        const int box_top = y0 + ((y1 - y0) - box_sz) / 2;
+        const RECT box{ box_left, box_top, box_left + box_sz, box_top + box_sz };
+        canvas.round_fill(box.left, box.top, box.right, box.bottom, canvas.s(8),
+                          on ? style_chip_bg(theme) : style_selected_card(theme));
+        canvas.text(fonts.hero, L"\u221E", box, DT_CENTER, on ? theme.accent : theme.text2);
+        const int mid = (y0 + y1) / 2;
+        const RECT chev{ sw.left - canvas.s(17), mid - canvas.s(9), sw.left - canvas.s(5),
+                         mid + canvas.s(9) };
+        canvas.text(fonts.icons_small,
+                    autoplay_collapsed_ ? glyph::kChevronRight : glyph::kChevronDown, chev,
+                    DT_CENTER, theme.text2);
+        const int text_left = box.right + canvas.s(6);
+        const int text_right = chev.left - canvas.s(2);
+        RECT tr{ text_left, y0 + canvas.s(8), text_right, mid + canvas.s(3) };
+        RECT sr{ text_left, mid - canvas.s(1), text_right, y1 - canvas.s(7) };
+        if (tr.right > tr.left) {
+            canvas.text(fonts.body_strong, L"Recommended for you", tr,
+                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text);
+            canvas.text(fonts.small, autoplay_subtitle_, sr,
+                        DT_LEFT | DT_END_ELLIPSIS | DT_VCENTER, theme.text2);
+        }
+        paint_switch(canvas, theme, sw, on, true);
+    };
 
     // Scratch buffers reused across rows: no per-row heap churn.
     std::wstring scratch_title;
@@ -1454,27 +1662,48 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         if (y1 <= canvas.origin_y() || y0 >= canvas.origin_y() + canvas.height())
             continue;
         int r = d;
+        bool is_autoplay = false;
+        int autoplay_index = -1;
+        const Track* autoplay_track = nullptr;
         if (!display_rows_.empty()) {
             const DisplayRow& dr = display_rows_[static_cast<size_t>(d)];
+            if (dr.autoplay_header) {
+                canvas.set_clip_rect(content_clip);
+                paint_autoplay_header(y0, y1);
+                continue;
+            }
             if (dr.header) {
                 paint_section_header(canvas, theme, fonts, content_left, y0, content_right, y1,
                                      dr.label);
                 continue;
             }
-            r = dr.row;
+            if (dr.autoplay) {
+                is_autoplay = true;
+                autoplay_index = dr.autoplay_index;
+                autoplay_track = model.autoplay_row_track(static_cast<size_t>(autoplay_index));
+                if (!autoplay_track)
+                    continue;
+            } else {
+                r = dr.row;
+            }
         }
-        const bool is_sel = is_selected(r);
+        const bool is_sel = !is_autoplay && is_selected(r);
         const bool is_focused = is_sel && r == focus_;
-        const bool is_current = model.row_is_current(static_cast<size_t>(r));
-        const bool is_hover = (r == hover_) && !marquee_active_;
-        const bool dimmed = model.row_is_dimmed(static_cast<size_t>(r));
+        const bool is_current = is_autoplay
+                                    ? model.autoplay_row_is_current(
+                                          static_cast<size_t>(autoplay_index))
+                                    : model.row_is_current(static_cast<size_t>(r));
+        const bool is_hover = is_autoplay
+                                  ? (autoplay_index == hover_autoplay_ && !marquee_active_)
+                                  : ((r == hover_) && !marquee_active_);
+        const bool dimmed = is_autoplay ? false : model.row_is_dimmed(static_cast<size_t>(r));
         canvas.set_clip_rect(content_clip);
-        paint_row_bg(r, y0, y1, is_sel, is_focused, is_current, is_hover);
+        paint_row_bg(is_autoplay ? d : r, y0, y1, is_sel, is_focused, is_current, is_hover);
 
         // Explorer folders share the Library row layout: the same rounded tile
         // sits in the Title column with the folder name and a small subtitle,
         // keeping folder rows visually part of the Spotify-style list.
-        if (exp && explorer) {
+        if (!is_autoplay && exp && explorer) {
             const ExplorerEntry& entry = explorer->explorer_entry(static_cast<size_t>(r));
             if (entry.is_folder) {
                 if (column_visible(COL_TITLE)) {
@@ -1526,7 +1755,7 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
         // Collection-list rows share the folder-row layout: 32px tile
         // (cover art or glyph), bold title, optional subtitle, and an
         // optional count at the right edge.
-        if (list_mode_ && collection_list) {
+        if (!is_autoplay && list_mode_ && collection_list) {
             const CollectionEntry& entry =
                 collection_list->list_entry(static_cast<size_t>(r));
             if (column_visible(COL_TITLE)) {
@@ -1577,9 +1806,19 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             continue;
         }
 
-        const Track& track = model.row_track(static_cast<size_t>(r));
+        const Track& track = is_autoplay ? *autoplay_track
+                                         : model.row_track(static_cast<size_t>(r));
         auto row_color = [&](COLORREF color) {
             return dimmed ? style_disabled(theme) : color;
+        };
+        auto artwork_path_for = [](const Track& t) -> std::wstring {
+            if (t.path.empty())
+                return std::wstring();
+            if (t.path.size() >= 7 && _wcsnicmp(t.path.c_str(), L"http://", 7) == 0)
+                return std::wstring();
+            if (t.path.size() >= 8 && _wcsnicmp(t.path.c_str(), L"https://", 8) == 0)
+                return std::wstring();
+            return t.path;
         };
 
         for (int c = 0; c < COL_COUNT; ++c) {
@@ -1593,7 +1832,10 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
 
             switch (c) {
             case COL_NUMBER: {
-                swprintf(buf_number, 24, L"%d", model.row_number(static_cast<size_t>(r)));
+                if (is_autoplay)
+                    swprintf(buf_number, 24, L"\u221E");
+                else
+                    swprintf(buf_number, 24, L"%d", model.row_number(static_cast<size_t>(r)));
                 if (is_current) { // bars also in pause (phase frozen: static)
                     // Bars and number share the cell side by side: bars at the
                     // left pad, number right-aligned in the remaining space
@@ -1633,7 +1875,9 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                     std::min(canvas.s(34), std::max(canvas.s(16), (y1 - y0) - canvas.s(8)));
                 RECT art_rect{ col.left + pad, y0 + ((y1 - y0) - art_sz) / 2,
                                col.left + pad + art_sz, y0 + ((y1 - y0) - art_sz) / 2 + art_sz };
-                const std::wstring art_path = model.row_artwork_path(static_cast<size_t>(r));
+                const std::wstring art_path =
+                    is_autoplay ? artwork_path_for(track)
+                                : model.row_artwork_path(static_cast<size_t>(r));
                 const bool drew_art =
                     !art_path.empty() &&
                     artwork_.paint(canvas, theme, art_path, art_rect, 4);
@@ -1720,7 +1964,13 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
             }
         }
         canvas.set_clip_rect(clip_scrollable_right());
-        paint_like_button(r, is_hover);
+        if (is_autoplay) {
+            paint_like_at(autoplay_like_rect(autoplay_index),
+                          model.autoplay_row_is_liked(static_cast<size_t>(autoplay_index)),
+                          is_hover);
+        } else {
+            paint_like_button(r, is_hover);
+        }
         canvas.set_clip_rect(content_clip);
     }
 

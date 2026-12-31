@@ -633,6 +633,14 @@ bool is_liquid_playlist_id(const std::wstring& id)
                       sizeof(kLiquidPlaylists) / sizeof(kLiquidPlaylists[0]));
 }
 
+bool is_curated_youtube_playlist_id(const std::wstring& id)
+{
+    return is_default_youtube_playlist_id(id) || is_tatw_playlist_id(id) ||
+           is_numetal_playlist_id(id) || is_pop_playlist_id(id) ||
+           is_dnb_playlist_id(id) || is_liquid_playlist_id(id) ||
+           id == kYouTubeLegacyFavsPlaylistId || id == kYouTubeHomePlaylistId;
+}
+
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists)
 {
     for (int n = 1; n < 1000000; ++n) {

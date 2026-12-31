@@ -137,6 +137,17 @@ public:
     bool row_is_liked(size_t row) const override;
     std::wstring row_artwork_path(size_t row) const override;
     int row_number(size_t row) const override;
+    // Trailing "Recommended for you" section on the main Liked Songs list.
+    bool main_autoplay_section_visible() const;
+    size_t autoplay_row_count() const override
+    {
+        return radio_active_ ? size_t{0} : recommended_.size();
+    }
+    const Track* autoplay_row_track(size_t row) const override
+    {
+        return !radio_active_ && row < recommended_.size() ? &recommended_[row] : nullptr;
+    }
+    bool autoplay_row_is_current(size_t row) const override;
 
     // QueueRowModel: play queue rows shown in the right playlist sidebar.
     size_t queue_size() const override;
@@ -344,7 +355,9 @@ public:
     int youtube_playlist_index_for_url(const std::wstring& url) const;
     bool launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
                                int replace_index, bool save = true, bool open_after = true,
-                               bool autoplay = false, int playlist_limit = 0);
+                               bool autoplay = false, int playlist_limit = 0,
+                               const std::wstring& autoplay_key = std::wstring(),
+                               const std::wstring& autoplay_query = std::wstring());
     void refresh_youtube_playlist(int index);
     void open_youtube_playlist(int index);
     void refresh_youtube_home();
@@ -507,6 +520,8 @@ public:
     void discard_autoplay_row(int index);
     void set_autoplay_enabled(bool on);
     void set_autoplay_collapsed(bool collapsed);
+    // True while the main pane shows Liked Songs (local saved or YouTube).
+    bool main_liked_songs_view_active() const;
     void show_queue_sidebar();
     void toggle_play_pause();
     void next_track();
@@ -838,6 +853,8 @@ private:
         bool open_after = true;
         bool autoplay = false; // RD mix continuation, never saved/opened as a playlist
         std::wstring autoplay_for; // video id the mix was requested for
+        std::wstring autoplay_key; // seed key (video id or "local:<fold(query)>")
+        std::wstring autoplay_query; // local seed "artist title" resolved via search
         std::wstring autoplay_seed_title; // title of the seed track at fetch time
         std::wstring url; // imported playlist URL (pending preview match)
         int replace_index = -1;

@@ -326,6 +326,20 @@ void test_youtube_store()
     CHECK(is_liquid_playlist_id(L"PLiRVPTuEEcvEq3Krc2cY4XdlpdXq_vkK7"));
     CHECK(!is_liquid_playlist_id(L"PLAEfXHuNOsEaRu0IaaAuBOR-CNAPpE1jW"));
     CHECK(!is_dnb_playlist_id(L"PLAEfXHuNOsEZu0Y42QOQ_GN88aUglZ8vN"));
+
+    // Add-to-playlist picker/menus only offer Liked Songs + user playlists:
+    // every shipped curated/catalogue/feed playlist stays anchored/hidden.
+    CHECK(is_curated_youtube_playlist_id(L"local_mtv2000"));
+    CHECK(is_curated_youtube_playlist_id(L"local_tatw200_249"));
+    CHECK(is_curated_youtube_playlist_id(L"PLPwcQHNSUbNw"));
+    CHECK(is_curated_youtube_playlist_id(L"PL9tY0BWXOZFu4vlBOzIOmvT6wjYb2jNiV"));
+    CHECK(is_curated_youtube_playlist_id(L"PLAEfXHuNOsEaRu0IaaAuBOR-CNAPpE1jW"));
+    CHECK(is_curated_youtube_playlist_id(L"PLAEfXHuNOsEZu0Y42QOQ_GN88aUglZ8vN"));
+    CHECK(is_curated_youtube_playlist_id(L"local_favs"));
+    CHECK(is_curated_youtube_playlist_id(kYouTubeHomePlaylistId));
+    CHECK(!is_curated_youtube_playlist_id(kYouTubeLikedPlaylistId));
+    CHECK(!is_curated_youtube_playlist_id(L"local_1"));
+    CHECK(!is_curated_youtube_playlist_id(L"PLsaved0001"));
 }
 
 void test_youtube_stream_url()

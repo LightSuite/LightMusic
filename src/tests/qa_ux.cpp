@@ -993,7 +993,7 @@ std::string yt_song_menu_expected(bool liked, bool play_next, bool remove_from_p
         s += " | Play Next";
     s += " | Add to Queue / ";
     s += liked ? "Remove from Liked Songs" : "Add to Liked Songs";
-    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, MTV 2000 Hits, ---, New Playlist...)";
+    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, ---, New Playlist...)";
     if (remove_from_playlist)
         s += " / Go to song"; // playlist-view row menu: queue origin is Synth Mix 2025
     s += " / Share > (Copy Link)";
@@ -1073,7 +1073,7 @@ std::string now_playing_yt_expected(bool liked)
 {
     std::string s = "Play | Play Next | Add to Queue / ";
     s += liked ? "Remove from Liked Songs" : "Add to Liked Songs";
-    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, MTV 2000 Hits, ---, New Playlist...)";
+    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, ---, New Playlist...)";
     s += " / Go to song / Share > (Copy Link)";
     return s;
 }
@@ -3978,7 +3978,7 @@ std::string queue_yt_expected(bool liked)
 {
     std::string s = "Play | Play Next | Add to Queue / ";
     s += liked ? "Remove from Liked Songs" : "Add to Liked Songs";
-    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, MTV 2000 Hits, ---, New Playlist...)";
+    s += " | Add to YouTube Playlist > (Liked Songs, Synth Mix 2025, My Local List, ---, New Playlist...)";
     s += " / Go to song / Share > (Copy Link) / Remove from Queue";
     return s;
 }
@@ -5540,6 +5540,170 @@ void test_area_e()
            "playing=" + std::to_string(radio_playing) + " queue=" +
                std::to_string(app.queue_.size()) + " header=" +
                to_utf8(app.queue_header_title()));
+    }
+
+    // ---- Main-list trailing "Recommended for you" section ----------------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        app.settings_.autoplay_youtube = true;
+        const Track r1 = yt_track(kYtR1, L"Rec One", L"Rec Chan", 150.0, L"Mix");
+        const Track r2 = yt_track(kYtR2, L"Rec Two", L"Rec Chan", 160.0, L"Mix");
+        app.recommended_ = { r1, r2 };
+        app.autoplay_seed_title_ = L"Neon Synth One";
+        ++app.recommended_revision_;
+        app.open_saved_playlist(0); // Liked Songs
+        mw.layout();
+        const size_t base = app.row_count();
+        const RECT sw = mw.track_list_.autoplay_switch_rect();
+        const RECT hr = mw.track_list_.autoplay_header_rect();
+        const POINT sw_pt = rect_center(sw);
+        const POINT hdr_pt{ hr.left + 8, (hr.top + hr.bottom) / 2 };
+        const bool liked_hits =
+            mw.track_list_.hit_test(sw_pt, base).kind == TrackListHit::AutoplayToggle &&
+            mw.track_list_.hit_test(hdr_pt, base).kind == TrackListHit::AutoplayHeader &&
+            mw.track_list_.hit_test(rect_center(mw.track_list_.autoplay_row_rect(1)), base).kind ==
+                TrackListHit::AutoplayRow &&
+            mw.track_list_.shown_autoplay_rows() == 2 &&
+            mw.track_list_.hit_test(rect_center(mw.track_list_.autoplay_row_rect(1)), base).row == 1;
+        app.open_saved_playlist(1); // Road Trip 2025
+        mw.layout();
+        const bool hidden_elsewhere = mw.track_list_.autoplay_header_rect().right <=
+                                          mw.track_list_.autoplay_header_rect().left &&
+                                      mw.track_list_.shown_autoplay_rows() == 0;
+        qc("E.main_list_autoplay_only_liked_songs", liked_hits && hidden_elsewhere,
+           "liked=" + std::to_string(liked_hits) + " hidden=" + std::to_string(hidden_elsewhere));
+        app.open_saved_playlist(0);
+        mw.layout();
+        qa_click(mw, sw_pt, false, false);
+        const bool toggled_off = !app.settings_.autoplay_youtube && app.autoplay_size() == 0 &&
+                                 mw.track_list_.shown_autoplay_rows() == 0 &&
+                                 mw.track_list_.autoplay_header_rect().right >
+                                     mw.track_list_.autoplay_header_rect().left;
+        app.settings_.autoplay_youtube = true;
+        app.recommended_ = { r1, r2 };
+        ++app.recommended_revision_;
+        mw.on_queue_changed();
+        const bool toggle_restored = app.autoplay_size() == 2 &&
+                                     mw.track_list_.shown_autoplay_rows() == 2;
+        qc("E.main_list_autoplay_toggle", toggled_off && toggle_restored,
+           "off=" + std::to_string(toggled_off) + " restored=" + std::to_string(toggle_restored));
+        qa_click(mw, hdr_pt, false, false);
+        const bool collapsed_ok = app.autoplay_collapsed() &&
+                                  mw.track_list_.shown_autoplay_rows() == 0 &&
+                                  mw.track_list_.autoplay_header_rect().right >
+                                      mw.track_list_.autoplay_header_rect().left;
+        qa_click(mw, hdr_pt, false, false);
+        const bool expanded_ok = !app.autoplay_collapsed() &&
+                                 mw.track_list_.shown_autoplay_rows() == 2;
+        qc("E.main_list_autoplay_header_collapse", collapsed_ok && expanded_ok,
+           "collapsed=" + std::to_string(collapsed_ok) + " expanded=" + std::to_string(expanded_ok));
+        qc("E.menu_filter_helper",
+           themed_menu_filter_matches(L"Synth Mix 2025", L"synth mix") &&
+               !themed_menu_filter_matches(L"Synth Mix 2025", L"jazz") &&
+               themed_menu_filter_matches(L"Liked Songs", L""),
+           "folded substring match");
+
+        // Flow: search a song -> play -> + likes only -> picker lists only
+        // Liked + user playlists -> Done adds to a user playlist -> New
+        // playlist from the picker creates it and adds the track (YouTube and
+        // local), leaving the curated defaults untouched.
+        f.setup_youtube_song_search();
+        mw.layout();
+        f.set_player_state(PlayerState::Playing, 0.0, 150.0);
+        qa_dblclick(mw, row_point(mw, 0));
+        const Track song = yt_track(kYtS1, L"Search Song One", L"Search Chan", 150.0);
+        const bool playing = app.queue_.size() == 1 && app.queue_.current() &&
+                             app.queue_.current()->path == song.path;
+        mw.layout();
+        const POINT like_pt = rect_center(mw.track_list_.like_button_rect(0));
+        const bool like_click =
+            mw.track_list_.like_button_row_at(like_pt, app.row_count()) == 0;
+        if (like_click)
+            qa_click(mw, like_pt, false, false);
+        int yt_liked = -1, yt_local = -1, yt_fav = -1;
+        for (size_t i = 0; i < app.youtube_playlists().size(); ++i) {
+            const std::wstring& id = app.youtube_playlists()[i].id;
+            if (id == kYouTubeLikedPlaylistId)
+                yt_liked = static_cast<int>(i);
+            else if (id == L"local_qa1")
+                yt_local = static_cast<int>(i);
+            else if (id == L"local_mtv2000")
+                yt_fav = static_cast<int>(i);
+        }
+        auto yt_has = [&](int idx, const wchar_t* vid) {
+            if (idx < 0)
+                return false;
+            for (const YouTubeEntry& e : app.youtube_playlists()[static_cast<size_t>(idx)].entries)
+                if (e.id == vid)
+                    return true;
+            return false;
+        };
+        const bool liked_only = playing && like_click && yt_has(yt_liked, kYtS1);
+        const PlaylistChoiceData data = app.playlist_choice_data(song);
+        bool has_fav = false, has_local = false, has_liked = false;
+        int local_entry = -1, liked_entry = -1;
+        for (const PlaylistChoiceEntry& e : data.entries) {
+            if (e.name == L"MTV 2000 Hits")
+                has_fav = true;
+            if (e.name == L"My Local List") {
+                has_local = true;
+                local_entry = e.id;
+            }
+            if (e.liked) {
+                has_liked = true;
+                liked_entry = e.id;
+            }
+        }
+        const bool filtered = data.source == PlaylistChoiceSource::YouTube &&
+                              data.entries.size() == 3 && has_local && has_liked && !has_fav;
+        const size_t fav_before =
+            yt_fav >= 0 ? app.youtube_playlists()[static_cast<size_t>(yt_fav)].entries.size() : 0;
+        mw.apply_playlist_picker_result(song, true, false, { liked_entry, local_entry });
+        const bool added_to_user =
+            yt_has(yt_local, kYtS1) && yt_has(yt_liked, kYtS1) &&
+            (yt_fav < 0 ||
+             app.youtube_playlists()[static_cast<size_t>(yt_fav)].entries.size() == fav_before);
+        set_prompt_text_test_hook(&prompt_text_test_hook);
+        g_prompt_accept = true;
+        g_prompt_title.clear();
+        g_prompt_result = L"Road Run";
+        mw.apply_playlist_picker_result(song, true, true, {});
+        int created_yt = -1;
+        for (size_t i = 0; i < app.youtube_playlists().size(); ++i) {
+            if (app.youtube_playlists()[i].title == L"Road Run")
+                created_yt = static_cast<int>(i);
+        }
+        const bool created_ok = created_yt >= 0 && yt_has(created_yt, kYtS1) &&
+                                g_prompt_title == L"New YouTube Playlist";
+        const Track local_song = f.lib[0];
+        g_prompt_title.clear();
+        g_prompt_result = L"Local Road";
+        mw.apply_playlist_picker_result(local_song, false, true, {});
+        const int created_local = f.playlist_index(L"Local Road");
+        bool local_has = false;
+        if (created_local >= 0) {
+            for (const Track& t : app.saved_playlists()[static_cast<size_t>(created_local)].tracks)
+                if (t.path == local_song.path)
+                    local_has = true;
+        }
+        const bool created_local_ok =
+            created_local >= 0 && local_has && g_prompt_title == L"New Playlist";
+        set_prompt_text_test_hook(nullptr);
+        g_prompt_accept = false;
+        const PlaylistChoiceData ldata = app.playlist_choice_data(local_song);
+        const bool local_liked_first = !ldata.entries.empty() && ldata.entries.front().liked;
+        const bool local_filtered = ldata.source == PlaylistChoiceSource::Local &&
+                                    local_liked_first && ldata.entries.size() >= 2;
+        qc("E.flow_play_plus_likes_then_picker_adds_creates",
+           playing && liked_only && filtered && added_to_user && created_ok &&
+               created_local_ok && local_filtered,
+           "playing=" + std::to_string(playing) + " liked=" + std::to_string(liked_only) +
+               " filtered=" + std::to_string(filtered) + " add=" +
+               std::to_string(added_to_user) + " new_yt=" + std::to_string(created_ok) +
+               " new_local=" + std::to_string(created_local_ok) + " local=" +
+               std::to_string(local_filtered));
     }
 
     // ---- E6: autoplay section semantics -----------------------------------

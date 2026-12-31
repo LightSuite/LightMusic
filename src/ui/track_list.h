@@ -26,6 +26,23 @@ public:
     virtual bool row_is_liked(size_t row) const { (void)row; return false; }
     virtual std::wstring row_artwork_path(size_t row) const { return row_track(row).path; }
     virtual int row_number(size_t row) const = 0;
+    // Optional trailing "Recommended for you" section (Liked Songs main list).
+    virtual size_t autoplay_row_count() const { return 0; }
+    virtual const Track* autoplay_row_track(size_t row) const
+    {
+        (void)row;
+        return nullptr;
+    }
+    virtual bool autoplay_row_is_liked(size_t row) const
+    {
+        (void)row;
+        return false;
+    }
+    virtual bool autoplay_row_is_current(size_t row) const
+    {
+        (void)row;
+        return false;
+    }
 };
 
 // Row data provider for the optional Explorer (folder) view. Rows are either
@@ -92,7 +109,18 @@ const wchar_t* explorer_column_label(int column);
 uint32_t track_list_column_bit(int column);
 
 struct TrackListHit {
-    enum Kind { None, Row, Header, Scrollbar, ScrollTrack, HScrollbar, HScrollTrack };
+    enum Kind {
+        None,
+        Row,
+        Header,
+        Scrollbar,
+        ScrollTrack,
+        HScrollbar,
+        HScrollTrack,
+        AutoplayHeader,
+        AutoplayToggle,
+        AutoplayRow
+    };
     Kind kind = None;
     int row = -1;
     int column = -1;
@@ -126,6 +154,13 @@ public:
     void set_visible_columns(uint32_t mask);
     uint32_t visible_columns() const { return visible_mask_; }
     void set_sections(const std::vector<TrackListSection>& sections, size_t row_count);
+    // Trailing "Recommended for you" section (Liked Songs main list). Rows are
+    // display-only: they are appended after the real rows in display_rows_ and
+    // never enter the row selection space.
+    void set_autoplay_section(bool visible, bool enabled, bool collapsed,
+                              const std::wstring& subtitle, size_t count, size_t row_count);
+    bool autoplay_section_visible() const { return autoplay_visible_; }
+    int shown_autoplay_rows() const { return shown_autoplay_; }
     void set_column_widths(const std::vector<int>& logical_widths);
     const std::vector<int>& column_widths() const { return custom_widths_; }
     int column_resize_target_at(POINT pt) const;
@@ -166,6 +201,10 @@ public:
     // View state.
     int hover() const { return hover_; }
     void set_hover(int row);
+    int hover_autoplay() const { return hover_autoplay_; }
+    void set_hover_autoplay(int index);
+    bool hover_autoplay_header() const { return hover_autoplay_header_; }
+    void set_hover_autoplay_header(bool hover);
     void set_scroll_row(int row, size_t row_count);
     int scroll_row() const { return first_row_; }
     void scroll_rows(int delta, size_t row_count);
@@ -194,6 +233,11 @@ public:
     TrackListHit hit_test(POINT pt, size_t row_count) const;
     int like_button_row_at(POINT pt, size_t row_count) const;
     RECT like_button_rect(int row) const;
+    RECT autoplay_header_rect() const;
+    RECT autoplay_switch_rect() const;
+    RECT autoplay_row_rect(int index) const;
+    RECT autoplay_like_rect(int index) const;
+    int autoplay_like_button_at(POINT pt) const;
     int row_at_y(int y) const;
     int column_at_x(int x) const;
     RECT row_rect(int row) const;          // client rect of a visible row
@@ -225,10 +269,17 @@ public:
 private:
     struct DisplayRow {
         bool header = false;
+        bool autoplay_header = false;
+        bool autoplay = false;
         int row = -1;
+        int autoplay_index = -1;
         std::wstring label;
     };
     void relayout();
+    int display_row_at_y(int y) const;
+    RECT display_row_rect(int display) const;
+    RECT like_rect_for_display(int display) const;
+    RECT autoplay_switch_rect_for_display(int display) const;
     void normalize_size(size_t row_count);
     bool column_visible(int column) const;
     bool column_base_visible(int column) const;
@@ -255,6 +306,16 @@ private:
     std::vector<DisplayRow> display_rows_;
     std::vector<int> row_to_display_;
     size_t mapped_rows_ = 0;
+    bool autoplay_visible_ = false;
+    bool autoplay_enabled_ = false;
+    bool autoplay_collapsed_ = false;
+    std::wstring autoplay_subtitle_;
+    size_t autoplay_count_ = 0;
+    int shown_autoplay_ = 0;
+    int autoplay_header_display_ = -1;
+    int autoplay_first_display_ = -1;
+    int hover_autoplay_ = -1;
+    bool hover_autoplay_header_ = false;
     bool explorer_mode_ = false;
     bool list_mode_ = false;
     bool hide_playlist_column_ = false;

@@ -3859,7 +3859,8 @@ void App::ensure_youtube_library(int index)
 
 bool App::launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
                                 int replace_index, bool save, bool open_after, bool autoplay,
-                                int playlist_limit)
+                                int playlist_limit, const std::wstring& autoplay_key,
+                                const std::wstring& autoplay_query)
 {
     auto state = std::make_shared<YouTubePendingImport>();
     state->id = playlist_id;
@@ -3869,8 +3870,12 @@ bool App::launch_youtube_import(const std::wstring& url, const std::wstring& pla
     state->open_after = open_after;
     state->autoplay = autoplay;
     // Autoplay playlist ids are the mix id itself: RD<videoId>.
-    state->autoplay_for =
+    const std::wstring mix_video_id =
         autoplay && playlist_id.size() > 2 ? playlist_id.substr(2) : std::wstring();
+    state->autoplay_for = mix_video_id;
+    state->autoplay_key = autoplay ? (autoplay_key.empty() ? mix_video_id : autoplay_key)
+                                   : std::wstring();
+    state->autoplay_query = autoplay ? autoplay_query : std::wstring();
     state->autoplay_seed_title = autoplay ? autoplay_pending_title_ : std::wstring();
     youtube_imports_.push_back(state);
     if (!autoplay) {
@@ -3882,19 +3887,39 @@ bool App::launch_youtube_import(const std::wstring& url, const std::wstring& pla
                                               : L"Loading YouTube playlist...";
         main_window_.invalidate_transport();
     }
-    std::thread([state, url, playlist_id, playlist_limit]() {
+    std::thread([state, url, playlist_id, playlist_limit, autoplay_query]() {
+        std::wstring effective_url = url;
+        std::wstring effective_id = playlist_id;
+        std::wstring resolve_error;
+        if (!autoplay_query.empty()) {
+            // Local seed: resolve "artist title" to a YouTube video first.
+            std::vector<YouTubeEntry> results;
+            std::wstring search_error;
+            if (search_youtube_songs(autoplay_query, results, search_error, 5) &&
+                !results.empty()) {
+                effective_id = L"RD" + results.front().id;
+                effective_url = youtube_mix_url(results.front().id);
+            } else {
+                resolve_error = search_error.empty() ? L"YouTube: no recommendations found."
+                                                     : search_error;
+            }
+        }
         std::wstring title;
         std::vector<YouTubeEntry> entries;
         std::wstring error;
-        const bool ok = fetch_youtube_listing(url, title, entries, error, playlist_limit);
+        const bool ok = !effective_url.empty() &&
+                        fetch_youtube_listing(effective_url, title, entries, error,
+                                              playlist_limit);
         std::lock_guard<std::mutex> lock(state->mutex);
         if (ok) {
-            state->playlist.id = playlist_id;
-            state->playlist.url = url;
+            state->playlist.id = effective_id;
+            state->playlist.url = effective_url;
             state->playlist.title = title.empty() ? L"YouTube" : title;
             state->playlist.entries = std::move(entries);
+            state->autoplay_for =
+                effective_id.size() > 2 ? effective_id.substr(2) : std::wstring();
         } else {
-            state->error = error;
+            state->error = error.empty() ? resolve_error : error;
         }
         state->ok = ok;
         state->done = true;
@@ -5150,6 +5175,11 @@ PlaylistChoiceData App::playlist_choice_data(const Track& track) const
         const std::wstring video = youtube_video_id_from_path(track.path);
         for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
             const YouTubePlaylist& playlist = youtube_playlists_[i];
+            // Only the user's own playlists are manipulable; the shipped
+            // curated catalogue/feed stay anchored and never appear here.
+            if (playlist.id != kYouTubeLikedPlaylistId &&
+                is_curated_youtube_playlist_id(playlist.id))
+                continue;
             PlaylistChoiceEntry entry;
             entry.id = static_cast<int>(i);
             entry.name = playlist.title;
@@ -5214,6 +5244,10 @@ void App::apply_playlist_choice(const Track& track, const std::vector<int>& sele
         const std::wstring video = youtube_video_id_from_path(track.path);
         const size_t count = youtube_playlists_.size();
         for (size_t i = 0; i < count; ++i) {
+            // Hidden curated playlists were not offered: never toggle them.
+            if (youtube_playlists_[i].id != kYouTubeLikedPlaylistId &&
+                is_curated_youtube_playlist_id(youtube_playlists_[i].id))
+                continue;
             bool have = false;
             for (const YouTubeEntry& item : youtube_playlists_[i].entries) {
                 if (item.id == video) {
@@ -9107,6 +9141,33 @@ void App::toggle_play_pause()
 // from the user's queue) while a YouTube track plays. Polled from on_timer;
 // idempotent via autoplay_pending_for_. One fetch per seed track: a failed
 // or empty fetch is not retried until the seed (playing track) changes.
+bool App::main_liked_songs_view_active() const
+{
+    if (settings_.explorer_view)
+        return false;
+    if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+        youtube_playlist_index_ >= 0 &&
+        youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size()))
+        return youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id ==
+               kYouTubeLikedPlaylistId;
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
+        return text_fold_equals(saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name,
+                                kLikedSongsName);
+    return false;
+}
+
+bool App::main_autoplay_section_visible() const
+{
+    return main_liked_songs_view_active();
+}
+
+bool App::autoplay_row_is_current(size_t index) const
+{
+    const Track* track = autoplay_track_at(index);
+    return track && !autoplay_current_path_.empty() && track->path == autoplay_current_path_;
+}
+
 void App::maybe_start_autoplay_prefetch(bool force)
 {
     if (!settings_.autoplay_youtube || radio_active_ || !autoplay_pending_for_.empty())
@@ -9115,28 +9176,94 @@ void App::maybe_start_autoplay_prefetch(bool force)
     // never run the legacy per-track RD autoplay on top of it.
     if (queue_origin_is_youtube_home())
         return;
-    // Timer-driven generation only while actually playing/paused; the
-    // natural queue end (force) is already stopped by definition.
-    if (!force && player_.info_fast().state == PlayerState::Stopped)
+    const bool liked_view = main_liked_songs_view_active();
+    // Timer-driven generation only while actually playing/paused, or while
+    // the Liked Songs list is open (so its recommendations section fills even
+    // before playback starts); natural queue end (force) is already stopped.
+    if (!force && player_.info_fast().state == PlayerState::Stopped && !liked_view)
         return;
     if (recommended_.size() > 5)
         return; // replenish threshold: top up only when few remain
+
+    auto local_query_for = [](const Track& track) {
+        const std::wstring title =
+            track.title.empty() ? path_display_name(track.path) : track.title;
+        return trim_ws(track.artist.empty() ? title : track.artist + L" " + title);
+    };
+    auto local_path = [](const std::wstring& path) {
+        const std::wstring lower = to_lower_ascii(path);
+        return !path.empty() && lower.rfind(L"http://", 0) != 0 &&
+               lower.rfind(L"https://", 0) != 0;
+    };
+    std::wstring video_id;
+    std::wstring query;
+    std::wstring key;
+    std::wstring title;
     const Track* track = queue_.current();
-    if (!track || !is_youtube_track_path(track->path))
+    if (track && is_youtube_track_path(track->path)) {
+        video_id = youtube_video_id_from_path(track->path);
+        key = video_id;
+        title = track_display_title(*track);
+    } else if (track && local_path(track->path)) {
+        query = local_query_for(*track);
+        if (!query.empty()) {
+            key = L"local:" + text_fold_key(query);
+            title = track_display_title(*track);
+        }
+    }
+    if (key.empty() && liked_view) {
+        // Nothing current to seed from: use the Liked Songs list itself.
+        if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
+            youtube_playlist_index_ >= 0 &&
+            youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size())) {
+            const YouTubePlaylist& liked =
+                youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)];
+            if (!liked.entries.empty()) {
+                video_id = liked.entries.back().id;
+                key = video_id;
+                title = liked.entries.back().title;
+            }
+        } else if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+                   saved_playlist_index_ < static_cast<int>(saved_playlists_.size())) {
+            const SavedPlaylist& liked =
+                saved_playlists_[static_cast<size_t>(saved_playlist_index_)];
+            for (auto it = liked.tracks.rbegin(); it != liked.tracks.rend(); ++it) {
+                if (is_youtube_track_path(it->path)) {
+                    video_id = youtube_video_id_from_path(it->path);
+                    key = video_id;
+                    title = track_display_title(*it);
+                } else if (local_path(it->path)) {
+                    query = local_query_for(*it);
+                    if (!query.empty()) {
+                        key = L"local:" + text_fold_key(query);
+                        title = track_display_title(*it);
+                    }
+                }
+                if (!key.empty())
+                    break;
+            }
+        }
+    }
+    if (key.empty())
         return;
-    const std::wstring id = youtube_video_id_from_path(track->path);
-    if (id == autoplay_failed_for_)
+    if (!video_id.empty() && youtube_mix_url(video_id).empty())
+        return;
+    if (key == autoplay_failed_for_)
         return;
     if (!autoplay_failed_for_.empty())
         autoplay_failed_for_.clear();
-    const std::wstring url = youtube_mix_url(id);
-    if (url.empty())
-        return;
-    autoplay_pending_for_ = id;
-    autoplay_pending_title_ = track_display_title(*track);
+    autoplay_pending_for_ = key;
+    autoplay_pending_title_ = title;
     // One batch: fetch 21 mix entries (the first is usually the seed track
-    // itself, filtered out later) instead of enumerating the whole mix.
-    launch_youtube_import(url, L"RD" + id, -1, false, false, true, 21);
+    // itself, filtered out later) instead of enumerating the whole mix. Local
+    // seeds are resolved to a YouTube video inside the fetch worker first.
+    if (!video_id.empty()) {
+        launch_youtube_import(youtube_mix_url(video_id), L"RD" + video_id, -1, false, false,
+                              true, 21, key, std::wstring());
+    } else {
+        launch_youtube_import(std::wstring(), std::wstring(), -1, false, false, true, 21, key,
+                              query);
+    }
     main_window_.invalidate_transport();
 }
 
@@ -9894,6 +10021,7 @@ void App::drain_youtube_imports()
         bool open_after = true;
         bool autoplay = false;
         std::wstring autoplay_for;
+        std::wstring autoplay_key;
         std::wstring autoplay_seed_title;
         std::wstring import_url;
         int replace_index = -1;
@@ -9910,6 +10038,7 @@ void App::drain_youtube_imports()
             open_after = state->open_after;
             autoplay = state->autoplay;
             autoplay_for = state->autoplay_for;
+            autoplay_key = state->autoplay_key;
             autoplay_seed_title = state->autoplay_seed_title;
             import_url = state->url;
             replace_index = state->replace_index;
@@ -9921,7 +10050,7 @@ void App::drain_youtube_imports()
             const bool waiting = autoplay_waiting_;
             const uint64_t generation = autoplay_generation_;
             autoplay_waiting_ = false;
-            if (autoplay_pending_for_ == autoplay_for) {
+            if (autoplay_pending_for_ == autoplay_key) {
                 autoplay_pending_for_.clear();
                 autoplay_pending_title_.clear();
             }
@@ -9942,18 +10071,19 @@ void App::drain_youtube_imports()
                 save_session_now();
             };
             if (!ok || playlist.entries.empty()) {
-                autoplay_failed_for_ = autoplay_for;
+                autoplay_failed_for_ = autoplay_key;
                 if (waiting && generation_ok)
                     stop_clean();
                 continue;
             }
             if (!context_ok) {
                 if (waiting && !generation_ok)
-                    autoplay_failed_for_ = autoplay_for;
+                    autoplay_failed_for_ = autoplay_key;
                 continue;
             }
             std::unordered_set<std::wstring> excluded;
-            excluded.insert(autoplay_for);
+            if (!autoplay_for.empty())
+                excluded.insert(autoplay_for);
             for (const Track& queued : queue_.materialize()) {
                 if (is_youtube_track_path(queued.path))
                     excluded.insert(youtube_video_id_from_path(queued.path));
@@ -9969,7 +10099,7 @@ void App::drain_youtube_imports()
             const std::vector<YouTubeEntry> additions =
                 autoplay_continuation_entries(playlist.entries, excluded);
             if (additions.empty())
-                autoplay_failed_for_ = autoplay_for;
+                autoplay_failed_for_ = autoplay_key;
             const size_t room = recommended_.size() < 20 ? 20 - recommended_.size() : 0;
             size_t added = 0;
             for (const YouTubeEntry& entry : additions) {

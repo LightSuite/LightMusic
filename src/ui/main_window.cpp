@@ -97,6 +97,7 @@ ThemedMenuSpec make_add_to_playlist_spec(const std::vector<SavedPlaylist>& playl
 {
     ThemedMenuSpec spec;
     spec.text = L"Add to Playlist";
+    spec.searchable = true;
     const int shown = shown_playlist_count(playlists);
     for (int i = 0; i < shown; ++i) {
         ThemedMenuSpec sub;
@@ -106,14 +107,28 @@ ThemedMenuSpec make_add_to_playlist_spec(const std::vector<SavedPlaylist>& playl
     }
     if (shown > 0)
         spec.submenu.push_back(ThemedMenuSpec{ L"", 0, true });
-    spec.submenu.push_back(ThemedMenuSpec{ L"New Playlist...", kMenuNewPlaylist });
+    ThemedMenuSpec new_playlist{ L"New Playlist...", kMenuNewPlaylist };
+    new_playlist.keep_with_filter = true;
+    spec.submenu.push_back(std::move(new_playlist));
     return spec;
+}
+
+// Only the user's own YouTube playlists (plus Liked Songs) are offered in the
+// add-to-playlist menus/picker; the shipped curated catalogue stays anchored.
+bool youtube_playlist_menu_included(const YouTubePlaylist& playlist)
+{
+    return playlist.id == kYouTubeLikedPlaylistId ||
+           !is_curated_youtube_playlist_id(playlist.id);
 }
 
 int shown_youtube_playlist_count(const std::vector<YouTubePlaylist>& playlists)
 {
-    return static_cast<int>(
-        std::min(playlists.size(), static_cast<size_t>(kMaxPlaylistMenuEntries)));
+    int count = 0;
+    for (const YouTubePlaylist& playlist : playlists) {
+        if (youtube_playlist_menu_included(playlist) && count < kMaxPlaylistMenuEntries)
+            ++count;
+    }
+    return count;
 }
 
 bool is_add_to_youtube_playlist_command(int cmd,
@@ -123,21 +138,45 @@ bool is_add_to_youtube_playlist_command(int cmd,
            cmd < kMenuYouTubePlaylistBase + shown_youtube_playlist_count(playlists);
 }
 
+// Maps a menu command back to the real index in youtube_playlists().
+int resolve_youtube_playlist_menu_index(const std::vector<YouTubePlaylist>& playlists, int cmd)
+{
+    const int pos = cmd - kMenuYouTubePlaylistBase;
+    if (pos < 0 || pos >= shown_youtube_playlist_count(playlists))
+        return -1;
+    int seen = 0;
+    for (size_t i = 0; i < playlists.size(); ++i) {
+        if (!youtube_playlist_menu_included(playlists[i]))
+            continue;
+        if (seen == pos)
+            return static_cast<int>(i);
+        ++seen;
+    }
+    return -1;
+}
+
 ThemedMenuSpec make_add_to_youtube_playlist_spec(
     const std::vector<YouTubePlaylist>& playlists)
 {
     ThemedMenuSpec spec;
     spec.text = L"Add to YouTube Playlist";
+    spec.searchable = true;
     const int shown = shown_youtube_playlist_count(playlists);
-    for (int i = 0; i < shown; ++i) {
+    int seen = 0;
+    for (size_t i = 0; i < playlists.size() && seen < shown; ++i) {
+        if (!youtube_playlist_menu_included(playlists[i]))
+            continue;
         ThemedMenuSpec sub;
-        sub.text = playlists[static_cast<size_t>(i)].title;
-        sub.id = kMenuYouTubePlaylistBase + i;
+        sub.text = playlists[i].title;
+        sub.id = kMenuYouTubePlaylistBase + seen;
         spec.submenu.push_back(std::move(sub));
+        ++seen;
     }
     if (shown > 0)
         spec.submenu.push_back(ThemedMenuSpec{ L"", 0, true });
-    spec.submenu.push_back(ThemedMenuSpec{ L"New Playlist...", kMenuNewYouTubePlaylist });
+    ThemedMenuSpec new_playlist{ L"New Playlist...", kMenuNewYouTubePlaylist };
+    new_playlist.keep_with_filter = true;
+    spec.submenu.push_back(std::move(new_playlist));
     return spec;
 }
 
@@ -959,6 +998,7 @@ void MainWindow::layout()
                                               ? app_->settings().explorer_column_widths
                                               : app_->settings().library_column_widths);
         track_list_.set_sections(current_track_sections(), app_->row_count());
+        sync_track_list_autoplay();
         track_list_.set_bounds(RECT{ rc_pane_.left, rc_pane_header_.bottom, rc_pane_.right,
                                      rc_pane_.bottom });
         rc_empty_action_ = track_list_.empty_action_rect();
@@ -971,6 +1011,27 @@ void MainWindow::layout()
     transport_.set_live(app_->transport_state().live);
     transport_.set_player_mode(player);
     transport_.set_bounds(rc_transport_);
+}
+
+void MainWindow::sync_track_list_autoplay()
+{
+    if (!app_) {
+        track_list_.set_autoplay_section(false, false, false, std::wstring(), 0, 0);
+        return;
+    }
+    const bool visible = app_->main_autoplay_section_visible();
+    const bool enabled = app_->autoplay_enabled();
+    const bool collapsed = app_->autoplay_collapsed();
+    std::wstring subtitle;
+    if (!enabled) {
+        subtitle = L"Autoplay is off";
+    } else {
+        const std::wstring seed = app_->autoplay_seed_title();
+        subtitle = seed.empty() ? L"Plays when your queue ends" : L"Based on " + seed;
+    }
+    const size_t count = visible && enabled ? app_->autoplay_row_count() : 0;
+    track_list_.set_autoplay_section(visible, enabled, collapsed, subtitle, count,
+                                     app_->row_count());
 }
 
 void MainWindow::layout_player_pane()
@@ -2313,6 +2374,8 @@ void MainWindow::on_playback_changed()
     } else {
         invalidate_list();
     }
+    if (app_->main_autoplay_section_visible())
+        invalidate_list();
     if (playlist_visible())
         invalidate_playlist();
 }
@@ -4077,10 +4140,15 @@ void MainWindow::update_hover(POINT pt)
         invalidate_transport();
     }
 
-    // Track list (rows, header, scrollbar).
+    // Track list (rows, header, scrollbar, trailing autoplay section).
     const size_t count = app_->row_count();
     const TrackListHit hit = track_list_.hit_test(pt, count);
     const int new_row = hit.kind == TrackListHit::Row ? hit.row : -1;
+    const int new_list_autoplay_row = hit.kind == TrackListHit::AutoplayRow ? hit.row : -1;
+    const bool new_list_autoplay_header =
+        hit.kind == TrackListHit::AutoplayHeader || hit.kind == TrackListHit::AutoplayToggle;
+    const bool new_list_autoplay_like =
+        new_list_autoplay_row >= 0 && track_list_.autoplay_like_button_at(pt) >= 0;
     const bool hot_scroll =
         hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack;
     const bool hot_hscroll =
@@ -4091,12 +4159,21 @@ void MainWindow::update_hover(POINT pt)
         if (hwnd_)
             invalidate_list();
     }
-    if (new_row != hover_row_ || hot_scroll != scrollbar_hot_) {
+    const bool autoplay_hover_changed =
+        new_list_autoplay_row != hover_autoplay_row_ ||
+        new_list_autoplay_header != hover_autoplay_header_ ||
+        new_list_autoplay_like != hover_autoplay_like_;
+    if (new_row != hover_row_ || hot_scroll != scrollbar_hot_ || autoplay_hover_changed) {
         const int old_row = hover_row_;
         const bool old_hot_scroll = scrollbar_hot_;
         hover_row_ = new_row;
         scrollbar_hot_ = hot_scroll;
+        hover_autoplay_row_ = new_list_autoplay_row;
+        hover_autoplay_header_ = new_list_autoplay_header;
+        hover_autoplay_like_ = new_list_autoplay_like;
         track_list_.set_hover(new_row);
+        track_list_.set_hover_autoplay(new_list_autoplay_row);
+        track_list_.set_hover_autoplay_header(new_list_autoplay_header);
         track_list_.set_scrollbar_active(hot_scroll, drag_ == DRAG_LIST_THUMB);
         if (new_row != old_row) {
             for (int row : { old_row, new_row }) {
@@ -4109,6 +4186,8 @@ void MainWindow::update_hover(POINT pt)
             if (old_row < 0 && new_row < 0)
                 invalidate_list();
         }
+        if (autoplay_hover_changed)
+            invalidate_list();
         if (hot_scroll != old_hot_scroll && hwnd_) {
             const RECT rows_r = track_list_.rows_rect();
             const RECT content = track_list_.rows_content_rect();
@@ -4225,6 +4304,11 @@ void MainWindow::reset_interaction_state(unsigned flags)
     if (flags & kResetSidebarRowHover) {
         hover_sidebar_ = SidebarHit{};
         hover_row_ = -1;
+        hover_autoplay_row_ = -1;
+        hover_autoplay_header_ = false;
+        hover_autoplay_like_ = false;
+        track_list_.set_hover_autoplay(-1);
+        track_list_.set_hover_autoplay_header(false);
         hover_header_col_ = -1;
     }
     if (flags & kResetPlaylistRowHover) {
@@ -4277,6 +4361,11 @@ void MainWindow::reset_interaction_state(unsigned flags)
         sidebar_scrollbar_hot_ = false;
     if (flags & kResetWidgetHover) {
         track_list_.set_hover(-1);
+        track_list_.set_hover_autoplay(-1);
+        track_list_.set_hover_autoplay_header(false);
+        hover_autoplay_row_ = -1;
+        hover_autoplay_header_ = false;
+        hover_autoplay_like_ = false;
         playlist_.set_hover(-1);
         playlist_.set_hover_action(PlaylistSidebar::ActionButton::None, -1, false);
     }
@@ -4385,6 +4474,8 @@ void MainWindow::on_mouse_leave()
     const TransportControl had_transport = hover_transport_;
     const bool had_sidebar = hover_sidebar_.kind != SidebarHit::None;
     const int had_row = hover_row_;
+    const bool had_autoplay_hover =
+        hover_autoplay_row_ >= 0 || hover_autoplay_header_ || hover_autoplay_like_;
     const int had_header_col = hover_header_col_;
     const int had_playlist_row = hover_playlist_row_;
     const bool had_crumb = hover_crumb_ != -1;
@@ -4408,6 +4499,8 @@ void MainWindow::on_mouse_leave()
         const RECT rr = track_list_.row_rect(had_row);
         InvalidateRect(hwnd_, &rr, FALSE);
     }
+    if (had_autoplay_hover)
+        invalidate_list();
     if (had_header_col >= 0) {
         const RECT head = track_list_.header_rect();
         InvalidateRect(hwnd_, &head, FALSE);
@@ -5218,6 +5311,21 @@ void MainWindow::on_mouse_down(POINT pt)
             return;
         }
         const size_t count = app_->row_count();
+        const int autoplay_like = track_list_.autoplay_like_button_at(pt);
+        if (autoplay_like >= 0) {
+            if (const Track* track =
+                    app_->autoplay_row_track(static_cast<size_t>(autoplay_like))) {
+                if (app_->autoplay_row_is_liked(static_cast<size_t>(autoplay_like))) {
+                    const RECT b = track_list_.autoplay_like_rect(autoplay_like);
+                    POINT anchor{ (b.left + b.right) / 2, b.bottom };
+                    ClientToScreen(hwnd_, &anchor);
+                    open_playlist_picker(*track, anchor);
+                } else {
+                    app_->add_tracks_to_liked_songs({ *track });
+                }
+                return;
+            }
+        }
         const int like_row = track_list_.like_button_row_at(pt, count);
         if (like_row >= 0) {
             if (const Track* track = app_->visible_track(like_row)) {
@@ -5279,7 +5387,12 @@ void MainWindow::on_mouse_down(POINT pt)
             const int row = track_list_.scroll_from_thumb_top(pt.y - drag_grab_offset_, count);
             track_list_.set_scroll_row(row, count);
             track_list_.set_hover(-1);
+            track_list_.set_hover_autoplay(-1);
+            track_list_.set_hover_autoplay_header(false);
             hover_row_ = -1;
+            hover_autoplay_row_ = -1;
+            hover_autoplay_header_ = false;
+            hover_autoplay_like_ = false;
             track_list_.set_scrollbar_active(true, true);
             invalidate_list();
             return;
@@ -5296,6 +5409,15 @@ void MainWindow::on_mouse_down(POINT pt)
             hover_row_ = -1;
             track_list_.set_hscroll_active(true, true);
             invalidate_list();
+            return;
+        case TrackListHit::AutoplayToggle:
+            app_->set_autoplay_enabled(!app_->autoplay_enabled());
+            return;
+        case TrackListHit::AutoplayHeader:
+            app_->set_autoplay_collapsed(!app_->autoplay_collapsed());
+            return;
+        case TrackListHit::AutoplayRow:
+            // Display-only row: never starts track selection/marquee/drag.
             return;
         default:
             // Blank space inside the rows area starts a rubber-band marquee.
@@ -5548,7 +5670,18 @@ void MainWindow::on_mouse_dblclk(POINT pt)
         const int like_row = track_list_.like_button_row_at(pt, count);
         if (like_row >= 0 && app_->visible_track(like_row) != nullptr)
             return;
+        if (track_list_.autoplay_like_button_at(pt) >= 0)
+            return; // already acted on the first press
         const TrackListHit hit = track_list_.hit_test(pt, count);
+        if (hit.kind == TrackListHit::AutoplayRow) {
+            playlist_active_ = false;
+            cancel_list_press();
+            app_->play_autoplay_row(hit.row);
+            return;
+        }
+        if (hit.kind == TrackListHit::AutoplayHeader ||
+            hit.kind == TrackListHit::AutoplayToggle)
+            return;
         if (hit.kind == TrackListHit::Row) {
             playlist_active_ = false;
             cancel_list_press();
@@ -6526,6 +6659,18 @@ void MainWindow::on_key_down(WPARAM vk)
         }
     }
 
+    if (!search_focused_ && hover_autoplay_row_ >= 0 &&
+        app_->main_autoplay_section_visible() && track_list_.selected_count() == 0) {
+        if (vk == VK_RETURN) {
+            app_->play_autoplay_row(hover_autoplay_row_);
+            return;
+        }
+        if (vk == VK_DELETE) {
+            app_->discard_autoplay_row(hover_autoplay_row_);
+            return;
+        }
+    }
+
     const int page = std::max(1, track_list_.visible_rows());
     switch (vk) {
     case VK_SPACE:
@@ -6654,7 +6799,12 @@ void MainWindow::on_wheel(POINT screen_pt, int delta)
         const size_t count = app_->row_count();
         track_list_.scroll_rows(-steps * 3, count);
         track_list_.set_hover(-1);
+        track_list_.set_hover_autoplay(-1);
+        track_list_.set_hover_autoplay_header(false);
         hover_row_ = -1;
+        hover_autoplay_row_ = -1;
+        hover_autoplay_header_ = false;
+        hover_autoplay_like_ = false;
         invalidate_list();
     }
 }
@@ -6747,6 +6897,14 @@ void MainWindow::on_rbutton_up(POINT pt)
     }
     if (point_in(track_list_.bounds(), pt)) {
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
+        if (hit.kind == TrackListHit::AutoplayRow) {
+            playlist_active_ = false;
+            show_autoplay_menu(screen, hit.row);
+            return;
+        }
+        if (hit.kind == TrackListHit::AutoplayHeader ||
+            hit.kind == TrackListHit::AutoplayToggle)
+            return;
         if (hit.kind == TrackListHit::Row) {
             playlist_active_ = false;
             if (!track_list_.is_selected(hit.row))
@@ -7045,9 +7203,11 @@ void MainWindow::show_now_playing_menu(POINT screen_pt)
         if (is_add_to_playlist_command(cmd, playlists))
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase,
                                                std::vector<Track>{ copy });
-        else if (is_add_to_youtube_playlist_command(cmd, youtube_playlists))
-            app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
-                                                 std::vector<Track>{ copy });
+        else if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
+            const int index = resolve_youtube_playlist_menu_index(youtube_playlists, cmd);
+            if (index >= 0)
+                app_->add_tracks_to_youtube_playlist(index, std::vector<Track>{ copy });
+        }
         break;
     }
 }
@@ -7132,9 +7292,12 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
                 break;
             }
             default:
-                if (is_add_to_youtube_playlist_command(cmd, youtube_playlists))
-                    app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
-                                                         action_tracks());
+                if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
+                    const int target =
+                        resolve_youtube_playlist_menu_index(youtube_playlists, cmd);
+                    if (target >= 0)
+                        app_->add_tracks_to_youtube_playlist(target, action_tracks());
+                }
                 break;
             }
             return;
@@ -7330,8 +7493,9 @@ void MainWindow::show_track_menu(POINT screen_pt, int row)
         if (is_add_to_playlist_command(cmd, playlists)) {
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase, action_tracks());
         } else if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
-            app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
-                                                 action_tracks());
+            const int target = resolve_youtube_playlist_menu_index(youtube_playlists, cmd);
+            if (target >= 0)
+                app_->add_tracks_to_youtube_playlist(target, action_tracks());
         } else if (cmd == kMenuNewYouTubePlaylist) {
             const int index = prompt_create_youtube_playlist();
             if (index >= 0)
@@ -7495,8 +7659,9 @@ void MainWindow::show_playlist_menu(POINT screen_pt, int row)
             app_->add_tracks_to_saved_playlist(cmd - kMenuPlaylistBase,
                                                std::vector<Track>{ copy });
         } else if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
-            app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
-                                                 std::vector<Track>{ copy });
+            const int target = resolve_youtube_playlist_menu_index(youtube_playlists, cmd);
+            if (target >= 0)
+                app_->add_tracks_to_youtube_playlist(target, std::vector<Track>{ copy });
         }
         break;
     }
@@ -7551,8 +7716,9 @@ void MainWindow::show_autoplay_menu(POINT screen_pt, int row)
     }
     default:
         if (is_add_to_youtube_playlist_command(cmd, youtube_playlists)) {
-            app_->add_tracks_to_youtube_playlist(cmd - kMenuYouTubePlaylistBase,
-                                                 std::vector<Track>{ copy });
+            const int target = resolve_youtube_playlist_menu_index(youtube_playlists, cmd);
+            if (target >= 0)
+                app_->add_tracks_to_youtube_playlist(target, std::vector<Track>{ copy });
         }
         break;
     }
@@ -7804,8 +7970,8 @@ int MainWindow::prompt_create_saved_playlist()
     if (!app_)
         return -1;
     std::wstring name;
-    if (!prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name", L"", L"Create",
-                     name)) {
+    if (!prompt_text(hwnd_, app_->theme(), L"New Playlist", L"Playlist name",
+                     themed_menu_last_filter(), L"Create", name)) {
         return -1;
     }
     return app_->create_saved_playlist(name);
@@ -7857,7 +8023,7 @@ int MainWindow::prompt_create_youtube_playlist()
         return -1;
     std::wstring name;
     if (!prompt_text(hwnd_, app_->theme(), L"New YouTube Playlist", L"Playlist name",
-                     std::wstring(), L"Create", name, 80, true)) {
+                     themed_menu_last_filter(), L"Create", name, 80, true)) {
         return -1;
     }
     return app_->create_youtube_playlist(name);
@@ -8022,20 +8188,28 @@ void MainWindow::open_playlist_picker(const Track& track, POINT screen_anchor,
                         screen_anchor, open_above_right, result)) {
         return;
     }
-    if (result.create_new) {
+    apply_playlist_picker_result(track, data.source == PlaylistChoiceSource::YouTube,
+                                 result.create_new, result.selected_ids);
+}
+
+void MainWindow::apply_playlist_picker_result(const Track& track, bool youtube, bool create_new,
+                                              const std::vector<int>& selected_ids)
+{
+    if (!app_)
+        return;
+    if (create_new) {
         const Track copy = track;
-        if (data.source == PlaylistChoiceSource::Local) {
-            const int index = prompt_create_saved_playlist();
-            if (index >= 0)
-                app_->add_tracks_to_saved_playlist(index, std::vector<Track>{ copy });
-        } else if (data.source == PlaylistChoiceSource::YouTube) {
-            const int index = prompt_create_youtube_playlist();
-            if (index >= 0)
+        const int index =
+            youtube ? prompt_create_youtube_playlist() : prompt_create_saved_playlist();
+        if (index >= 0) {
+            if (youtube)
                 app_->add_tracks_to_youtube_playlist(index, std::vector<Track>{ copy });
+            else
+                app_->add_tracks_to_saved_playlist(index, std::vector<Track>{ copy });
         }
         return;
     }
-    app_->apply_playlist_choice(track, result.selected_ids);
+    app_->apply_playlist_choice(track, selected_ids);
 }
 
 void MainWindow::show_saved_playlist_row_menu(POINT screen_pt, int index)
@@ -8613,12 +8787,15 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     if (point_in(track_list_.bounds(), pt)) {
         if (!fixed_columns_view() && track_list_.column_resize_target_at(pt) >= 0)
             return IDC_SIZEWE;
+        if (track_list_.autoplay_like_button_at(pt) >= 0)
+            return IDC_HAND;
         if (track_list_.like_button_row_at(pt, app_->row_count()) >= 0 &&
             app_->visible_track(track_list_.like_button_row_at(pt, app_->row_count())) != nullptr) {
             return IDC_HAND;
         }
         const TrackListHit hit = track_list_.hit_test(pt, app_->row_count());
-        if (hit.kind == TrackListHit::Header)
+        if (hit.kind == TrackListHit::Header || hit.kind == TrackListHit::AutoplayToggle ||
+            hit.kind == TrackListHit::AutoplayHeader)
             return IDC_HAND;
         if (hit.kind == TrackListHit::Scrollbar || hit.kind == TrackListHit::ScrollTrack ||
             hit.kind == TrackListHit::HScrollbar || hit.kind == TrackListHit::HScrollTrack)

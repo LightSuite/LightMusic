@@ -124,6 +124,7 @@ struct FakeCase {
     std::wstring youtube_query;
     int recommended = 0;
     bool recommended_enabled = true;
+    bool liked_view = false;
     int hover_playlist_row = -1;
     int hover_autoplay_row = -1;
     int hover_action = 0; // 0 none, 1 save, 2 add-to-queue
@@ -268,6 +269,15 @@ std::vector<FakeCase> fake_cases()
         c.queue_current = 0;
         c.recommended = 20;
         c.recommended_enabled = false;
+        cases.push_back(c);
+    }
+    {
+        // Main-list trailing "Recommended for you" section in Liked Songs.
+        FakeCase c{ L"liked-recommended" };
+        c.library = lib;
+        c.liked_view = true;
+        c.recommended = 3;
+        c.recommended_enabled = true;
         cases.push_back(c);
     }
     auto add_queue_actions_case = [&](const wchar_t* name, int hover_row,
@@ -502,6 +512,10 @@ bool render_one(const FakeCase& fc, int theme_mode, int dpi, const std::wstring&
     }
     app.recompute_view();
     app.update_current_row();
+    if (fc.liked_view) {
+        app.open_saved_playlist(0); // Liked Songs
+        app.update_current_row();
+    }
     if (fc.youtube_view) {
         app.view_mode_ = ViewMode::YouTubeSearch;
         app.youtube_query_ = fc.youtube_query;

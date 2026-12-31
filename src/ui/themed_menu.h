@@ -37,8 +37,20 @@ struct ThemedMenuSpec {
     bool checked = false;
     bool enabled = true;
     bool is_default = false;
+    // Submenu opened with a fixed "Find a playlist" search box at the top
+    // (typing filters the items case-insensitively).
+    bool searchable = false;
+    // Item stays visible in a searchable submenu even when the filter hides
+    // everything else (e.g. "New Playlist...").
+    bool keep_with_filter = false;
     std::vector<ThemedMenuSpec> submenu; // non-empty: popup submenu
 };
+
+// Case-insensitive folded substring match used by searchable popups.
+bool themed_menu_filter_matches(const std::wstring& label, const std::wstring& filter);
+// Filter text left in the most recently closed searchable submenu (empty
+// when the last menu was not a searchable popup).
+std::wstring themed_menu_last_filter();
 
 // Windowless QA seam: when set, show_themed_menu hands the item specs to the
 // hook instead of creating/showing a modal popup and returns its result.

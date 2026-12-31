@@ -122,6 +122,10 @@ bool is_dnb_playlist_id(const std::wstring& id);
 // Liquid Drum & Bass playlists shipped with the app, shown in their own
 // LIQUID DRUM AND BASS group of the same section.
 bool is_liquid_playlist_id(const std::wstring& id);
+// App-shipped catalogue/feed playlists (MTV/TATW/NU METAL/POP/DNB/LIQUID
+// groups, legacy LightMusic Favs and the For you feed). Liked Songs and
+// user-created/imported playlists are not curated.
+bool is_curated_youtube_playlist_id(const std::wstring& id);
 std::wstring next_local_youtube_playlist_id(const std::vector<YouTubePlaylist>& playlists);
 
 // Appends non-duplicate entries (by video id) and returns how many were added.
