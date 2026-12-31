@@ -227,6 +227,9 @@ public:
     bool center_selected_row();
 
     // Scrollbar thumb interaction (hold-drag), mirroring track list behaviour.
+    // Screen rect of the row matching a hit (empty when the hit has no row,
+    // e.g. a tab/add button); lets callers repaint just the hovered rows.
+    RECT row_rect_for_hit(const SidebarHit& hit) const;
     bool thumb_hit(POINT pt) const;
     bool scrollbar_track_hit(POINT pt) const;
     RECT thumb_rect() const { return rc_thumb_; }

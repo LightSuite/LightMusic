@@ -1383,6 +1383,82 @@ scrollbar::Metrics SourceSidebar::scrollbar_metrics() const
         first_row_, max_first_row_);
 }
 
+RECT SourceSidebar::row_rect_for_hit(const SidebarHit& hit) const
+{
+    for (const Row& row : rows_) {
+        bool match = false;
+        switch (hit.kind) {
+        case SidebarHit::AllTracks:
+            match = row.type == Row::AllTracks;
+            break;
+        case SidebarHit::Playlist:
+            match = row.type == Row::PlaylistRow && row.playlist == hit.playlist;
+            break;
+        case SidebarHit::Root:
+            match = row.type == Row::RootRow && row.root == hit.root;
+            break;
+        case SidebarHit::Child:
+            match = row.type == Row::ChildRow && row.root == hit.root && row.child == hit.child;
+            break;
+        case SidebarHit::SmartList:
+            match = row.type == Row::SmartListRow && row.smart_kind == hit.smart_kind &&
+                    row.smart_index == hit.smart_index;
+            break;
+        case SidebarHit::RadioUser:
+            match = row.type == Row::RadioUser;
+            break;
+        case SidebarHit::RadioDefault:
+            match = row.type == Row::RadioDefault && row.root == hit.root;
+            break;
+        case SidebarHit::LastSearch:
+            match = row.type == Row::LastSearchRow && row.last_source == hit.last_source &&
+                    row.last_index == hit.last_index;
+            break;
+        case SidebarHit::YouTubePlaylist:
+            match = row.type == Row::YouTubePlaylistRow && row.youtube == hit.youtube;
+            break;
+        case SidebarHit::FavsGroupHeader:
+            match = row.type == Row::SectionFavsGroup && row.fav_group == hit.fav_group;
+            break;
+        case SidebarHit::RadioGroupHeader:
+            match = row.type == Row::SectionRadioGroup && row.fav_group == hit.fav_group;
+            break;
+        case SidebarHit::LibraryHeader:
+            match = row.type == Row::SectionLibrary;
+            break;
+        case SidebarHit::PlaylistsHeader:
+            match = row.type == Row::SectionPlaylists;
+            break;
+        case SidebarHit::FoldersHeader:
+            match = row.type == Row::SectionFolders;
+            break;
+        case SidebarHit::MyRadiosHeader:
+            match = row.type == Row::SectionMyRadios;
+            break;
+        case SidebarHit::RecentHeader:
+            match = row.type == Row::SectionRecent;
+            break;
+        case SidebarHit::CountriesHeader:
+            match = row.type == Row::SectionCountries;
+            break;
+        case SidebarHit::CategoriesHeader:
+            match = row.type == Row::SectionCategories;
+            break;
+        case SidebarHit::YouTubeHeader:
+            match = row.type == Row::SectionYouTube;
+            break;
+        case SidebarHit::FavsHeader:
+            match = row.type == Row::SectionFavs;
+            break;
+        default:
+            return RECT{};
+        }
+        if (match)
+            return row.rect;
+    }
+    return RECT{};
+}
+
 bool SourceSidebar::thumb_hit(POINT pt) const
 {
     return scrollbar::hit_test(scrollbar_layout(), scrollbar_metrics(), pt) ==

@@ -3799,6 +3799,14 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                           rc_playlist_.left + canvas.s(1), rc_playlist_.bottom, canvas.s(1),
                           theme.accent);
     }
+    // Left-splitter accent line, same treatment as the right one and also
+    // outside the sidebar block so drag dirty rects keep drawing it.
+    if (rc_sidebar_.right > rc_sidebar_.left &&
+        (hover_id_ == ID_SPLITTER || drag_ == DRAG_SPLITTER)) {
+        canvas.round_fill(rc_sidebar_.right - canvas.s(1), rc_sidebar_.top,
+                          rc_sidebar_.right + canvas.s(1), rc_sidebar_.bottom, canvas.s(1),
+                          theme.accent);
+    }
 
     if (hits(rc_transport_)) {
         const bool show_volume_indicator =
@@ -4182,8 +4190,34 @@ void MainWindow::update_hover(POINT pt)
         sh.youtube != hover_sidebar_.youtube || sh.last_source != hover_sidebar_.last_source ||
         sh.last_index != hover_sidebar_.last_index || sh.fav_group != hover_sidebar_.fav_group ||
         sh.smart_kind != hover_sidebar_.smart_kind || sh.smart_index != hover_sidebar_.smart_index) {
+        const SidebarHit old_hover = hover_sidebar_;
         hover_sidebar_ = sh;
-        InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+        if (hwnd_) {
+            const RECT old_rect = sidebar_.row_rect_for_hit(old_hover);
+            const RECT new_rect = sidebar_.row_rect_for_hit(sh);
+            const bool old_row = old_rect.right > old_rect.left && old_rect.bottom > old_rect.top;
+            const bool new_row = new_rect.right > new_rect.left && new_rect.bottom > new_rect.top;
+            const bool tab_or_button =
+                sh.kind == SidebarHit::TabLocal || sh.kind == SidebarHit::TabRadio ||
+                sh.kind == SidebarHit::TabYouTube || sh.kind == SidebarHit::YouTubeAdd ||
+                sh.kind == SidebarHit::PlaylistsAdd || sh.kind == SidebarHit::AddFolder ||
+                sh.kind == SidebarHit::RadioAdd || sh.kind == SidebarHit::LastSearchClear ||
+                old_hover.kind == SidebarHit::TabLocal || old_hover.kind == SidebarHit::TabRadio ||
+                old_hover.kind == SidebarHit::TabYouTube ||
+                old_hover.kind == SidebarHit::YouTubeAdd ||
+                old_hover.kind == SidebarHit::PlaylistsAdd ||
+                old_hover.kind == SidebarHit::AddFolder || old_hover.kind == SidebarHit::RadioAdd ||
+                old_hover.kind == SidebarHit::LastSearchClear;
+            if (tab_or_button || (old_hover.kind != SidebarHit::None && !old_row) ||
+                (sh.kind != SidebarHit::None && !new_row)) {
+                InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
+            } else {
+                if (old_row)
+                    InvalidateRect(hwnd_, &old_rect, FALSE);
+                if (new_row)
+                    InvalidateRect(hwnd_, &new_rect, FALSE);
+            }
+        }
     }
     const bool sidebar_scroll_hot =
         point_in(rc_sidebar_, pt) && (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt));
@@ -4308,23 +4342,58 @@ void MainWindow::update_hover(POINT pt)
         new_action_autoplay != playlist_.hover_action_autoplay();
     if (action_changed) {
         playlist_.set_hover_action(new_action, new_action_row, new_action_autoplay);
-        if (hwnd_)
-            InvalidateRect(hwnd_, nullptr, FALSE); // tooltip may overlap main pane
+        if (hwnd_ && playlist_visible()) {
+            // Repaint only the queue rows plus the tooltip band below them
+            // instead of the whole window on every action-button hover move.
+            const RECT rows_r = playlist_.rows_rect();
+            if (rows_r.right > rows_r.left && rows_r.bottom > rows_r.top) {
+                RECT dirty = rows_r;
+                dirty.bottom = std::min<LONG>(rc_playlist_.bottom, rows_r.bottom + s(34));
+                InvalidateRect(hwnd_, &dirty, FALSE);
+            } else {
+                invalidate_playlist();
+            }
+        } else {
+            invalidate_playlist();
+        }
     }
     if (new_playlist_row != hover_playlist_row_ ||
         new_autoplay_row != playlist_.hover_autoplay() ||
         playlist_hot_scroll != playlist_scrollbar_hot_) {
+        const int old_row = hover_playlist_row_;
+        const int old_autoplay = playlist_.hover_autoplay();
+        const bool old_hot_scroll = playlist_scrollbar_hot_;
         hover_playlist_row_ = new_playlist_row;
         playlist_scrollbar_hot_ = playlist_hot_scroll;
         playlist_.set_hover(new_playlist_row);
         playlist_.set_hover_autoplay(new_autoplay_row);
         playlist_.set_scrollbar_active(playlist_hot_scroll, drag_ == DRAG_PLAYLIST_THUMB);
         if (hwnd_ && playlist_visible()) {
-            const RECT rows_r = playlist_.rows_rect();
-            if (rows_r.right > rows_r.left && rows_r.bottom > rows_r.top)
-                InvalidateRect(hwnd_, &rows_r, FALSE);
-            else
-                invalidate_playlist();
+            const RECT old_q = playlist_.queue_row_rect(old_row);
+            const RECT new_q = playlist_.queue_row_rect(new_playlist_row);
+            const RECT old_a = playlist_.autoplay_row_rect(old_autoplay);
+            const RECT new_a = playlist_.autoplay_row_rect(new_autoplay_row);
+            auto valid = [](const RECT& r) { return r.right > r.left && r.bottom > r.top; };
+            const bool old_q_missing = old_row >= 0 && !valid(old_q);
+            const bool new_q_missing = new_playlist_row >= 0 && !valid(new_q);
+            const bool old_a_missing = old_autoplay >= 0 && !valid(old_a);
+            const bool new_a_missing = new_autoplay_row >= 0 && !valid(new_a);
+            if (old_q_missing || new_q_missing || old_a_missing || new_a_missing) {
+                const RECT rows_r = playlist_.rows_rect();
+                if (valid(rows_r))
+                    InvalidateRect(hwnd_, &rows_r, FALSE);
+                else
+                    invalidate_playlist();
+            } else {
+                for (const RECT& r : { old_q, new_q, old_a, new_a })
+                    if (valid(r))
+                        InvalidateRect(hwnd_, &r, FALSE);
+                if (old_hot_scroll != playlist_hot_scroll) {
+                    const RECT rows_r = playlist_.rows_rect();
+                    if (valid(rows_r))
+                        InvalidateRect(hwnd_, &rows_r, FALSE);
+                }
+            }
         } else {
             invalidate_playlist();
         }
