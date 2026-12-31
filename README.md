@@ -129,6 +129,15 @@ Requires MinGW-w64 `g++`, `gcc` and `windres` on `PATH`.
 .\scripts\release-local.ps1 -BackupDir <dir>
 ```
 
+To build, install, verify and launch the current production version locally:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\release-local-run.ps1
+```
+
+This closes the running app, runs the local release build and tests, packages the artifacts, installs the production build (showing UAC when needed), verifies the installed executable's SHA-256, and leaves the installed app running.
+
+
 ## Notes
 
 - **Compatibility:** Windows 10 22H2 and Windows 11, x64. Windows N/KN editions need the Media Feature Pack for MP3, AAC, WMA, FLAC, ALAC, MP2 and radio playback; WAV, Ogg, Opus and AIFF work without it, and the app launches either way.
