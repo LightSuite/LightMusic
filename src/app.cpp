@@ -1181,9 +1181,27 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     return true;
 }
 
+void App::schedule_youtube_playlists_save()
+{
+    if (!youtube_playlists_save_pending_) {
+        youtube_playlists_save_pending_ = true;
+        youtube_playlists_save_due_ms_ = GetTickCount64() + 800;
+    }
+}
+
+void App::flush_youtube_playlists_save()
+{
+    if (!youtube_playlists_save_pending_)
+        return;
+    youtube_playlists_save_pending_ = false;
+    youtube_playlists_save_due_ms_ = 0;
+    save_youtube_playlists(youtube_playlists_);
+}
+
 void App::shutdown()
 {
     if (initialized_) {
+        flush_youtube_playlists_save();
         save_window_state();
         save_settings_now();
         save_session_now();
@@ -1504,6 +1522,7 @@ void App::start_playlist_load_thread()
 
 void App::apply_staged_profile(const ProfileImportRequest& request)
 {
+    flush_youtube_playlists_save();
     HWND hwnd = main_window_.hwnd();
     status_error_.clear();
     status_note_ = L"Importing profile...";
@@ -2255,7 +2274,10 @@ void App::add_folder_dialog()
                                FOS_ALLOWMULTISELECT | FOS_PATHMUSTEXIST);
         }
         dialog->SetTitle(L"Add music folder");
-        if (SUCCEEDED(dialog->Show(owner))) {
+        lm_log(L"app", L"add_folder_dialog show");
+        const HRESULT shown = dialog->Show(owner);
+        lm_log(L"app", L"add_folder_dialog closed hr=" + std::to_wstring(static_cast<long>(shown)));
+        if (SUCCEEDED(shown)) {
             IShellItemArray* results = nullptr;
             if (SUCCEEDED(dialog->GetResults(&results)) && results) {
                 DWORD count = 0;
@@ -5485,7 +5507,7 @@ int App::add_tracks_to_youtube_playlist(int index, const std::vector<Track>& tra
         main_window_.on_playback_changed();
         return 0;
     }
-    save_youtube_playlists(youtube_playlists_);
+    schedule_youtube_playlists_save();
     const int skipped = static_cast<int>(incoming.size()) - added;
     status_note_ = L"Added " + std::to_wstring(added) + (added == 1 ? L" track to \"" : L" tracks to \"") +
                    playlist.title + L"\"" +
@@ -5527,7 +5549,7 @@ int App::remove_tracks_from_youtube_playlist(int index,
     const int removed = static_cast<int>(old_size - playlist.entries.size());
     if (removed <= 0)
         return 0;
-    save_youtube_playlists(youtube_playlists_);
+    schedule_youtube_playlists_save();
     status_error_.clear();
     status_note_ = L"Removed " + std::to_wstring(removed) +
                    (removed == 1 ? L" track from \"" : L" tracks from \"") + playlist.title + L"\".";
@@ -10927,6 +10949,8 @@ void App::on_timer()
     if (!initialized_ || quitting_)
         return;
     const uint64_t now_ms = GetTickCount64();
+    if (youtube_playlists_save_pending_ && now_ms >= youtube_playlists_save_due_ms_)
+        flush_youtube_playlists_save();
 
     drain_replaygain_results();
     const bool had_playlist_load = playlist_load_state_ != nullptr;
@@ -11317,35 +11341,57 @@ void App::publish_lightlink_state(uint64_t now_ms)
 
     const TransportState ts = transport_state();
     const bool stopped = ts.player_state == PlayerState::Stopped;
-    LightLinkState st;
-    lightlink_state_clear(&st);
-    lightlink_state_set(&st, "playing", ts.player_state == PlayerState::Playing ? "1" : "0");
-    lightlink_state_set(&st, "paused", ts.player_state == PlayerState::Paused ? "1" : "0");
-
-    std::string title;
-    std::string artist;
+    std::wstring title_w;
+    std::wstring artist_w;
     int position = 0;
     int duration = 0;
     if (!stopped) {
         const Track* current = radio_active_ ? &radio_track_ : queue_.current();
         if (current) {
-            title = wide_to_utf8(track_display_title(*current));
+            title_w = track_display_title(*current);
             if (!current->artist.empty() && current->artist != kUnknownArtist)
-                artist = wide_to_utf8(current->artist);
+                artist_w = current->artist;
         }
         if (ts.position_sec > 0.0)
             position = static_cast<int>(std::llround(ts.position_sec));
         if (ts.duration_sec > 0.0)
             duration = static_cast<int>(std::llround(ts.duration_sec));
     }
+    const int volume = std::clamp(settings_.volume, 0, 100);
+    const int repeat = std::clamp(settings_.repeat_mode, 0, 2);
+    // Cheap change signature first: skip state build/serialize when nothing
+    // changed since the last publish (5 s heartbeat covers hub restarts).
+    std::wstring key = title_w;
+    key += L'\x1f';
+    key += artist_w;
+    for (const int value : { static_cast<int>(ts.player_state), position, duration, volume,
+                             static_cast<int>(queue_.size()), repeat,
+                             static_cast<int>(settings_.shuffle), static_cast<int>(settings_.log_volume),
+                             static_cast<int>(settings_.replaygain_enabled),
+                             static_cast<int>(silent_) }) {
+        key += L'\x1f';
+        key += std::to_wstring(value);
+    }
+    if (key == lightlink_publish_key_ && lightlink_publish_heartbeat_ms_ != 0 &&
+        now_ms - lightlink_publish_heartbeat_ms_ < 5000u)
+        return;
+    lightlink_publish_key_ = std::move(key);
+    lightlink_publish_heartbeat_ms_ = now_ms;
+
+    const std::string title = wide_to_utf8(title_w);
+    const std::string artist = wide_to_utf8(artist_w);
+    LightLinkState st;
+    lightlink_state_clear(&st);
+    lightlink_state_set(&st, "playing", ts.player_state == PlayerState::Playing ? "1" : "0");
+    lightlink_state_set(&st, "paused", ts.player_state == PlayerState::Paused ? "1" : "0");
     lightlink_state_set(&st, "track", title.c_str());
     lightlink_state_set(&st, "artist", artist.c_str());
     lightlink_state_set_int(&st, "position", position);
     lightlink_state_set_int(&st, "duration", duration);
-    lightlink_state_set_int(&st, "volume", std::clamp(settings_.volume, 0, 100));
+    lightlink_state_set_int(&st, "volume", volume);
     lightlink_state_set_int(&st, "queue_count", static_cast<long long>(queue_.size()));
     lightlink_state_set(&st, "shuffle", settings_.shuffle ? "1" : "0");
-    lightlink_state_set_int(&st, "repeat", std::clamp(settings_.repeat_mode, 0, 2));
+    lightlink_state_set_int(&st, "repeat", repeat);
     lightlink_state_set(&st, "log_volume", settings_.log_volume ? "1" : "0");
     lightlink_state_set(&st, "replaygain_enabled", settings_.replaygain_enabled ? "1" : "0");
     lightlink_state_set(&st, "visible", silent_ ? "0" : "1");

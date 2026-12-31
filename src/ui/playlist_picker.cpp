@@ -35,6 +35,12 @@ struct PickerState {
     bool allow_new = true;
     std::wstring query;
     int scroll_line = 0;
+    int scroll_max = 0;
+    int scroll_total_lines = 0;
+    int scroll_visible_lines = 0;
+    RECT scroll_track{};
+    bool scroll_dragging = false;
+    int scroll_drag_off = 0;
     bool search_focused = true;
     bool tracking = false;
     bool closing = false;
@@ -78,21 +84,15 @@ bool contains_fold(const std::wstring& haystack, const std::wstring& needle)
     return h.find(n) != std::wstring::npos;
 }
 
-void build_visual_rows(PickerState* state)
+struct PickerLine {
+    bool label = false;
+    std::wstring text;
+    int item_index = -1;
+};
+
+std::vector<PickerLine> collect_picker_lines(const PickerState* state)
 {
-    state->rows.clear();
-    const int w = state->hwnd ? [&]() {
-        RECT cr{};
-        GetClientRect(state->hwnd, &cr);
-        return static_cast<int>(cr.right - cr.left);
-    }() : (state->preview_w > 0 ? state->preview_w : S(state, kPickerWidthLogical));
-    const int pad = dialogui::px(state->dpi, dialogui::kPaddingLogical);
-    const int row_h = S(state, 48);
-    const int label_h = S(state, 22);
-    int y = state->content_top;
-    const int bottom = state->content_bottom;
-    int line = 0;
-    bool any = false;
+    std::vector<PickerLine> lines;
     std::vector<int> liked;
     std::vector<int> others;
     for (size_t i = 0; i < state->items.size(); ++i) {
@@ -104,43 +104,51 @@ void build_visual_rows(PickerState* state)
             others.push_back(static_cast<int>(i));
     }
     auto push_label = [&](const wchar_t* text) {
-        if (line++ < state->scroll_line)
-            return;
-        const int h = label_h;
-        if (y + h > bottom)
-            return;
-        PickerRow row;
-        row.label = true;
-        row.text = text;
-        row.rect = { pad, y, std::max(pad, w - pad), y + h };
-        state->rows.push_back(std::move(row));
-        y += h;
+        PickerLine line;
+        line.label = true;
+        line.text = text;
+        lines.push_back(std::move(line));
     };
     auto push_item = [&](int index) {
-        if (line++ < state->scroll_line)
-            return;
-        const int h = row_h;
-        if (y + h > bottom)
-            return;
-        PickerRow row;
-        row.item_index = index;
-        row.rect = { pad, y, std::max(pad, w - pad), y + h };
-        state->rows.push_back(std::move(row));
-        y += h;
+        PickerLine line;
+        line.item_index = index;
+        lines.push_back(std::move(line));
     };
     if (!liked.empty()) {
         push_label(L"Saved in");
         for (int i : liked)
             push_item(i);
-        any = true;
     }
     if (!others.empty()) {
         push_label(L"Your playlists");
         for (int i : others)
             push_item(i);
-        any = true;
     }
-    if (!any) {
+    return lines;
+}
+
+int picker_line_height(const PickerState* state, const PickerLine& line)
+{
+    return S(state, line.label ? 22 : 48);
+}
+
+void build_visual_rows(PickerState* state)
+{
+    state->rows.clear();
+    state->scroll_track = RECT{};
+    state->scroll_max = 0;
+    state->scroll_total_lines = 0;
+    state->scroll_visible_lines = 0;
+    const int w = state->hwnd ? [&]() {
+        RECT cr{};
+        GetClientRect(state->hwnd, &cr);
+        return static_cast<int>(cr.right - cr.left);
+    }() : (state->preview_w > 0 ? state->preview_w : S(state, kPickerWidthLogical));
+    const int pad = dialogui::px(state->dpi, dialogui::kPaddingLogical);
+    const int bottom = state->content_bottom;
+    const int avail = std::max(0, bottom - state->content_top);
+    const std::vector<PickerLine> lines = collect_picker_lines(state);
+    if (lines.empty()) {
         PickerRow row;
         row.label = true;
         row.text = L"No playlists found";
@@ -148,55 +156,95 @@ void build_visual_rows(PickerState* state)
         row.rect = { pad, state->content_top + S(state, 8), std::max(pad, w - pad),
                      state->content_top + S(state, 8) + h };
         state->rows.push_back(std::move(row));
+        return;
     }
-}
-
-int visible_line_count(const PickerState* state)
-{
-    int lines = 0;
-    std::vector<int> liked;
-    int others = 0;
-    for (size_t i = 0; i < state->items.size(); ++i) {
-        if (!contains_fold(state->items[i].name, state->query))
-            continue;
-        if (state->items[i].liked)
-            liked.push_back(static_cast<int>(i));
-        else
-            ++others;
-    }
-    if (!liked.empty())
-        lines += 1 + static_cast<int>(liked.size());
-    if (others > 0)
-        lines += 1 + others;
-    return lines;
-}
-
-int fit_line_count(const PickerState* state)
-{
-    const int label_h = S(state, 22);
-    const int row_h = S(state, 48);
+    // Bottom-aligned limit: largest first line whose trailing lines still
+    // fit, so the wheel/drag never scrolls past the end into blank space.
+    int max_first = 0;
     int used = 0;
-    int count = 0;
-    const int available = state->content_bottom - state->content_top;
-    // Compute greedily from the start is enough for scrolling clamp; rows are
-    // mixed labels/items but every label is shorter than an item row.
-    while (used + label_h <= available) {
-        used += label_h;
-        ++count;
-        if (used + row_h > available)
+    for (int i = static_cast<int>(lines.size()) - 1; i >= 0; --i) {
+        const int h = picker_line_height(state, lines[static_cast<size_t>(i)]);
+        if (used + h > avail)
             break;
-        used += row_h;
-        ++count;
+        used += h;
+        max_first = i;
     }
-    return std::max(1, count / 2);
+    state->scroll_max = max_first;
+    state->scroll_total_lines = static_cast<int>(lines.size());
+    state->scroll_line = std::clamp(state->scroll_line, 0, max_first);
+    if (max_first > 0) {
+        const int right = std::max(pad, w - pad);
+        state->scroll_track = RECT{ right - S(state, 10), state->content_top,
+                                    right - S(state, 6), state->content_bottom };
+    }
+    int y = state->content_top;
+    int line_index = 0;
+    for (const PickerLine& line : lines) {
+        if (line_index++ < state->scroll_line)
+            continue;
+        const int h = picker_line_height(state, line);
+        if (y + h > bottom)
+            break;
+        PickerRow row;
+        if (line.label) {
+            row.label = true;
+            row.text = line.text;
+        } else {
+            row.item_index = line.item_index;
+        }
+        row.rect = { pad, y, std::max(pad, w - pad), y + h };
+        state->rows.push_back(std::move(row));
+        y += h;
+    }
+    state->scroll_visible_lines = static_cast<int>(state->rows.size());
 }
 
-void clamp_scroll(PickerState* state)
+int picker_scroll_thumb_h(const PickerState* state)
 {
-    const int total = visible_line_count(state);
-    const int max_scroll = std::max(0, total - 1);
-    state->scroll_line = std::clamp(state->scroll_line, 0, max_scroll);
-    (void)fit_line_count;
+    const int track_h = std::max<int>(0, state->scroll_track.bottom - state->scroll_track.top);
+    if (track_h <= 0 || state->scroll_total_lines <= 0)
+        return 0;
+    const int vis = std::clamp(state->scroll_visible_lines, 1, state->scroll_total_lines);
+    int h = static_cast<int>(static_cast<long long>(track_h) * vis / state->scroll_total_lines);
+    h = std::max(h, S(state, 24));
+    return std::min(h, track_h);
+}
+
+RECT picker_scroll_thumb_rect(const PickerState* state)
+{
+    const int th = picker_scroll_thumb_h(state);
+    if (state->scroll_max <= 0 || th <= 0)
+        return RECT{};
+    const int track_h = state->scroll_track.bottom - state->scroll_track.top;
+    const int travel = std::max(0, track_h - th);
+    const int top = state->scroll_track.top +
+                    (state->scroll_max > 0
+                         ? static_cast<int>(static_cast<long long>(travel) * state->scroll_line /
+                                            state->scroll_max)
+                         : 0);
+    return RECT{ state->scroll_track.left, top, state->scroll_track.right, top + th };
+}
+
+void layout_picker(PickerState* state);
+
+void picker_scroll_drag_to(PickerState* state, int mouse_y)
+{
+    const int th = picker_scroll_thumb_h(state);
+    const int track_h = static_cast<int>(state->scroll_track.bottom - state->scroll_track.top);
+    const int travel = track_h - th;
+    if (state->scroll_max <= 0 || travel <= 0) {
+        state->scroll_line = 0;
+        layout_picker(state);
+        return;
+    }
+    const int raw = mouse_y - state->scroll_drag_off - static_cast<int>(state->scroll_track.top);
+    const int top = std::clamp(raw, 0, travel);
+    const int line =
+        static_cast<int>(std::lround(static_cast<double>(top) * state->scroll_max / travel));
+    if (line != state->scroll_line) {
+        state->scroll_line = line;
+        layout_picker(state);
+    }
 }
 
 void layout_picker(PickerState* state)
@@ -239,7 +287,6 @@ void layout_picker(PickerState* state)
     state->rc_done = buttons.action;
     state->rc_cancel = buttons.cancel;
     state->content_bottom = std::max(state->content_top, btn_y - dialogui::px(state->dpi, 16));
-    clamp_scroll(state);
     build_visual_rows(state);
 }
 
@@ -386,6 +433,20 @@ void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
         }
     }
 
+    if (state->scroll_max > 0 && state->scroll_track.bottom > state->scroll_track.top) {
+        // Thin scrollbar with the same air as the rest of the app.
+        const RECT tr = state->scroll_track;
+        canvas.round_fill(tr.left, tr.top, tr.right, tr.bottom, P(2),
+                          blend_color(theme.card, theme.track, 0.55));
+        const RECT th = picker_scroll_thumb_rect(state);
+        if (th.bottom > th.top) {
+            COLORREF thumb_color = blend_color(theme.track, theme.text, 0.25);
+            if (state->scroll_dragging)
+                thumb_color = theme.accent;
+            canvas.round_fill(th.left, th.top, th.right, th.bottom, P(2), thumb_color);
+        }
+    }
+
     const int btn_r = P(ui_metrics::kRadiusControl);
     dialogui::paint_action_button(canvas, theme, fonts.button, state->rc_done, L"Done", false,
                                   true, state->focus_id == 3, state->hover_id == 3,
@@ -393,6 +454,55 @@ void paint_picker_canvas(PickerState* state, Canvas& canvas, int w, int h)
     dialogui::paint_cancel_button(canvas, theme, fonts.button, state->rc_cancel,
                                   state->focus_id == 2, state->hover_id == 2,
                                   state->pressed_id == 2 && state->hover_id == 2, btn_r);
+}
+
+void picker_move_hover(PickerState* state, int dir)
+{
+    auto collect_visible = [&]() {
+        std::vector<int> rows;
+        for (size_t i = 0; i < state->rows.size(); ++i)
+            if (!state->rows[i].label && state->rows[i].item_index >= 0)
+                rows.push_back(static_cast<int>(i));
+        return rows;
+    };
+    std::vector<int> visible = collect_visible();
+    if (visible.empty())
+        return;
+    int cur = -1;
+    if (state->hover_id >= 100) {
+        const int pos = state->hover_id - 100;
+        for (size_t k = 0; k < visible.size(); ++k) {
+            if (visible[k] == pos) {
+                cur = static_cast<int>(k);
+                break;
+            }
+        }
+    }
+    int next = 0;
+    if (cur < 0) {
+        next = dir > 0 ? 0 : static_cast<int>(visible.size()) - 1;
+    } else {
+        const int candidate = cur + dir;
+        if (candidate >= 0 && candidate < static_cast<int>(visible.size())) {
+            next = candidate;
+        } else {
+            const int before = state->scroll_line;
+            state->scroll_line =
+                std::clamp(state->scroll_line + dir, 0, state->scroll_max);
+            if (state->scroll_line == before) {
+                next = cur;
+            } else {
+                layout_picker(state);
+                visible = collect_visible();
+                if (visible.empty())
+                    return;
+                next = dir > 0 ? 0 : static_cast<int>(visible.size()) - 1;
+            }
+        }
+    }
+    if (!visible.empty())
+        state->hover_id =
+            100 + visible[std::clamp(next, 0, static_cast<int>(visible.size()) - 1)];
 }
 
 void paint_picker(PickerState* state, HDC dc)
@@ -440,8 +550,26 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         EndPaint(hwnd, &ps);
         return 0;
     }
+    case WM_SETCURSOR: {
+        POINT pt{};
+        GetCursorPos(&pt);
+        ScreenToClient(hwnd, &pt);
+        const int id = state->scroll_dragging ? 0 : hit_picker(state, pt);
+        if (id == 4)
+            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+        else if (id != 0)
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        else
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        return TRUE;
+    }
     case WM_MOUSEMOVE: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        if (state->scroll_dragging) {
+            picker_scroll_drag_to(state, pt.y);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         const int hot = state->pressed_id == 0 ? hit_picker(state, pt) : state->hover_id;
         if (hot != state->hover_id) {
             state->hover_id = hot;
@@ -466,6 +594,19 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_LBUTTONDOWN: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
+        if (state->scroll_max > 0 && state->scroll_track.bottom > state->scroll_track.top &&
+            pt.x >= state->scroll_track.left - S(state, 4) &&
+            pt.x < state->scroll_track.right + S(state, 4) &&
+            pt.y >= state->scroll_track.top && pt.y < state->scroll_track.bottom) {
+            const RECT th = picker_scroll_thumb_rect(state);
+            state->scroll_dragging = true;
+            state->scroll_drag_off = point_in(th, pt) ? pt.y - th.top : (th.bottom - th.top) / 2;
+            SetCapture(hwnd);
+            if (!point_in(th, pt))
+                picker_scroll_drag_to(state, pt.y);
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         const int id = hit_picker(state, pt);
         if (id == 4 || id == 2 || id == 3) {
             state->focus_id = id;
@@ -478,6 +619,13 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
     case WM_LBUTTONUP: {
+        if (state->scroll_dragging) {
+            state->scroll_dragging = false;
+            if (GetCapture() == hwnd)
+                ReleaseCapture();
+            InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        }
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
         const int pressed = state->pressed_id;
         state->pressed_id = 0;
@@ -512,6 +660,7 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     }
     case WM_CAPTURECHANGED:
+        state->scroll_dragging = false;
         if (state->pressed_id != 0) {
             state->pressed_id = 0;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -520,7 +669,7 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_MOUSEWHEEL: {
         const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
         if (delta != 0) {
-            state->scroll_line -= (delta > 0 ? 1 : -1);
+            state->scroll_line -= (delta > 0 ? 3 : -3);
             layout_picker(state);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
@@ -551,6 +700,21 @@ LRESULT CALLBACK picker_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             state->scroll_line = 0;
             layout_picker(state);
             InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (wparam == VK_DOWN || wparam == VK_UP) {
+            picker_move_hover(state, wparam == VK_DOWN ? 1 : -1);
+            InvalidateRect(hwnd, nullptr, FALSE);
+        } else if (wparam == VK_SPACE && state->hover_id >= 100) {
+            const size_t row_index = static_cast<size_t>(state->hover_id - 100);
+            if (row_index < state->rows.size()) {
+                const PickerRow& row = state->rows[row_index];
+                if (!row.label && row.item_index >= 0 &&
+                    static_cast<size_t>(row.item_index) < state->items.size()) {
+                    PlaylistPickerItem& item =
+                        state->items[static_cast<size_t>(row.item_index)];
+                    item.checked = !item.checked;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                }
+            }
         }
         return 0;
     case WM_ACTIVATE:

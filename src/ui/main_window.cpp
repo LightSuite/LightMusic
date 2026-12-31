@@ -3884,6 +3884,7 @@ void MainWindow::activate_control(int id)
         app_->open_lightapo();
         break;
     case ID_OPTIONS:
+        app_->flush_pending_saves();
         app_->show_options_dialog();
         break;
     case ID_TOGGLE_PLAYER:
@@ -8745,8 +8746,10 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
         return playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
     if (drag_ == DRAG_SIDEBAR_PLAYLIST)
         return sidebar_playlist_drag_started_ ? IDC_SIZEALL : IDC_HAND;
-    if (drag_ != DRAG_NONE || list_pressed_)
+    if (drag_ != DRAG_NONE)
         return IDC_HAND;
+    if (list_pressed_)
+        return IDC_ARROW; // selection press/marquee keeps the standard arrow
     const int id = control_at(pt);
     if (id == ID_SPLITTER || id == ID_SPLITTER_RIGHT)
         return IDC_SIZEWE;
@@ -9012,6 +9015,22 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
             // Hidden/background windows stop animating the progress strip:
             // drop the full-window paint DIB instead of keeping ~6 MB alive.
             Canvas::release_thread_cache();
+        } else if (hwnd_ && !IsWindowEnabled(hwnd_)) {
+            // A modal dialog (folder picker, Options, prompts) owns the app
+            // and has disabled this window. Alt+Tab back may target this
+            // disabled owner instead of the dialog, leaving the dialog behind
+            // and the seemingly frozen app ignoring every click: hand
+            // activation/focus to the active popup instead.
+            if (HWND popup = GetLastActivePopup(hwnd_)) {
+                if (popup != hwnd_ && IsWindow(popup) && IsWindowVisible(popup)) {
+                    BringWindowToTop(popup);
+                    SetForegroundWindow(popup);
+                    SetActiveWindow(popup);
+                    if (hwnd_)
+                        InvalidateRect(hwnd_, &rc_caption_, FALSE);
+                    return 0;
+                }
+            }
         }
         if (hwnd_)
             InvalidateRect(hwnd_, &rc_caption_, FALSE);

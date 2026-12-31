@@ -530,6 +530,8 @@ public:
     void seek_to(double seconds);
     // Flushes the queue session to disk (used after a seek drag completes).
     void persist_session();
+    // Flushes any debounced store writes (profile export/import, options).
+    void flush_pending_saves() { flush_youtube_playlists_save(); }
     void set_volume(int volume, bool save);
     // Ctrl+Alt+mouse-wheel global volume shortcut: positive delta raises,
     // negative lowers; saves settings and shows the transport indicator.
@@ -751,6 +753,11 @@ private:
     const Track* next_queue_track() const;
     void advance_and_play(bool natural_end);
     void save_settings_now();
+    // Debounced persistence for like/add/remove bursts on the YouTube store.
+    void schedule_youtube_playlists_save();
+    void flush_youtube_playlists_save();
+    bool youtube_playlists_save_pending_ = false;
+    uint64_t youtube_playlists_save_due_ms_ = 0;
     float replaygain_linear_gain(const Track& track);
     void apply_tray_visibility();
     void start_scan_worker();
@@ -1033,6 +1040,10 @@ private:
     uint64_t last_lightapo_poll_ms_ = 0;
     uint64_t last_lightlink_poll_ms_ = 0;
     uint64_t last_lightlink_publish_ms_ = 0;
+    // Last published LightLink state signature + heartbeat: rebuild/serialize
+    // the state only when something actually changed (or every 5 s).
+    std::wstring lightlink_publish_key_;
+    uint64_t lightlink_publish_heartbeat_ms_ = 0;
     bool lightlink_ready_ = false;
     bool silent_ = false; // --silent startup: no window, no tray until show_main
     uint64_t last_session_save_ms_ = 0;

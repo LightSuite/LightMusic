@@ -12,7 +12,6 @@ namespace {
 
 constexpr wchar_t kTrayPanelClass[] = L"LightMusic.TrayPanel";
 constexpr UINT_PTR kTimerPoll = 1;
-constexpr UINT_PTR kTimerWatch = 2;
 
 enum PanelHit {
     kHitNone = -1,
@@ -935,9 +934,10 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_TIMER:
         if (wparam == kTimerPoll) {
+            // One timer drives both the snapshot refresh and the focus-loss
+            // auto-close (fewer timer wakeups while the quick panel is open).
             if (refresh_snapshot(*st))
                 InvalidateRect(hwnd, nullptr, FALSE);
-        } else if (wparam == kTimerWatch) {
             if (st->armed && !st->done && GetForegroundWindow() != hwnd &&
                 GetCapture() != hwnd) {
                 st->done = true;
@@ -981,7 +981,6 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         return 0;
     case WM_DESTROY:
         KillTimer(hwnd, kTimerPoll);
-        KillTimer(hwnd, kTimerWatch);
         st->done = true;
         return 0;
     default:
@@ -1087,8 +1086,7 @@ TrayPanelRow show_tray_panel(const Theme& theme, const UiFonts& fonts, int dpi,
     SetFocus(hwnd);
     SetCapture(hwnd);
     st.armed = true;
-    SetTimer(hwnd, kTimerPoll, 200, nullptr);
-    SetTimer(hwnd, kTimerWatch, 200, nullptr);
+    SetTimer(hwnd, kTimerPoll, 300, nullptr);
     InvalidateRect(hwnd, nullptr, FALSE);
     UpdateWindow(hwnd);
 
