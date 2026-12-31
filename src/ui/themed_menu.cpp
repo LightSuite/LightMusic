@@ -407,9 +407,9 @@ void menu_paint_window(HWND hwnd, MenuPopupState& st)
         const int view_top = st.search_h;
         const int view_h = st.height - view_top;
         const int content_h = std::max(1, st.total_h - st.search_h);
-        const int bar_w = std::max(2, sc(3));
-        const int bar_x = st.width - sc(6);
-        const int inset = sc(4);
+        const int bar_w = std::max(2, sc(4));
+        const int bar_x = st.width - sc(8);
+        const int inset = sc(6);
         canvas.round_fill(bar_x, view_top + inset, bar_x + bar_w, st.height - inset, bar_w / 2,
                           th.menu_hover);
         int thumb_h = std::max(sc(24), static_cast<int>(static_cast<long long>(view_h - 2 * inset) *

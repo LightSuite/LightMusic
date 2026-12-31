@@ -269,8 +269,8 @@ bool seek_enabled(const TrayPanelState& snap)
 
 RECT scroll_thumb(const PanelState& st)
 {
-    const int top = st.s(4);
-    const int bottom = st.height - st.s(4);
+    const int top = st.s(6);
+    const int bottom = st.height - st.s(6);
     int th = static_cast<int>(static_cast<long long>(bottom - top) * st.height /
                               (st.content_h > 0 ? st.content_h : 1));
     if (th < st.s(28))
@@ -282,7 +282,7 @@ RECT scroll_thumb(const PanelState& st)
                               ? static_cast<int>(static_cast<long long>(travel) * st.scroll_y /
                                                  st.scroll_max)
                               : 0);
-    return RECT{ st.width - st.s(7), ty, st.width - st.s(3), ty + th };
+    return RECT{ st.width - st.s(12), ty, st.width - st.s(8), ty + th };
 }
 
 int volume_from_y(const PanelState& st, int content_y)
@@ -297,7 +297,7 @@ int volume_from_y(const PanelState& st, int content_y)
 
 int panel_hit(const PanelState& st, POINT pt)
 {
-    if (st.scroll_max > 0 && pt.x >= st.width - st.s(10))
+    if (st.scroll_max > 0 && pt.x >= st.width - st.s(16))
         return kHitScrollbar;
     POINT cp{ pt.x, pt.y + st.scroll_y };
     if (st.volume_popover_open && point_in(st.rc_volume_popover, cp))
@@ -333,8 +333,8 @@ void scroll_set(PanelState& st, int y)
 
 void scroll_drag(PanelState& st, int mouse_y)
 {
-    const int top = st.s(4);
-    const int bottom = st.height - st.s(4);
+    const int top = st.s(6);
+    const int bottom = st.height - st.s(6);
     const RECT th = scroll_thumb(st);
     const int th_h = th.bottom - th.top;
     const int travel = (bottom - top) - th_h;
@@ -633,7 +633,7 @@ void paint_panel(PanelState& st, HDC target, int w, int h)
 
     // Thin scrollbar only when the work area clamps the panel height.
     if (st.scroll_max > 0) {
-        c.round_fill(w - S(6), S(4), w - S(2), h - S(4), S(2),
+        c.round_fill(w - S(12), S(6), w - S(8), h - S(6), S(2),
                      blend_color(theme.card, theme.border, 0.6));
         const RECT th = scroll_thumb(st);
         c.round_fill(th.left, th.top, th.right, th.bottom, S(2),

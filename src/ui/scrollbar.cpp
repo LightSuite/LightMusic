@@ -5,7 +5,8 @@
 
 namespace scrollbar {
 
-Layout make_layout(int dpi, const RECT& view, int gutter_logical, int thumb_inset_logical)
+Layout make_layout(int dpi, const RECT& view, int gutter_logical, int thumb_inset_logical,
+                   int thumb_end_inset_logical)
 {
     const int d = dpi > 0 ? dpi : 96;
     Layout layout;
@@ -13,6 +14,7 @@ Layout make_layout(int dpi, const RECT& view, int gutter_logical, int thumb_inse
     layout.gutter_px = MulDiv(gutter_logical, d, 96);
     layout.thumb_width_px = std::max(1, MulDiv(kThumbWidthLogical, d, 96));
     layout.thumb_inset_px = MulDiv(thumb_inset_logical, d, 96);
+    layout.thumb_end_inset_px = MulDiv(thumb_end_inset_logical, d, 96);
     layout.min_thumb_px = MulDiv(kMinThumbLogical, d, 96);
     return layout;
 }
@@ -46,17 +48,20 @@ RECT thumb_rect(const Layout& layout, const Metrics& metrics)
 {
     const RECT view = layout.view;
     const int view_h = std::max<int>(0, view.bottom - view.top);
+    const int end = layout.thumb_end_inset_px;
+    const int track_top = view.top + end;
+    const int track_h = std::max(0, view_h - end * 2);
     const int total = std::max(1, metrics.total);
     const int vis = std::max(0, metrics.visible);
     int thumb_h = std::max(layout.min_thumb_px,
-                           static_cast<int>(static_cast<long long>(view_h) *
+                           static_cast<int>(static_cast<long long>(track_h) *
                                             std::min(vis, total) / total));
-    thumb_h = std::min(thumb_h, view_h);
+    thumb_h = std::min(thumb_h, track_h);
     const int max_first = std::max(0, metrics.max_first);
-    int top = view.top;
-    if (max_first > 0 && view_h > thumb_h) {
+    int top = track_top;
+    if (max_first > 0 && track_h > thumb_h) {
         const int first = std::clamp(metrics.first, 0, max_first);
-        top += static_cast<int>(static_cast<long long>(view_h - thumb_h) * first / max_first);
+        top += static_cast<int>(static_cast<long long>(track_h - thumb_h) * first / max_first);
     }
     const int right = view.right - layout.thumb_inset_px;
     return RECT{ right - layout.thumb_width_px, top, right, top + thumb_h };
@@ -84,12 +89,16 @@ Hit hit_test(const Layout& layout, const Metrics& metrics, POINT pt, int* grab_o
 int scroll_from_thumb_top(const Layout& layout, const Metrics& metrics, int thumb_top)
 {
     const RECT thumb = thumb_rect(layout, metrics);
-    const int travel = (layout.view.bottom - layout.view.top) - (thumb.bottom - thumb.top);
+    const int end = layout.thumb_end_inset_px;
+    const int track_top = layout.view.top + end;
+    const int track_h =
+        std::max(0, static_cast<int>(layout.view.bottom - layout.view.top) - end * 2);
+    const int travel = track_h - (thumb.bottom - thumb.top);
     const int max_first = std::max(0, metrics.max_first);
     if (travel <= 0 || max_first <= 0)
         return 0;
     const double frac =
-        std::clamp(static_cast<double>(thumb_top - layout.view.top) / travel, 0.0, 1.0);
+        std::clamp(static_cast<double>(thumb_top - track_top) / travel, 0.0, 1.0);
     return static_cast<int>(std::lround(frac * max_first));
 }
 

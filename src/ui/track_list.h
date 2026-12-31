@@ -256,6 +256,7 @@ public:
     void set_scroll_x(int x);
     void scroll_x_by(int delta);
     RECT hscroll_thumb_rect() const;
+    RECT hscroll_view_rect() const; // inset bar track (same geometry for paint/hit/drag)
     int hscroll_from_thumb_left(int thumb_left) const;
     // Scroll offset for a relative drag from start_scroll by delta_px.
     int scroll_x_from_drag(int start_scroll, int delta_px) const;

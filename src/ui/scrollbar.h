@@ -11,15 +11,17 @@ namespace scrollbar {
 
 inline constexpr int kGutterLogical = 12;    // hit strip width from the right edge
 inline constexpr int kThumbWidthLogical = 4; // painted thumb width
-inline constexpr int kThumbInsetLogical = 4; // inset from the right edge
+inline constexpr int kThumbInsetLogical = 8; // air between thumb and right edge
+inline constexpr int kThumbEndInsetLogical = 6; // air above/below the thumb track
 inline constexpr int kMinThumbLogical = 28;  // minimum thumb height
 
 struct Layout {
-    RECT view{};            // scroll viewport: top/bottom and right edge
-    int gutter_px = 0;      // hit strip width from view.right
-    int thumb_width_px = 0; // painted thumb width
-    int thumb_inset_px = 0; // distance from view.right to the thumb's right edge
-    int min_thumb_px = 0;   // minimum thumb height
+    RECT view{};               // scroll viewport: top/bottom and right edge
+    int gutter_px = 0;         // hit strip width from view.right
+    int thumb_width_px = 0;    // painted thumb width
+    int thumb_inset_px = 0;    // distance from view.right to the thumb's right edge
+    int thumb_end_inset_px = 0; // air between view top/bottom and the thumb track
+    int min_thumb_px = 0;      // minimum thumb height
 };
 
 struct Metrics {
@@ -31,7 +33,8 @@ struct Metrics {
 
 // Builds device-pixel geometry from a dpi and a viewport rect.
 Layout make_layout(int dpi, const RECT& view, int gutter_logical = kGutterLogical,
-                   int thumb_inset_logical = kThumbInsetLogical);
+                   int thumb_inset_logical = kThumbInsetLogical,
+                   int thumb_end_inset_logical = kThumbEndInsetLogical);
 
 // Fixed-height row metrics: total/visible rows and first row.
 Metrics row_metrics(int total_rows, int visible_rows, int first_row);

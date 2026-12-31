@@ -1372,7 +1372,7 @@ scrollbar::Layout SourceSidebar::scrollbar_layout() const
     // the track list gutter so hold-dragging is actually possible.
     RECT sb_bounds = bounds_;
     sb_bounds.top += tabs_total_height();
-    return scrollbar::make_layout(dpi_, sb_bounds, 16, 2);
+    return scrollbar::make_layout(dpi_, sb_bounds, 16, scrollbar::kThumbInsetLogical);
 }
 
 scrollbar::Metrics SourceSidebar::scrollbar_metrics() const

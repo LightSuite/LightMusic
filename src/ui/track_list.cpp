@@ -1371,13 +1371,24 @@ void TrackList::scroll_x_by(int delta)
     set_scroll_x(scroll_x_ + delta);
 }
 
+RECT TrackList::hscroll_view_rect() const
+{
+    // Horizontal bar track inset from the pane edges so the thumb keeps air
+    // from the border/sidebar and the bottom edge.
+    const RECT rows = rows_rect();
+    const int inset = MulDiv(8, dpi_, 96);
+    const int left = static_cast<int>(rows.left) + inset;
+    const int right = std::max(left, static_cast<int>(rows.right) - gutter_ - inset);
+    return RECT{ left, rows.top, right, rows.bottom };
+}
+
 RECT TrackList::hscroll_thumb_rect() const
 {
     const int max_x = max_scroll_x();
     if (max_x <= 0)
         return RECT{};
-    const RECT rows = rows_rect();
-    const int view_w = std::max<int>(0, (static_cast<int>(rows.right) - gutter_) - rows.left);
+    const RECT view = hscroll_view_rect();
+    const int view_w = std::max<int>(0, view.right - view.left);
     if (view_w <= 0)
         return RECT{};
     const int total = std::max(1, content_width_);
@@ -1387,12 +1398,12 @@ RECT TrackList::hscroll_thumb_rect() const
                            static_cast<int>(static_cast<long long>(view_w) * vis / total));
     thumb_w = std::min(thumb_w, view_w);
     const int travel = view_w - thumb_w;
-    const int left = rows.left +
+    const int left = view.left +
                      (travel > 0 ? static_cast<int>(static_cast<long long>(travel) *
                                                     std::clamp(scroll_x_, 0, max_x) / max_x)
                                  : 0);
     const int thumb_h = std::max(1, MulDiv(4, dpi_, 96));
-    const int bottom = rows.bottom - MulDiv(4, dpi_, 96);
+    const int bottom = view.bottom - MulDiv(8, dpi_, 96);
     return RECT{ left, bottom - thumb_h, left + thumb_w, bottom };
 }
 
@@ -1401,9 +1412,9 @@ int TrackList::scroll_x_from_drag(int start_scroll, int delta_px) const
     const int max_x = max_scroll_x();
     if (max_x <= 0)
         return 0;
-    const RECT rows = rows_rect();
+    const RECT view = hscroll_view_rect();
     const RECT th = hscroll_thumb_rect();
-    const int view_w = std::max<int>(0, (static_cast<int>(rows.right) - gutter_) - rows.left);
+    const int view_w = std::max<int>(0, view.right - view.left);
     const int travel = view_w - (th.right - th.left);
     if (travel <= 0)
         return std::clamp(start_scroll, 0, max_x);
@@ -1417,14 +1428,14 @@ int TrackList::hscroll_from_thumb_left(int thumb_left) const
     const int max_x = max_scroll_x();
     if (max_x <= 0)
         return 0;
-    const RECT rows = rows_rect();
+    const RECT view = hscroll_view_rect();
     const RECT th = hscroll_thumb_rect();
-    const int view_w = std::max<int>(0, (static_cast<int>(rows.right) - gutter_) - rows.left);
+    const int view_w = std::max<int>(0, view.right - view.left);
     const int travel = view_w - (th.right - th.left);
     if (travel <= 0)
         return 0;
     const double frac =
-        std::clamp(static_cast<double>(thumb_left - rows.left) / travel, 0.0, 1.0);
+        std::clamp(static_cast<double>(thumb_left - view.left) / travel, 0.0, 1.0);
     return static_cast<int>(std::lround(frac * max_x));
 }
 
@@ -1986,9 +1997,9 @@ void TrackList::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
     if (need_hscroll()) {
         const RECT th = hscroll_thumb_rect();
         if (th.right > th.left && th.bottom > th.top) {
-            const int track_right = std::max<int>(th.left, static_cast<int>(rows.right) - gutter_);
-            canvas.round_fill(rows.left, th.top, track_right, th.bottom, canvas.s(2),
-                              blend_color(theme.card, theme.track, 0.55));
+            const RECT hv = hscroll_view_rect();
+            canvas.round_fill(hv.left, th.top, std::max<int>(hv.left, hv.right), th.bottom,
+                              canvas.s(2), blend_color(theme.card, theme.track, 0.55));
             COLORREF color = theme.track;
             if (hscroll_drag_)
                 color = theme.accent;
