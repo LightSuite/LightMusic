@@ -469,25 +469,33 @@ UINT run_menu(HWND owner, const Theme& theme, const UiFont& label_font, const Ui
     HMONITOR mon = MonitorFromPoint(screen_pt, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{};
     mi.cbSize = sizeof(mi);
-    RECT work{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
+    RECT bounds{ 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
     if (mon && GetMonitorInfoW(mon, &mi))
-        work = mi.rcWork;
+        bounds = mi.rcMonitor;
     int x = screen_pt.x;
     int y = screen_pt.y;
-    if (x + st.width > work.right)
-        x = std::max(work.left, work.right - st.width);
-    if (y + st.height > work.bottom)
-        y = std::max(work.top, work.bottom - st.height);
-    if (x < work.left)
-        x = work.left;
-    if (y < work.top)
-        y = work.top;
+    // Tray/near-edge popups open in front of the taskbar: use full monitor
+    // bounds (not work area), flip left/up anchored at the cursor on overflow,
+    // then clamp safely to the monitor.
+    if (x + st.width > bounds.right)
+        x = screen_pt.x - st.width;
+    if (y + st.height > bounds.bottom)
+        y = screen_pt.y - st.height;
+    if (x + st.width > bounds.right)
+        x = std::max(bounds.left, bounds.right - st.width);
+    if (y + st.height > bounds.bottom)
+        y = std::max(bounds.top, bounds.bottom - st.height);
+    if (x < bounds.left)
+        x = bounds.left;
+    if (y < bounds.top)
+        y = bounds.top;
 
-    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, kMenuClassName, L"", WS_POPUP, x, y,
-                                st.width, st.height, owner, nullptr, GetModuleHandleW(nullptr),
+    HWND hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kMenuClassName, L"", WS_POPUP,
+                                x, y, st.width, st.height, owner, nullptr, GetModuleHandleW(nullptr),
                                 &st);
     if (!hwnd)
         return 0;
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     apply_window_theme(hwnd, theme);
     apply_rounded_corners(hwnd);
     if (system_animations_enabled()) {
