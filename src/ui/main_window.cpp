@@ -434,6 +434,22 @@ void MainWindow::apply_themed_icons(const Theme& theme)
     }
 }
 
+void MainWindow::reassert_window_icon()
+{
+    if (!hwnd_)
+        return;
+    if (themed_icon_small_) {
+        SendMessageW(hwnd_, WM_SETICON, ICON_SMALL,
+                     reinterpret_cast<LPARAM>(themed_icon_small_));
+        SetClassLongPtrW(hwnd_, GCLP_HICONSM,
+                         reinterpret_cast<LONG_PTR>(themed_icon_small_));
+    }
+    if (themed_icon_big_) {
+        SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(themed_icon_big_));
+        SetClassLongPtrW(hwnd_, GCLP_HICON, reinterpret_cast<LONG_PTR>(themed_icon_big_));
+    }
+}
+
 void MainWindow::destroy()
 {
     if (hwnd_ && IsWindow(hwnd_))
@@ -2385,7 +2401,30 @@ void MainWindow::on_roots_changed()
     if (!app_ || !hwnd_)
         return;
     sidebar_.set_roots(app_->settings().library_roots);
-    on_view_changed(false, true);
+    if (app_->youtube_view_active() || app_->radio_view_active()) {
+        // A library change (Add Folder / remove root / rescan) must never reset
+        // scroll or selection while the user is in the YouTube or Radio tab;
+        // only refresh the sidebar counts/roots and the scanning indicator.
+        layout();
+        sync_sidebar();
+        refresh_header_actions();
+        InvalidateRect(hwnd_, nullptr, FALSE);
+        return;
+    }
+    // Local views (including All Tracks / playlists / folders) keep their
+    // scroll and path-based selection across a background rescan/Add Folder.
+    on_view_changed(true, false);
+}
+
+void MainWindow::rewrite_history_playlist_key(const std::wstring& old_name,
+                                              const std::wstring& new_name)
+{
+    for (HistoryEntry& entry : history_) {
+        TabViewMemory& view = entry.view;
+        if (view.kind == TabViewKind::SavedPlaylist && !view.playlist_key.empty() &&
+            text_fold_equals(view.playlist_key, old_name))
+            view.playlist_key = new_name;
+    }
 }
 
 void MainWindow::on_saved_playlists_changed()
@@ -2579,10 +2618,24 @@ bool MainWindow::delete_sidebar_playlist_selection()
         return false;
     const bool youtube = sidebar_.tab() == SidebarTab::YouTube;
     const std::vector<size_t> selection = sidebar_.playlist_multi_selection(youtube);
-    if (selection.empty())
-        return false;
-    confirm_delete_sidebar_playlists(youtube, selection);
-    return true;
+    if (!selection.empty()) {
+        confirm_delete_sidebar_playlists(youtube, selection);
+        return true;
+    }
+    // Single selected playlist row (no batch selection): Delete asks to
+    // remove/delete it too, like the context menu (protected rows excluded).
+    const SidebarSelection current = current_sidebar_selection();
+    if (youtube && current.kind == SidebarSelection::YouTubePlaylist &&
+        !sidebar_playlist_protected(true, current.youtube)) {
+        confirm_delete_sidebar_playlists(true, { current.youtube });
+        return true;
+    }
+    if (!youtube && current.kind == SidebarSelection::Playlist &&
+        !sidebar_playlist_protected(false, current.playlist)) {
+        confirm_delete_sidebar_playlists(false, { current.playlist });
+        return true;
+    }
+    return false;
 }
 
 void MainWindow::confirm_delete_sidebar_playlists(bool youtube,
@@ -3529,10 +3582,18 @@ TrackListEmptyState MainWindow::compute_empty_state() const
             !app_->youtube_preview_active() && active >= 0 &&
             static_cast<size_t>(active) < app_->youtube_playlists().size() &&
             app_->youtube_playlists()[static_cast<size_t>(active)].entries.empty();
-        if (raw_empty)
-            set(L"This playlist is empty",
-                L"Search YouTube songs and choose Add to YouTube Playlist.");
-        else
+        if (raw_empty) {
+            const std::wstring active_id =
+                active >= 0 && static_cast<size_t>(active) < app_->youtube_playlists().size()
+                    ? app_->youtube_playlists()[static_cast<size_t>(active)].id
+                    : std::wstring();
+            if (is_youtube_local_playlist_id(active_id))
+                set(L"This playlist is empty",
+                    L"Right-click a song and choose Add to YouTube Playlist.");
+            else
+                set(L"This playlist is empty",
+                    L"Search YouTube songs and choose Add to YouTube Playlist.");
+        } else
             set(L"No tracks in this playlist", L"Refresh it from the sidebar menu.");
         return empty;
     }
@@ -5170,6 +5231,14 @@ void MainWindow::on_mouse_down(POINT pt)
                                        ? SidebarTab::Radio
                                        : (hit.kind == SidebarHit::TabYouTube ? SidebarTab::YouTube
                                                                              : SidebarTab::Local);
+            if (tab == sidebar_.tab()) {
+                // Clicking the already-active tab must never restore an old
+                // remembered view or reset scroll/selection; just land in the
+                // search box (same as landing on a fresh tab).
+                if (tab != SidebarTab::Local)
+                    set_search_focus(true);
+                return;
+            }
             app_->cancel_pending_sidebar_play();
             // Tab switch clears every multi-selection inside the sidebar;
             // invalidate the owners' anchors here too (sync_sidebar only
@@ -6596,6 +6665,37 @@ void MainWindow::on_key_down(WPARAM vk)
             return;
     }
 
+    // Delete on selected main-list rows removes them from the playlist being
+    // viewed (local saved playlist or user YouTube playlist; never the For you
+    // feed). Sidebar-keyboard focus keeps Delete for deleting playlists.
+    if (!search_focused_ && vk == VK_DELETE && !sidebar_key_active_ &&
+        track_list_.selected_count() > 0) {
+        std::vector<std::wstring> paths;
+        for (int row : track_list_.selected_rows()) {
+            if (const Track* track = app_->visible_track(row))
+                paths.push_back(track->path);
+        }
+        bool handled = false;
+        if (!paths.empty() && app_->view_mode() == ViewMode::SavedPlaylist &&
+            app_->active_saved_playlist() >= 0) {
+            app_->remove_tracks_from_saved_playlist(app_->active_saved_playlist(), paths);
+            handled = true;
+        } else if (!paths.empty() && app_->view_mode() == ViewMode::YouTubePlaylist &&
+                   !app_->youtube_preview_active() &&
+                   app_->active_youtube_playlist() >= 0) {
+            const int index = app_->active_youtube_playlist();
+            const bool feed =
+                static_cast<size_t>(index) < app_->youtube_playlists().size() &&
+                app_->youtube_playlists()[static_cast<size_t>(index)].id ==
+                    kYouTubeHomePlaylistId;
+            if (!feed) {
+                app_->remove_tracks_from_youtube_playlist(index, paths);
+                handled = true;
+            }
+        }
+        if (handled)
+            return;
+    }
     if (!search_focused_ && vk == VK_DELETE && delete_sidebar_playlist_selection())
         return;
     if (!search_focused_ && vk == VK_ESCAPE) {
@@ -8100,7 +8200,10 @@ void MainWindow::show_youtube_playlist_menu(POINT screen_pt, int index)
     case CMD_RENAME: {
         std::wstring value;
         if (prompt_text(hwnd_, app_->theme(), L"Rename Playlist", L"Playlist name", title,
-                        L"Rename", value)) {
+                        L"Rename", value, 80, false,
+                        [this, index](const std::wstring& candidate) {
+                            return app_->youtube_playlist_rename_error(index, candidate);
+                        })) {
             app_->rename_youtube_playlist(index, value);
         }
         break;
@@ -8135,7 +8238,8 @@ void MainWindow::prompt_rename_saved_playlist(int index)
                     [this, index](const std::wstring& candidate) {
                         return app_->saved_playlist_rename_error(index, candidate);
                     })) {
-        app_->rename_saved_playlist(index, value);
+        if (app_->rename_saved_playlist(index, value))
+            rewrite_history_playlist_key(name, normalize_playlist_name(value));
     }
 }
 
@@ -8911,6 +9015,16 @@ LRESULT CALLBACK MainWindow::window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPA
 
 LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
 {
+    static const UINT taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+    if (taskbar_created_msg != 0 && msg == taskbar_created_msg) {
+        // Explorer restarted: re-assert the window/class icons and recreate the
+        // taskbar thumb buttons so the taskbar button never falls back to the
+        // generic file icon or loses its quick controls.
+        reassert_window_icon();
+        if (app_)
+            app_->on_taskbar_recreated();
+        return 0;
+    }
     if (msg == WM_APP_SCAN_DONE) {
         if (app_)
             app_->on_scan_done();

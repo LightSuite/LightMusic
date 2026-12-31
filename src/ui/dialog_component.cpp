@@ -120,17 +120,19 @@ ButtonLayout layout_buttons(int content_left, int content_right, int y, int dpi,
     const int pad_x = px(dpi, 12);
     const int action_w =
         std::max(min_w, static_cast<int>(text_measure(button_font, action_label).cx) + pad_x * 2);
+    // Standard order: negative/dismiss (Cancel) on the LEFT, primary action
+    // (Done/Create/Delete/Close) on the RIGHT.
     int right = content_right;
+    out.action = { right - action_w, y, right, y + h };
+    if (out.action.left < content_left)
+        out.action.left = content_left;
+    right = out.action.left - gap;
     if (show_cancel) {
         const int cancel_w =
             std::max(min_w, static_cast<int>(text_measure(button_font, L"Cancel").cx) +
                                 pad_x * 2);
-        out.cancel = { right - cancel_w, y, right, y + h };
-        right = out.cancel.left - gap;
+        out.cancel = { std::max(content_left, right - cancel_w), y, right, y + h };
     }
-    out.action = { right - action_w, y, right, y + h };
-    if (out.action.left < content_left)
-        out.action.left = content_left;
     return out;
 }
 

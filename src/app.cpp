@@ -1613,11 +1613,14 @@ void App::apply_staged_profile(const ProfileImportRequest& request)
     saved_playlist_index_ = -1;
     playlist_library_.clear();
     smart_library_.clear();
+    // Profile playlists load immediately (in parallel with the rescan below)
+    // instead of waiting for the library scan to finish.
+    start_playlist_load_thread();
+    profile_reload_playlists_on_scan_ = false;
 
     profile_import_result_ = result;
     profile_import_summary_pending_ = true;
     profile_import_session_pending_ = true;
-    profile_reload_playlists_on_scan_ = true;
 
     // Reset stale view indices, then let recompute_view/on_view_changed show
     // the refreshed profile (theme/columns/sidebars already updated above).
@@ -1862,6 +1865,17 @@ void App::update_taskbar_buttons(bool force)
 // ---------------------------------------------------------------------------
 // Background scan
 // ---------------------------------------------------------------------------
+
+void App::on_taskbar_recreated()
+{
+    // The shell recreated the taskbar (explorer restart / crash): our tray
+    // icon and ITaskbarList3 registration belonged to the old one.
+    if (tray_.added())
+        tray_.recreate();
+    taskbar_buttons_.shutdown();
+    last_taskbar_init_ms_ = 0;
+    update_taskbar_buttons(true);
+}
 
 void App::rescan()
 {
@@ -2379,6 +2393,10 @@ TabViewMemory App::capture_current_view() const
     case ViewMode::SavedPlaylist:
         memory.kind = TabViewKind::SavedPlaylist;
         memory.playlist_index = saved_playlist_index_;
+        if (saved_playlist_index_ >= 0 &&
+            static_cast<size_t>(saved_playlist_index_) < saved_playlists_.size())
+            memory.playlist_key =
+                saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
         break;
     case ViewMode::SmartArtist:
     case ViewMode::SmartAlbum:
@@ -2416,6 +2434,10 @@ TabViewMemory App::capture_current_view() const
         } else {
             memory.kind = TabViewKind::YTPlaylist;
             memory.playlist_index = youtube_playlist_index_;
+            if (youtube_playlist_index_ >= 0 &&
+                static_cast<size_t>(youtube_playlist_index_) < youtube_playlists_.size())
+                memory.playlist_key =
+                    youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id;
         }
         break;
     case ViewMode::YouTubeSearch:
@@ -2622,12 +2644,24 @@ bool App::restore_view_memory(const TabViewMemory& memory)
                         title.empty() ? memory.folder_prefix : title);
         break;
     }
-    case TabViewKind::SavedPlaylist:
-        if (memory.playlist_index < 0 ||
-            static_cast<size_t>(memory.playlist_index) >= saved_playlists_.size())
+    case TabViewKind::SavedPlaylist: {
+        int resolved = -1;
+        if (!memory.playlist_key.empty()) {
+            for (size_t i = 0; i < saved_playlists_.size(); ++i) {
+                if (text_fold_equals(saved_playlists_[i].name, memory.playlist_key)) {
+                    resolved = static_cast<int>(i);
+                    break;
+                }
+            }
+        } else if (memory.playlist_index >= 0 &&
+                   static_cast<size_t>(memory.playlist_index) < saved_playlists_.size()) {
+            resolved = memory.playlist_index;
+        }
+        if (resolved < 0)
             return false;
-        open_saved_playlist(memory.playlist_index);
+        open_saved_playlist(resolved);
         break;
+    }
     case TabViewKind::SmartGroup: {
         const SmartGroupKind kind = static_cast<SmartGroupKind>(memory.smart_kind);
         if (smart_group_tracks(kind, memory.smart_name, memory.smart_artist).empty())
@@ -2667,12 +2701,24 @@ bool App::restore_view_memory(const TabViewMemory& memory)
         else if (!start_radio_search(memory.query))
             return false;
         break;
-    case TabViewKind::YTPlaylist:
-        if (memory.playlist_index < 0 ||
-            static_cast<size_t>(memory.playlist_index) >= youtube_playlists_.size())
+    case TabViewKind::YTPlaylist: {
+        int resolved = -1;
+        if (!memory.playlist_key.empty()) {
+            for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+                if (youtube_playlists_[i].id == memory.playlist_key) {
+                    resolved = static_cast<int>(i);
+                    break;
+                }
+            }
+        } else if (memory.playlist_index >= 0 &&
+                   static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size()) {
+            resolved = memory.playlist_index;
+        }
+        if (resolved < 0)
             return false;
-        open_youtube_playlist(memory.playlist_index);
+        open_youtube_playlist(resolved);
         break;
+    }
     case TabViewKind::Recommended:
         open_recommended_view();
         break;
@@ -2725,9 +2771,23 @@ bool App::origin_view_resolvable(const TabViewMemory& memory) const
     case TabViewKind::None:
         return false;
     case TabViewKind::SavedPlaylist:
+        if (!memory.playlist_key.empty()) {
+            for (const SavedPlaylist& playlist : saved_playlists_) {
+                if (text_fold_equals(playlist.name, memory.playlist_key))
+                    return true;
+            }
+            return false;
+        }
         return memory.playlist_index >= 0 &&
                static_cast<size_t>(memory.playlist_index) < saved_playlists_.size();
     case TabViewKind::YTPlaylist:
+        if (!memory.playlist_key.empty()) {
+            for (const YouTubePlaylist& playlist : youtube_playlists_) {
+                if (playlist.id == memory.playlist_key)
+                    return true;
+            }
+            return false;
+        }
         return memory.playlist_index >= 0 &&
                static_cast<size_t>(memory.playlist_index) < youtube_playlists_.size();
     case TabViewKind::SmartGroup:
@@ -3857,7 +3917,7 @@ void App::remove_user_radio(const std::wstring& url)
     // menu must never cut playback).
     if (view_mode_ == ViewMode::Radio && radio_view_user_) {
         recompute_view();
-        main_window_.on_view_changed(false, true);
+        main_window_.on_view_changed(false, false);
     }
     main_window_.on_saved_playlists_changed();
     main_window_.on_playback_changed();
@@ -4889,12 +4949,14 @@ bool App::rename_youtube_playlist(int index, const std::wstring& name)
 {
     if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
         return false;
-    if (youtube_playlists_[static_cast<size_t>(index)].id == kYouTubeLikedPlaylistId ||
-        youtube_playlists_[static_cast<size_t>(index)].id == kYouTubeHomePlaylistId)
+    const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(index)];
+    if (playlist.id == kYouTubeLikedPlaylistId || playlist.id == kYouTubeHomePlaylistId)
+        return false;
+    if (!youtube_playlist_rename_error(index, name).empty())
         return false;
     std::wstring title;
     for (wchar_t ch : name) {
-        if (ch != L'\t' && ch != L'\r' && ch != '\n')
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
             title.push_back(ch);
     }
     const size_t first = title.find_first_not_of(L" ");
@@ -4904,8 +4966,19 @@ bool App::rename_youtube_playlist(int index, const std::wstring& name)
     title = title.substr(first, last - first + 1);
     if (title.empty())
         return false;
+    if (title == playlist.title)
+        return true;
     youtube_playlists_[static_cast<size_t>(index)].title = title;
     save_youtube_playlists(youtube_playlists_);
+    // Keep "Queue · <name>" and the queue-origin label in sync with the
+    // renamed playlist (same as local playlist renames).
+    if (has_queue_origin_ && queue_origin_view_.kind == TabViewKind::YTPlaylist &&
+        (queue_origin_view_.playlist_key == playlist.id ||
+         queue_origin_view_.playlist_index == index)) {
+        queue_origin_view_.title = title;
+        save_session_now();
+        main_window_.on_queue_changed();
+    }
     if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
         youtube_playlist_index_ == index) {
         ensure_youtube_library(index);
@@ -4914,6 +4987,37 @@ bool App::rename_youtube_playlist(int index, const std::wstring& name)
     }
     main_window_.on_saved_playlists_changed();
     return true;
+}
+
+std::wstring App::youtube_playlist_rename_error(int index,
+                                                const std::wstring& new_name) const
+{
+    if (index < 0 || index >= static_cast<int>(youtube_playlists_.size()))
+        return L"Playlist not found.";
+    const YouTubePlaylist& playlist = youtube_playlists_[static_cast<size_t>(index)];
+    if (playlist.id == kYouTubeLikedPlaylistId)
+        return L"Liked Songs cannot be renamed.";
+    if (playlist.id == kYouTubeHomePlaylistId)
+        return L"For you cannot be renamed.";
+    std::wstring title;
+    for (wchar_t ch : new_name) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            title.push_back(ch);
+    }
+    const size_t first = title.find_first_not_of(L" ");
+    if (first == std::wstring::npos)
+        return L"Enter a name.";
+    const size_t last = title.find_last_not_of(L" ");
+    title = title.substr(first, last - first + 1);
+    if (title.empty())
+        return L"Enter a name.";
+    for (size_t i = 0; i < youtube_playlists_.size(); ++i) {
+        if (static_cast<int>(i) == index)
+            continue;
+        if (text_fold_equals(youtube_playlists_[i].title, title))
+            return L"A playlist named \"" + title + L"\" already exists.";
+    }
+    return std::wstring();
 }
 
 int App::remove_youtube_playlists(const std::vector<int>& indices)
@@ -4991,7 +5095,20 @@ int App::remove_youtube_playlists(const std::vector<int>& indices)
     } else if (origin_shift > 0) {
         queue_origin_view_.playlist_index -= origin_shift;
     }
+    // Drop remembered tab views pointing at the removed playlists so a later
+    // tab switch can never resolve to a stale/wrong playlist.
+    for (int tab = 0; tab < 3; ++tab) {
+        if (!tab_memory_valid_[tab])
+            continue;
+        if (tab_memory_[tab].kind == TabViewKind::YTPlaylist &&
+            std::find(removed_ids.begin(), removed_ids.end(),
+                      tab_memory_[tab].playlist_key) != removed_ids.end()) {
+            tab_memory_valid_[tab] = false;
+        }
+    }
     save_youtube_playlists(youtube_playlists_);
+    if (origin_removed && main_window_.hwnd())
+        main_window_.on_queue_changed();
     if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_) {
         int active_index = -1;
         if (!active_id.empty()) {
@@ -5003,12 +5120,19 @@ int App::remove_youtube_playlists(const std::vector<int>& indices)
             }
         }
         if (!active_id.empty() && active_index < 0) {
+            // The playlist being viewed was removed: stay in YouTube (open
+            // Liked Songs) instead of dropping to the local library/tab.
             youtube_playlist_index_ = -1;
-            ViewStateSpec spec;
-            spec.reset_explorer_view = !settings_.explorer_view;
-            switch_view(std::move(spec));
-            recompute_view();
-            main_window_.on_view_changed(false, true);
+            const int liked = ensure_youtube_liked_playlist();
+            if (liked >= 0) {
+                open_youtube_playlist(liked);
+            } else {
+                ViewStateSpec spec;
+                spec.reset_explorer_view = !settings_.explorer_view;
+                switch_view(std::move(spec));
+                recompute_view();
+                main_window_.on_view_changed(false, true);
+            }
         } else if (active_index >= 0) {
             youtube_playlist_index_ = active_index;
         }
@@ -7422,9 +7546,19 @@ bool App::rename_saved_playlist(int index, const std::wstring& new_name)
             break;
         }
     }
+    // The saved playlist identity is its name: follow the rename in remembered
+    // tab views and in the queue origin so later restores never miss it.
+    for (int tab = 0; tab < 3; ++tab) {
+        if (tab_memory_valid_[tab] && tab_memory_[tab].kind == TabViewKind::SavedPlaylist &&
+            text_fold_equals(tab_memory_[tab].playlist_key, old_name))
+            tab_memory_[tab].playlist_key = unique;
+    }
     if (has_queue_origin_ && queue_origin_view_.kind == TabViewKind::SavedPlaylist &&
-        queue_origin_view_.playlist_index == index) {
+        (queue_origin_view_.playlist_index == index ||
+         text_fold_equals(queue_origin_view_.playlist_key, old_name))) {
         queue_origin_view_.title = unique;
+        if (text_fold_equals(queue_origin_view_.playlist_key, old_name))
+            queue_origin_view_.playlist_key = unique;
         if (text_fold_equals(queue_title_, old_name))
             queue_title_ = unique;
         save_session_now();
@@ -7531,6 +7665,21 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
     } else if (origin_shift > 0) {
         queue_origin_view_.playlist_index -= origin_shift;
     }
+    for (int tab = 0; tab < 3; ++tab) {
+        if (!tab_memory_valid_[tab])
+            continue;
+        if (tab_memory_[tab].kind != TabViewKind::SavedPlaylist)
+            continue;
+        for (const std::wstring& removed : removed_names) {
+            if (text_fold_equals(tab_memory_[tab].playlist_key, removed) ||
+                (tab_memory_[tab].playlist_key.empty() &&
+                 std::find(remove.begin(), remove.end(),
+                           static_cast<size_t>(tab_memory_[tab].playlist_index)) != remove.end())) {
+                tab_memory_valid_[tab] = false;
+                break;
+            }
+        }
+    }
     for (const std::wstring& name : removed_names)
         delete_playlist(name);
     auto& order = settings_.saved_playlist_order;
@@ -7568,6 +7717,7 @@ int App::delete_saved_playlists(const std::vector<int>& indices)
             switch_view(std::move(spec));
             recompute_view();
             main_window_.on_view_changed(false, true);
+            main_window_.on_saved_playlists_changed();
             return static_cast<int>(remove.size());
         }
         view_title_ = saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name;
@@ -9156,7 +9306,11 @@ void App::toggle_play_pause()
         queue_.set_current(0);
         play_current();
         main_window_.on_queue_changed();
+        return;
     }
+    // Nothing loaded yet: Play/Space starts the selected (or first listed)
+    // track in the current view, like Spotify.
+    main_window_.play_selected();
 }
 
 // Generates/replenishes YouTube autoplay recommendations (a list separate

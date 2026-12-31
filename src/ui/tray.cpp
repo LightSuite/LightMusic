@@ -19,6 +19,14 @@ bool Tray::add(HWND owner, HICON icon, const std::wstring& tooltip)
     return added_;
 }
 
+void Tray::recreate()
+{
+    if (data_.hWnd == nullptr)
+        return;
+    data_.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    added_ = Shell_NotifyIconW(NIM_ADD, &data_) != FALSE;
+}
+
 void Tray::remove()
 {
     if (!added_)

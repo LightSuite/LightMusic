@@ -375,6 +375,7 @@ public:
     const YouTubePlaylist& youtube_preview_playlist() const { return youtube_preview_playlist_; }
     bool save_youtube_preview();
     bool rename_youtube_playlist(int index, const std::wstring& name);
+    std::wstring youtube_playlist_rename_error(int index, const std::wstring& new_name) const;
     int create_youtube_playlist(const std::wstring& name);
     int add_tracks_to_youtube_playlist(int index, const std::vector<Track>& tracks);
     int remove_tracks_from_youtube_playlist(int index,
@@ -570,6 +571,7 @@ public:
     // Appends tracks in order, skipping paths already in the playlist.
     // Returns the number of tracks added.
     int add_tracks_to_saved_playlist(int index, const std::vector<Track>& tracks);
+    int remove_tracks_from_saved_playlist(int index, const std::vector<std::wstring>& paths);
     // Removes matching paths from the playlist shown in the main pane.
     // Returns the number of entries removed.
     int remove_tracks_from_current_playlist(const std::vector<std::wstring>& paths);
@@ -638,6 +640,8 @@ public:
     void remove_root(size_t index);
     void rescan();
     void on_scan_done();
+    // Explorer restarted (TaskbarCreated): re-init the taskbar thumb buttons.
+    void on_taskbar_recreated();
     void on_files_dropped(const DropTarget& target,
                           const std::vector<std::wstring>& folders,
                           const std::vector<std::wstring>& files);
@@ -716,7 +720,6 @@ private:
     std::wstring resolved_play_path(const Track& track) const;
     void cancel_pending_playback();
     void save_session_now();
-    int remove_tracks_from_saved_playlist(int index, const std::vector<std::wstring>& paths);
     void ensure_youtube_library(int index);
     void start_youtube_download(const std::wstring& video_id);
     void drain_youtube_downloads();

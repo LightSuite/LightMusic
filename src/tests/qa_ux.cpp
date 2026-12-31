@@ -41,6 +41,7 @@
 #include "app.h"
 #undef private
 
+#include "dialog_component.h"
 #include "platform/util.h"
 #include "playlist_prompt.h"
 #include "render_guard.h"
@@ -5704,6 +5705,174 @@ void test_area_e()
                std::to_string(added_to_user) + " new_yt=" + std::to_string(created_ok) +
                " new_local=" + std::to_string(created_local_ok) + " local=" +
                std::to_string(local_filtered));
+    }
+
+    // ---- E5b: no cross-tab jumps on destructive/global actions ------------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        // Removing the YouTube playlist being viewed stays in YouTube and
+        // lands on Liked Songs (never jumps to the Local tab); a playing
+        // origin playlist removal clears the queue origin/header.
+        app.open_youtube_playlist(2); // local_qa1 user playlist
+        mw.layout();
+        f.set_player_state(PlayerState::Playing, 0.0, 100.0);
+        qa_dblclick(mw, row_point(mw, 0));
+        const bool played_from_yt = app.queue_.size() > 0 && app.has_queue_origin();
+        app.remove_youtube_playlists({ 2 });
+        mw.layout();
+        const bool stayed_yt =
+            app.view_mode() == ViewMode::YouTubePlaylist && !app.youtube_preview_active() &&
+            app.active_youtube_playlist() >= 0 &&
+            app.youtube_playlists()[static_cast<size_t>(app.active_youtube_playlist())].id ==
+                kYouTubeLikedPlaylistId &&
+            mw.sidebar_.tab() == SidebarTab::YouTube;
+        const bool header_cleared = !app.has_queue_origin() && app.queue_header_title() == L"Queue" &&
+                                    app.queue_.size() > 0;
+        qc("E.delete_viewed_yt_playlist_stays_youtube",
+           played_from_yt && stayed_yt && header_cleared,
+           "played=" + std::to_string(played_from_yt) + " stayed=" + std::to_string(stayed_yt) +
+               " header=" + to_utf8(app.queue_header_title()));
+
+        // Remembered tab views resolve playlists by identity, not stale index:
+        // deleting another playlist before it must still reopen the right one,
+        // and deleting the remembered playlist must drop it (no wrong target).
+        Fixture g;
+        App& ga = g.app;
+        MainWindow& gw = g.mw;
+        ga.open_youtube_playlist(2); // local_qa1
+        gw.layout();
+        ga.set_view_all(); // leave YouTube -> remembers local_qa1
+        ga.remove_youtube_playlists({ 1 }); // remove synth before it (shifts indexes)
+        const bool restored_right = ga.restore_tab_view(2) &&
+                                    ga.view_mode() == ViewMode::YouTubePlaylist &&
+                                    !ga.youtube_preview_active() &&
+                                    ga.active_youtube_playlist() >= 0 &&
+                                    ga.youtube_playlists()[static_cast<size_t>(
+                                        ga.active_youtube_playlist())].id == L"local_qa1";
+        // Delete the remembered playlist itself: the stale tab memory must be
+        // dropped instead of resolving to another playlist.
+        int qa_slot = -1;
+        for (size_t i = 0; i < ga.youtube_playlists().size(); ++i)
+            if (ga.youtube_playlists()[i].id == L"local_qa1") qa_slot = static_cast<int>(i);
+        gw.layout();
+        ga.remove_youtube_playlists({ qa_slot });
+        const bool stale_dropped = !ga.restore_tab_view(2);
+
+        // Local parity: deleting the viewed local playlist stays in Local
+        // (All Tracks); local/YouTube renames validate empty and duplicates.
+        Fixture h;
+        App& ha = h.app;
+        MainWindow& hw = h.mw;
+        ha.open_saved_playlist(1); // Road Trip 2025
+        hw.layout();
+        ha.delete_saved_playlists({ 1 });
+        hw.layout();
+        const bool local_stayed = ha.view_mode() == ViewMode::AllTracks &&
+                                  !ha.youtube_view_active() && !ha.radio_view_active() &&
+                                  hw.sidebar_.tab() == SidebarTab::Local;
+        const bool dup_local_blocked = !ha.rename_saved_playlist(1, L"Temp Mix");
+        ha.open_youtube_playlist(2); // local_qa1
+        hw.layout();
+        const bool dup_yt_blocked = !ha.rename_youtube_playlist(2, L"Synth Mix 2025") &&
+                                    !ha.youtube_playlist_rename_error(2, L"   ").empty() &&
+                                    !ha.youtube_playlist_rename_error(2, L"synth mix 2025").empty();
+        const bool yt_renamed = ha.rename_youtube_playlist(2, L"My Renamed") &&
+                                ha.view_title() == L"My Renamed";
+        // Add Folder / rescan must not reset scroll/selection in Radio or
+        // YouTube views (Local views refresh as before).
+        Fixture s;
+        App& sa = s.app;
+        MainWindow& sw = s.mw;
+        s.setup_youtube_song_search();
+        for (int i = 0; i < 15; ++i) {
+            YouTubeEntry extra;
+            extra.id = L"qaScroll" + std::to_wstring(i);
+            extra.title = L"Scroll Song " + std::to_wstring(i);
+            extra.channel = L"Chan";
+            extra.duration_sec = 100.0;
+            sa.youtube_search_tracks_.push_back(youtube_entry_to_track(extra, L"q"));
+        }
+        sa.recompute_view();
+        sw.layout();
+        sw.track_list_.set_scroll_row(5, sa.row_count());
+        const int scroll_before = sw.track_list_.scroll_row();
+        sw.on_roots_changed();
+        const bool yt_scroll_kept = scroll_before == 5 && sw.track_list_.scroll_row() == 5 &&
+                                    sa.view_mode() == ViewMode::YouTubeSearch;
+        qc("E.tab_memory_identity_and_no_jumps",
+           restored_right && stale_dropped && local_stayed && dup_local_blocked &&
+               dup_yt_blocked && yt_renamed && yt_scroll_kept,
+           "restored=" + std::to_string(restored_right) +
+               " stale=" + std::to_string(stale_dropped) +
+               " local=" + std::to_string(local_stayed) +
+               " dupL=" + std::to_string(dup_local_blocked) +
+               " dupY=" + std::to_string(dup_yt_blocked) +
+               " ren=" + std::to_string(yt_renamed) +
+               " scroll=" + std::to_string(yt_scroll_kept) +
+               " title=" + to_utf8(ha.view_title()));
+
+        // Standard dialog/popup button order (Cancel/negative left, action
+        // right) and clicking the already-active sidebar tab never restores
+        // an older remembered view or resets scroll.
+        const dialogui::ButtonLayout dlg =
+            dialogui::layout_buttons(0, 400, 100, 96, L"Done", true);
+        const bool cancel_left = dlg.has_cancel && dlg.cancel.left < dlg.action.left &&
+                                 dlg.cancel.right <= dlg.action.left &&
+                                 dlg.cancel.bottom <= dlg.action.bottom;
+        Fixture t;
+        App& ta = t.app;
+        MainWindow& tw = t.mw;
+        t.setup_youtube_song_search();
+        for (int i = 0; i < 15; ++i) {
+            YouTubeEntry extra;
+            extra.id = L"qaTab" + std::to_wstring(i);
+            extra.title = L"Tab Song " + std::to_wstring(i);
+            extra.channel = L"Chan";
+            extra.duration_sec = 100.0;
+            ta.youtube_search_tracks_.push_back(youtube_entry_to_track(extra, L"q"));
+        }
+        ta.recompute_view();
+        tw.layout();
+        tw.track_list_.set_scroll_row(4, ta.row_count());
+        const bool tab_click = click_tab(t, 2);
+        const bool active_tab_no_jump =
+            tab_click && ta.view_mode() == ViewMode::YouTubeSearch &&
+            ta.youtube_query() == L"synthwave" && tw.track_list_.scroll_row() == 4;
+        qc("E.dialog_order_and_active_tab_click",
+           cancel_left && active_tab_no_jump,
+           "cancel_left=" + std::to_string(cancel_left) + " click=" + std::to_string(tab_click) +
+               " mode=" + std::to_string(static_cast<int>(ta.view_mode())) +
+               " scroll=" + std::to_string(tw.track_list_.scroll_row()));
+    }
+
+    // ---- E5c: play with empty queue + Delete removes playlist rows --------
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        app.queue_.clear();
+        app.update_current_row();
+        mw.layout();
+        const std::wstring first_path =
+            app.row_count() > 0 && app.visible_track(0) ? app.visible_track(0)->path : L"";
+        app.toggle_play_pause();
+        const bool played_first = app.queue_.size() > 0 && app.queue_.current() &&
+                                  app.queue_.current()->path == first_path;
+        app.open_saved_playlist(1); // Road Trip 2025 (3 tracks)
+        mw.layout();
+        qa_click(mw, row_point(mw, 0), false, false);
+        const size_t before = app.saved_playlists()[1].tracks.size();
+        mw.on_key_down(VK_DELETE);
+        mw.layout();
+        const bool removed_row = app.saved_playlists()[1].tracks.size() == before - 1 &&
+                                 app.view_mode() == ViewMode::SavedPlaylist &&
+                                 app.active_saved_playlist() == 1;
+        qc("E.play_empty_queue_and_delete_removes_rows", played_first && removed_row,
+           "played=" + std::to_string(played_first) + " removed=" +
+               std::to_string(removed_row) + " before=" + std::to_string(before) +
+               " tracks=" + std::to_string(app.saved_playlists()[1].tracks.size()));
     }
 
     // ---- E6: autoplay section semantics -----------------------------------

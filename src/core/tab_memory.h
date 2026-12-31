@@ -33,6 +33,7 @@ struct TabViewMemory {
     int64_t root_id = -1;
     std::wstring folder_prefix;
     int playlist_index = -1; // SavedPlaylist / YouTubePlaylist index
+    std::wstring playlist_key; // stable identity: saved name / YouTube playlist id
     int smart_kind = 0; // 0 Artist, 1 Album, 2 Genre
     std::wstring smart_name;
     std::wstring smart_artist;
@@ -123,6 +124,8 @@ inline bool tab_view_equal(const TabViewMemory& a, const TabViewMemory& b)
         return a.root_id == b.root_id && a.folder_prefix == b.folder_prefix;
     case TabViewKind::SavedPlaylist:
     case TabViewKind::YTPlaylist:
+        if (!a.playlist_key.empty() || !b.playlist_key.empty())
+            return a.playlist_key == b.playlist_key;
         return a.playlist_index == b.playlist_index;
     case TabViewKind::SmartGroup:
         return a.smart_kind == b.smart_kind && a.smart_name == b.smart_name &&

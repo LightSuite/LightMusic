@@ -113,6 +113,8 @@ public:
     void invalidate_caption();
     void invalidate_header();
     void apply_themed_icons(const Theme& theme);
+    // Re-sends the current window/class icons (after an explorer restart).
+    void reassert_window_icon();
     // Theme-recoloured icon for the tray (biggest themed size; the shell
     // scales it down). Null until apply_themed_icons has run.
     HICON tray_icon() const { return themed_icon_big_ ? themed_icon_big_ : themed_icon_small_; }
@@ -429,6 +431,8 @@ private:
         TabViewMemory view;
         TabUiMemory ui;
     };
+    void rewrite_history_playlist_key(const std::wstring& old_name,
+                                      const std::wstring& new_name);
     std::vector<HistoryEntry> history_;
     int history_index_ = -1;
     bool history_suppressed_ = false;
