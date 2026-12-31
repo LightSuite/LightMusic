@@ -112,6 +112,29 @@ Theme load_theme(int theme_mode)
         if (read_accent_from_dwm(accent))
             theme.accent = accent;
     }
+
+    // Windows 11 popup menu tokens: flat near-white light / dark surface,
+    // hairline border, accent-tinted hover, muted disabled.
+    const COLORREF accent = theme.accent;
+    if (theme.dark) {
+        theme.menu_bg = blend_color(RGB(44, 44, 44), accent, 0.015);
+        theme.menu_text = RGB(242, 242, 242);
+        theme.menu_border = blend_color(blend_color(theme.menu_bg, theme.menu_text, 0.07), accent, 0.01);
+        theme.menu_hover = blend_color(RGB(62, 64, 67), accent, 0.12);
+        theme.menu_sep = blend_color(theme.menu_bg, theme.menu_text, 0.085);
+        theme.menu_disabled = RGB(124, 124, 124);
+        theme.menu_shortcut = RGB(160, 160, 160);
+        theme.menu_check = accent;
+    } else {
+        theme.menu_bg = blend_color(RGB(250, 250, 250), accent, 0.01);
+        theme.menu_text = RGB(26, 26, 26);
+        theme.menu_border = blend_color(blend_color(theme.menu_bg, theme.menu_text, 0.085), accent, 0.01);
+        theme.menu_hover = blend_color(RGB(240, 240, 240), accent, 0.10);
+        theme.menu_sep = blend_color(theme.menu_bg, theme.menu_text, 0.085);
+        theme.menu_disabled = RGB(160, 160, 160);
+        theme.menu_shortcut = RGB(96, 96, 96);
+        theme.menu_check = accent;
+    }
     return theme;
 }
 

@@ -1380,11 +1380,11 @@ int run_clicks_qa(const std::wstring& out_dir)
         // Steps 13-21: transport, keyboard, search, caption mode. Points
         // come from transport_ rects / control_at / queue_row_rect verified
         // with the real hit tests - never hardcoded pixels. Right-click
-        // menus are modal (TrackPopupMenu): on_rbutton_up / show_*_menu are
-        // never called windowless (they would hang); context menus are
-        // QA_NOTE DEV-live only.
+        // menus are modal (custom Win11 popup window): on_rbutton_up /
+        // show_*_menu are never called windowless (they would hang); context
+        // menus are QA_NOTE DEV-live only.
         std::printf("QA_NOTE step13-21 on_rbutton_up/show_*_menu (modal "
-                    "TrackPopupMenu, main_window.cpp) never called "
+                    "Win11 popup window, main_window.cpp) never called "
                     "windowless; context menus are DEV-live only\n");
         auto transport_point = [&mw, &app, &rect_center](
                                    TransportControl want, const RECT& r) -> POINT {

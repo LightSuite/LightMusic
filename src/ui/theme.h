@@ -23,6 +23,14 @@ struct Theme {
     COLORREF good = RGB(52, 211, 153);
     COLORREF warn = RGB(251, 191, 36);
     COLORREF bad = RGB(248, 113, 113);
+    COLORREF menu_bg = RGB(250, 250, 250);
+    COLORREF menu_border = RGB(229, 229, 229);
+    COLORREF menu_text = RGB(26, 26, 26);
+    COLORREF menu_hover = RGB(238, 239, 241);
+    COLORREF menu_sep = RGB(221, 221, 221);
+    COLORREF menu_disabled = RGB(160, 160, 160);
+    COLORREF menu_shortcut = RGB(96, 96, 96);
+    COLORREF menu_check = RGB(0, 95, 184);
 };
 
 // Follows the user's Windows light/dark setting and accent colour, unless

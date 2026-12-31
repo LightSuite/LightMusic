@@ -12,15 +12,15 @@
 #include "theme.h"
 #include "ui_style.h"
 
-// Classic Win32 popup menus render with pre-Windows-11 square styling that
-// clashes with the rest of the custom-drawn UI. These helpers build
-// owner-drawn menus painted from the active Theme (card background, rounded
-// hover fill, Segoe UI text, accent checkmark) so every popup - track,
-// playlist, column, sidebar and tray menus - matches the Windows 11 look
-// of the app. Menu behaviour (keyboard, submenus, dismissal) stays with
-// TrackPopupMenuEx; only measuring/painting is custom.
-// The owner window must forward WM_MEASUREITEM/WM_DRAWITEM to
-// themed_menu_handle_message().
+// Custom Windows 11 popup menus painted from the active Theme (flat near-white
+// light / dark surface, 1 px hairline border, rounded corners, soft shadow,
+// 32 px rows, accent check/chevron, 150 ms fade/slide) so every popup - track,
+// playlist, column, sidebar and tray menus - matches the Windows 11 look of
+// the app. The popup is a self-contained WS_POPUP window with its own message
+// loop (keyboard, submenus, capture/focus dismissal); no native
+// TrackPopupMenu is used.
+// themed_menu_handle_message() is kept as a no-op compatibility seam for
+// owners that still forward WM_MEASUREITEM/WM_DRAWITEM.
 
 struct ThemedMenuSpec {
     ThemedMenuSpec() = default;
@@ -40,23 +40,17 @@ struct ThemedMenuSpec {
     std::vector<ThemedMenuSpec> submenu; // non-empty: popup submenu
 };
 
-// Builds an owner-drawn HMENU from specs. Destroy with destroy_themed_menu().
-HMENU build_themed_menu(const std::vector<ThemedMenuSpec>& specs, COLORREF background);
-
-// Frees the per-item data (recursively for submenus) and destroys the menu.
-void destroy_themed_menu(HMENU menu);
-
 // Windowless QA seam: when set, show_themed_menu hands the item specs to the
 // hook instead of creating/showing a modal popup and returns its result.
 using ThemedMenuTestHook = int (*)(const std::vector<ThemedMenuSpec>& specs);
 void set_themed_menu_test_hook(ThemedMenuTestHook hook);
 
-// Builds, shows and destroys a themed popup menu; returns the chosen item id
-// (0 when dismissed), mirroring TrackPopupMenuEx with TPM_RETURNCMD.
+// Shows a themed popup menu at screen_pt; returns the chosen item id (0 when
+// dismissed).
 int show_themed_menu(HWND owner, const Theme& theme, const UiFonts& fonts, int dpi, POINT screen_pt,
                      const std::vector<ThemedMenuSpec>& specs);
 
-// Handles WM_MEASUREITEM/WM_DRAWITEM for themed menu items. Returns true when
-// the message was consumed.
+// Compatibility seam for owners forwarding WM_MEASUREITEM/WM_DRAWITEM; the
+// custom popup renders itself, so this returns false.
 bool themed_menu_handle_message(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
                                 const Theme& theme, const UiFonts& fonts, int dpi);
