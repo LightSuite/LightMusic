@@ -2683,10 +2683,33 @@ std::wstring rd_mix_video_id(const std::wstring& url)
     return video;
 }
 
+struct MusicRadioCacheEntry {
+    uint64_t ts = 0;
+    std::vector<YouTubeEntry> entries;
+};
+std::mutex g_music_radio_cache_mutex;
+std::unordered_map<std::wstring, MusicRadioCacheEntry> g_music_radio_cache;
+
 bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_out,
                               std::vector<YouTubeEntry>& entries_out,
                               std::wstring& error_out, int limit)
 {
+    {
+        std::lock_guard<std::mutex> lock(g_music_radio_cache_mutex);
+        const auto it = g_music_radio_cache.find(video_id);
+        if (it != g_music_radio_cache.end() &&
+            refusal_now_sec() <= it->second.ts + 600) {
+            entries_out = it->second.entries;
+            if (limit > 0 && entries_out.size() > static_cast<size_t>(limit))
+                entries_out.resize(static_cast<size_t>(limit));
+            if (entries_out.empty()) {
+                error_out = L"YouTube: radio cache empty.";
+                return false;
+            }
+            title_out = L"Mix";
+            return true;
+        }
+    }
     const std::wstring path = L"/youtubei/v1/next?prettyPrint=false";
     const std::vector<EgressEndpoint> endpoints = load_endpoints();
     const size_t n = endpoints.size();
@@ -2781,6 +2804,13 @@ bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_
         if (entries.size() < min_needed) {
             error_out = L"YouTube: radio listing too short.";
             return false;
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_music_radio_cache_mutex);
+            if (g_music_radio_cache.size() >= 64)
+                g_music_radio_cache.clear();
+            g_music_radio_cache[video_id] = MusicRadioCacheEntry{
+                refusal_now_sec(), entries };
         }
         if (limit > 0 && entries.size() > static_cast<size_t>(limit))
             entries.resize(static_cast<size_t>(limit));

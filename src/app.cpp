@@ -8143,10 +8143,17 @@ void App::maybe_prefetch_next_youtube()
 {
     if (player_.info_fast().state != PlayerState::Playing)
         return;
-    if (autoplay_playing_)
-        return; // recommendation feed plays sequentially without queue prefetch
-    const Track* current = queue_.current();
-    const Track* next = next_queue_track();
+    const Track* current = nullptr;
+    const Track* next = nullptr;
+    if (autoplay_playing_) {
+        current = active_playback_track();
+        const int idx = autoplay_current_index();
+        if (idx >= 0 && static_cast<size_t>(idx + 1) < recommended_.size())
+            next = &recommended_[static_cast<size_t>(idx + 1)];
+    } else {
+        current = queue_.current();
+        next = next_queue_track();
+    }
     YoutubePrefetchInput in;
     in.radio_active = radio_active_;
     in.player_playing = true;
@@ -8254,28 +8261,9 @@ bool App::play_current(bool from_error_skip)
             return true;
         }
         if (find_cached_youtube_file(id).empty()) {
-            if (track->duration_sec > 0.0 && track->duration_sec <= 900.0) {
-                // Short tracks download-to-cache first: streaming them
-                // through the egress proxy dies mid-song when decoder
-                // backpressure idles the upstream connection, while a
-                // <=15 min file lands in seconds and plays from disk.
-                // Long tracks keep progressive streaming below.
-                lm_log(L"app", L"short track download-first id=" + id);
-                status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
-                                                         : L"Loading YouTube audio...";
-                session_ = PlaySession{};
-                session_.active = true;
-                session_.is_youtube = true;
-                session_.video_id = id;
-                session_.expect_path = track->path;
-                player_.stop();
-                player_.set_next_file(std::wstring());
-                youtube_cancel_resolve();
-                start_youtube_download(id);
-                update_current_row();
-                main_window_.on_playback_changed();
-                return true;
-            }
+            // Stream-first for every uncached track: resolve the native
+            // visionOS URL and play immediately while the cache download runs
+            // in the background; a mid-stream failure resumes from cache.
             status_note_ = find_ytdlp_path().empty() ? L"Setting up YouTube support..."
                                                      : L"Loading YouTube audio...";
             session_ = PlaySession{}; // fresh request: no stale flags/counters
