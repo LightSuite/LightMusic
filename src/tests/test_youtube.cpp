@@ -141,17 +141,96 @@ void test_youtube_autoplay()
     CHECK_EQ(cont[1].id, std::wstring(L"defghijklmn"));
     CHECK(autoplay_continuation_entries({}, excluded).empty());
 
-    // Long mixes are capped to one batch.
+    // Long mixes are capped to one batch; identical normalized songs dedupe
+    // across uploads, while unique titles all fit (second pass ignores the
+    // per-artist cap when no other artists exist).
     std::vector<YouTubeEntry> many;
     for (int i = 0; i < 60; ++i) {
         YouTubeEntry entry;
         entry.id = L"vid" + std::to_wstring(i);
-        entry.title = L"Track";
+        entry.title = L"Track " + std::to_wstring(i);
+        entry.channel = L"Artist";
         many.push_back(entry);
     }
     CHECK_EQ(autoplay_continuation_entries(many, {}).size(), size_t{20});
     CHECK_EQ(autoplay_continuation_entries(many, {}, 3).size(), size_t{3});
     CHECK(autoplay_continuation_entries(many, {}, 0).empty());
+
+    // Artist/channel normalization + title dedupe across official/Topic/VEVO
+    // uploads with bracket annotations.
+    CHECK_EQ(youtube_artist_key(L"Korn - Topic"), std::wstring(L"korn"));
+    CHECK_EQ(youtube_artist_key(L"KornVEVO"), std::wstring(L"korn"));
+    CHECK_EQ(youtube_artist_key(L"Gnarly Korn"), std::wstring(L"gnarly korn"));
+    CHECK_EQ(youtube_song_key(L"Korn", L"Freak on a Leash (Official Video)"),
+             youtube_song_key(L"Korn - Topic", L"Freak On A Leash"));
+    CHECK(youtube_song_key(L"Korn", L"Freak on a Leash") !=
+          youtube_song_key(L"Korn", L"Blind"));
+
+    const std::vector<YouTubeEntry> diverse_mix = {
+        { L"k1", L"Korn One", L"Korn", 100.0 },
+        { L"k2", L"Korn Two (Official Video)", L"Korn - Topic", 100.0 },
+        { L"k2b", L"Korn Two", L"KornVEVO", 100.0 },
+        { L"k3", L"Korn Three", L"Korn", 100.0 },
+        { L"s1", L"Slipknot One", L"Slipknot", 100.0 },
+        { L"s1b", L"Slipknot One (Live)", L"Slipknot - Topic", 100.0 },
+        { L"s2", L"Slipknot Two", L"Slipknot", 100.0 },
+        { L"d1", L"Deftones One", L"Deftones", 100.0 },
+        { L"d2", L"Deftones Two", L"Deftones", 100.0 },
+        { L"d3", L"Deftones Three", L"Deftones", 100.0 },
+        { L"q1", L"Queens One", L"Queens of the Stone Age", 100.0 },
+        { L"q2", L"Queens Two", L"Queens of the Stone Age", 100.0 },
+    };
+    const std::unordered_set<std::wstring> no_ids;
+    const std::vector<YouTubeEntry> diverse =
+        autoplay_continuation_entries(diverse_mix, no_ids, 8, 2);
+    int korn_count = 0, slipknot_count = 0;
+    bool has_duplicate = false;
+    for (const YouTubeEntry& entry : diverse) {
+        if (youtube_artist_key(entry.channel) == L"korn")
+            ++korn_count;
+        if (youtube_artist_key(entry.channel) == L"slipknot")
+            ++slipknot_count;
+        if (entry.id == L"k2b" || entry.id == L"s1b")
+            has_duplicate = true;
+    }
+    CHECK_EQ(diverse.size(), size_t{8});
+    CHECK(korn_count <= 2);
+    CHECK(slipknot_count <= 2);
+    CHECK(!has_duplicate);
+
+    // Entries whose title normalizes to empty must still never be duplicated
+    // when the second pass runs after the artist cap skipped them.
+    const std::vector<YouTubeEntry> empty_titles = {
+        { L"e1", L"(Official Video)", L"Korn", 10.0 },
+        { L"e2", L"...", L"Korn", 10.0 },
+    };
+    const std::vector<YouTubeEntry> empty_picked =
+        autoplay_continuation_entries(empty_titles, no_ids, 5, 1);
+    CHECK_EQ(empty_picked.size(), size_t{2});
+    CHECK(empty_picked[0].id != empty_picked[1].id);
+
+    const std::vector<std::vector<YouTubeEntry>> interleave_input = {
+        { { L"i1", L"A", L"C", 10.0 }, { L"i2", L"B", L"C", 10.0 } },
+        { { L"j1", L"C", L"D", 10.0 } },
+    };
+    const std::vector<YouTubeEntry> interleaved =
+        youtube_interleave_listings(interleave_input);
+    CHECK_EQ(interleaved.size(), size_t{3});
+    CHECK_EQ(interleaved[0].id, std::wstring(L"i1"));
+    CHECK_EQ(interleaved[1].id, std::wstring(L"j1"));
+    CHECK_EQ(interleaved[2].id, std::wstring(L"i2"));
+
+    const std::unordered_set<std::wstring> excluded_song = {
+        youtube_song_key(L"Korn", L"Korn One")
+    };
+    const std::vector<YouTubeEntry> filtered = autoplay_continuation_entries(
+        diverse_mix, no_ids, 20, 2, excluded_song);
+    bool has_excluded_song = false;
+    for (const YouTubeEntry& entry : filtered)
+        if (youtube_song_key(entry.channel, entry.title) ==
+            youtube_song_key(L"Korn", L"Korn One"))
+            has_excluded_song = true;
+    CHECK(!has_excluded_song);
 
     // Home recommendations merge several seed mixes round-robin.
     const std::vector<std::vector<YouTubeEntry>> listings = {
@@ -358,22 +437,29 @@ void test_youtube_stream_url()
 
 void test_youtube_policy_search_context()
 {
-    // Playlist search must use the playlists filter, not the videos filter.
-    CHECK_EQ(youtube_search_params(false), std::wstring(L"EgIQAQ%3D%3D"));
-    CHECK_EQ(youtube_search_params(true), std::wstring(L"EgIQAw%3D%3D"));
+    // YouTube Music search uses WEB_REMIX and its own songs/playlists filters.
+    CHECK_EQ(youtube_search_params(false),
+             std::wstring(L"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D"));
+    CHECK_EQ(youtube_search_params(true),
+             std::wstring(L"EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D"));
 
     const std::string song_body =
-        build_innertube_search_body(L"80s rock", false, L"", L"2.20261229.01.00", L"VISITOR-12345");
-    CHECK(song_body.find("\"params\":\"EgIQAQ%3D%3D\"") != std::string::npos);
+        build_innertube_search_body(L"80s rock", false, L"", L"1.20261229.01.00", L"VISITOR-12345");
+    CHECK(song_body.find("\"params\":\"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D\"") !=
+          std::string::npos);
     CHECK(song_body.find("\"visitorData\":\"VISITOR-12345\"") != std::string::npos);
-    CHECK(song_body.find("\"clientVersion\":\"2.20261229.01.00\"") != std::string::npos);
-    CHECK(song_body.find("\"clientName\":\"WEB\"") != std::string::npos);
+    CHECK(song_body.find("\"clientVersion\":\"1.20261229.01.00\"") != std::string::npos);
+    CHECK(song_body.find("\"clientName\":\"WEB_REMIX\"") != std::string::npos);
+    CHECK(song_body.find("\"platform\":\"DESKTOP\"") != std::string::npos);
+    CHECK(song_body.find("\"originalUrl\":\"https://music.youtube.com\"") != std::string::npos);
+    CHECK(song_body.find("\"lockedSafetyMode\":false") != std::string::npos);
     const std::string playlist_body =
-        build_innertube_search_body(L"80s rock", true, L"", L"2.1", L"");
-    CHECK(playlist_body.find("\"params\":\"EgIQAw%3D%3D\"") != std::string::npos);
+        build_innertube_search_body(L"80s rock", true, L"", L"1.1", L"");
+    CHECK(playlist_body.find("\"params\":\"EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D\"") !=
+          std::string::npos);
     CHECK(playlist_body.find("visitorData") == std::string::npos);
     const std::string cont_body =
-        build_innertube_search_body(L"ignored", true, L"TOKEN", L"2.1", L"V");
+        build_innertube_search_body(L"ignored", true, L"TOKEN", L"1.1", L"V");
     CHECK(cont_body.find("\"continuation\":\"TOKEN\"") != std::string::npos);
     CHECK(cont_body.find("\"query\"") == std::string::npos);
 
@@ -383,6 +469,23 @@ void test_youtube_policy_search_context()
     CHECK(headers.find(L"X-YouTube-Client-Version: 2.1\r\n") != std::wstring::npos);
     CHECK(headers.find(L"Accept-Language:") != std::wstring::npos);
     CHECK(headers.find(L"Content-Type: application/json") != std::wstring::npos);
+    const std::wstring music_headers =
+        build_innertube_headers(L"1.2", L"VISITOR-12345", kYtMusicWebClientId);
+    CHECK(music_headers.find(L"X-YouTube-Client-Name: 67\r\n") != std::wstring::npos);
+    CHECK(music_headers.find(L"Origin: https://music.youtube.com\r\n") != std::wstring::npos);
+    CHECK(music_headers.find(L"Cookie: SOCS=CAISAiAD\r\n") != std::wstring::npos);
+    const std::wstring music_default_headers =
+        build_innertube_headers(L"", L"V", kYtMusicWebClientId);
+    CHECK(music_default_headers.find(L"X-YouTube-Client-Version: 1.20261006.10.00\r\n") !=
+          std::wstring::npos);
+
+    const std::string radio_body =
+        build_innertube_radio_body(L"dQw4w9WgXcQ", L"1.2", L"VISITOR-12345");
+    CHECK(radio_body.find("\"clientName\":\"WEB_REMIX\"") != std::string::npos);
+    CHECK(radio_body.find("\"playlistId\":\"RDAMVMdQw4w9WgXcQ\"") != std::string::npos);
+    CHECK(radio_body.find("wAEB8gECeAE%3D") != std::string::npos);
+    CHECK(radio_body.find("AUTOMIX_SETTING_NORMAL") != std::string::npos);
+    CHECK(radio_body.find("\"isAudioOnly\":true") != std::string::npos);
 
     const std::wstring html =
         L"<html><script>ytcfg.set({\"INNERTUBE_CLIENT_VERSION\":\"2.20261229.01.00\","
@@ -924,6 +1027,129 @@ void test_youtube_direct_search_parse()
     youtube_test_parse_direct_search(playlists, false, ids, titles, channels, token);
     CHECK_EQ(ids.size(), size_t{0});
     CHECK_EQ(token, std::wstring(L"PL_TOK"));
+
+    // YouTube Music search rows: musicResponsiveListItemRenderer with
+    // flexColumns title/artist • album • duration and playlistItemData.
+    const std::wstring ytm_songs =
+        L"{\"contents\":{\"musicShelfRenderer\":{\"contents\":["
+        L"{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Toxicity\"}]}}},"
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"System Of A Down\"},{\"text\":\" \\u2022 \"},"
+        L"{\"text\":\"Toxicity\"},{\"text\":\" \\u2022 \"},{\"text\":\"3:39\"}]}}}],"
+        L"\"playlistItemData\":{\"videoId\":\"mUEsqQpact0\"}}},"
+        L"{\"continuationItemRenderer\":{\"continuationEndpoint\":"
+        L"{\"continuationCommand\":{\"token\":\"YT_TOK\"}}}}]}}}";
+    youtube_test_parse_direct_search(ytm_songs, false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{1});
+    CHECK_EQ(ids[0], std::wstring(L"mUEsqQpact0"));
+    CHECK_EQ(titles[0], std::wstring(L"Toxicity"));
+    CHECK_EQ(channels[0], std::wstring(L"System Of A Down"));
+    CHECK_EQ(token, std::wstring(L"YT_TOK"));
+
+    // Song row with only navigationEndpoint (no playlistItemData) and a
+    // metadata bullet without surrounding spaces.
+    const std::wstring ytm_nav_only =
+        L"{\"contents\":{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Only Nav\"}]}}},"
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Artist X\"},{\"text\":\"\\u2022\"},{\"text\":\"2:01\"}]}}}],"
+        L"\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"NAVONLY1\"}}}}}";
+    youtube_test_parse_direct_search(ytm_nav_only, false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{1});
+    CHECK_EQ(ids[0], std::wstring(L"NAVONLY1"));
+    CHECK_EQ(channels[0], std::wstring(L"Artist X"));
+
+    const std::wstring ytm_playlists =
+        L"{\"contents\":{\"musicShelfRenderer\":{\"contents\":["
+        L"{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Rage Rock\"}]}}},"
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"YouTube Music\"},{\"text\":\" \\u2022 \"},"
+        L"{\"text\":\"100 songs\"}]}}}],"
+        L"\"navigationEndpoint\":{\"browseEndpoint\":"
+        L"{\"browseId\":\"VLRDCLAK5uy_mPqT1su7A0jeg2kTWdhj7I6JyDfwD4O-4\"}}}},"
+        L"{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Not a playlist\"}]}}}],"
+        L"\"navigationEndpoint\":{\"browseEndpoint\":{\"browseId\":\"UC123\"}}}}]}}}";
+    youtube_test_parse_direct_search(ytm_playlists, true, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{1});
+    CHECK_EQ(ids[0], std::wstring(L"RDCLAK5uy_mPqT1su7A0jeg2kTWdhj7I6JyDfwD4O-4"));
+    CHECK_EQ(titles[0], std::wstring(L"Rage Rock"));
+    CHECK_EQ(channels[0], std::wstring(L"YouTube Music"));
+
+    // Truncated reply must not emit bogus hits.
+    youtube_test_parse_direct_search(L"{\"contents\":{\"musicResponsiveListItemRenderer\":{\"flexColumns\":[",
+                                     false, ids, titles, channels, token);
+    CHECK_EQ(ids.size(), size_t{0});
+
+    // YouTube Music radio queue rows: playlistPanelVideoRenderer with both
+    // videoId and playlistId (videoId wins), a wrapped primary/counterpart
+    // entry, and a stray responsive row that radio mode must ignore.
+    const std::wstring radio =
+        L"{\"contents\":{\"musicQueueRenderer\":{\"content\":{\"playlistPanelRenderer\":"
+        L"{\"contents\":[{\"playlistPanelVideoRenderer\":{\"videoId\":\"VIDR1\","
+        L"\"playlistId\":\"RDAMVMRADIO\","
+        L"\"title\":{\"runs\":[{\"text\":\"Aerials\"}]},"
+        L"\"longBylineText\":{\"runs\":[{\"text\":\"System Of A Down\"},"
+        L"{\"text\":\" \\u2022 \"},{\"text\":\"607M views\"}]},"
+        L"\"lengthText\":{\"runs\":[{\"text\":\"3:39\"}]}}},"
+        L"{\"playlistPanelVideoRenderer\":{\"playlistId\":\"RDAMVMRADIO\","
+        L"\"videoId\":\"VIDR2\",\"title\":{\"simpleText\":\"Chop Suey!\"}}},"
+        L"{\"playlistPanelVideoWrapperRenderer\":{\"primaryRenderer\":"
+        L"{\"playlistPanelVideoRenderer\":{\"videoId\":\"VIDR3\","
+        L"\"title\":{\"runs\":[{\"text\":\"Faint\"}]}}},"
+        L"\"counterpart\":[{\"playlistPanelVideoRenderer\":{\"videoId\":\"CP1\","
+        L"\"title\":{\"runs\":[{\"text\":\"Counterpart\"}]}}}]}},"
+        L"{\"playlistPanelVideoRenderer\":{\"videoId\":\"VIDVID1\","
+        L"\"title\":{\"runs\":[{\"text\":\"Official Video\"}]},"
+        L"\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"VIDVID1\","
+        L"\"watchEndpointMusicSupportedConfigs\":{\"watchEndpointMusicConfig\":"
+        L"{\"musicVideoType\":\"MUSIC_VIDEO_TYPE_OMV\"}}}}}},"
+        L"{\"musicResponsiveListItemRenderer\":{\"flexColumns\":["
+        L"{\"musicResponsiveListItemFlexColumnRenderer\":{\"text\":{\"runs\":["
+        L"{\"text\":\"Stray\"}]}}}],\"playlistItemData\":{\"videoId\":\"NOPE\"}}}]}}}}}";
+    std::vector<YouTubeEntry> radio_entries;
+    youtube_test_parse_direct_radio(radio, radio_entries);
+    CHECK_EQ(radio_entries.size(), size_t{3});
+    CHECK_EQ(radio_entries[0].id, std::wstring(L"VIDR1"));
+    CHECK_EQ(radio_entries[0].title, std::wstring(L"Aerials"));
+    CHECK_EQ(radio_entries[0].channel, std::wstring(L"System Of A Down"));
+    CHECK(radio_entries[0].duration_sec == 219.0);
+    CHECK_EQ(radio_entries[1].id, std::wstring(L"VIDR2"));
+    CHECK_EQ(radio_entries[2].id, std::wstring(L"VIDR3"));
+    CHECK_EQ(radio_entries[2].title, std::wstring(L"Faint"));
+    bool counterpart_leaked = false;
+    for (const YouTubeEntry& e : radio_entries)
+        if (e.id == L"CP1" || e.id == L"NOPE" || e.id == L"RDAMVMRADIO" || e.id == L"VIDVID1")
+            counterpart_leaked = true;
+    CHECK(!counterpart_leaked);
+
+    // When a radio page has only videos, keep them rather than returning none.
+    const std::wstring only_video =
+        L"{\"contents\":{\"playlistPanelRenderer\":{\"contents\":["
+        L"{\"playlistPanelVideoRenderer\":{\"videoId\":\"VIDONLY\","
+        L"\"title\":{\"runs\":[{\"text\":\"Only Video\"}]},"
+        L"\"navigationEndpoint\":{\"watchEndpoint\":{\"videoId\":\"VIDONLY\","
+        L"\"watchEndpointMusicSupportedConfigs\":{\"watchEndpointMusicConfig\":"
+        L"{\"musicVideoType\":\"MUSIC_VIDEO_TYPE_OMV\"}}}}}}]}}}}";
+    std::vector<YouTubeEntry> video_only_entries;
+    youtube_test_parse_direct_radio(only_video, video_only_entries);
+    CHECK_EQ(video_only_entries.size(), size_t{1});
+    CHECK_EQ(video_only_entries[0].id, std::wstring(L"VIDONLY"));
+
+    CHECK_EQ(youtube_test_rd_mix_video_id(
+                 L"https://www.youtube.com/watch?v=iywaBOMvYLI&list=RDiywaBOMvYLI"),
+             std::wstring(L"iywaBOMvYLI"));
+    CHECK_EQ(youtube_test_rd_mix_video_id(
+                 L"https://music.youtube.com/watch?v=iywaBOMvYLI&list=RDiywaBOMvYLI&index=3"),
+             std::wstring(L"iywaBOMvYLI"));
+    CHECK(youtube_test_rd_mix_video_id(
+              L"https://www.youtube.com/watch?v=iywaBOMvYLI&list=PLabc").empty());
 }
 
 void run_youtube_tests()

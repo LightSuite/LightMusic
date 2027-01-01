@@ -1194,12 +1194,33 @@ void test_settings()
             for (int i = 0; i < 40; ++i)
                 push_youtube_listen_history(listen, L"v" + std::to_wstring(i), 1800000000 + i);
             CHECK_EQ(listen.size(), kListenHistoryLimit);
+            std::vector<std::wstring> meta;
+            CHECK(push_youtube_listen_history(meta, L"vidMeta", 1700000100, L"Korn",
+                                              L"Freak on a Leash"));
+            CHECK_EQ(youtube_listen_id_of(meta[0]), std::wstring(L"vidMeta"));
+            CHECK_EQ(youtube_listen_ts_of(meta[0]), 1700000100LL);
+            CHECK_EQ(youtube_listen_artist_of(meta[0]), std::wstring(L"Korn"));
+            CHECK_EQ(youtube_listen_title_of(meta[0]), std::wstring(L"Freak on a Leash"));
+            CHECK_EQ(youtube_listen_id_of(L"legacyid\t1700000001"), std::wstring(L"legacyid"));
+            CHECK_EQ(youtube_listen_ts_of(L"legacyid\t1700000001"), 1700000001LL);
+            CHECK(youtube_listen_artist_of(L"legacyid\t1700000001").empty());
+            std::vector<std::wstring> enrich = { L"legacyfront\t1700000001" };
+            CHECK(push_youtube_listen_history(enrich, L"legacyfront", 1800000000, L"Korn",
+                                              L"Blind"));
+            CHECK_EQ(youtube_listen_ts_of(enrich[0]), 1700000001LL);
+            CHECK_EQ(youtube_listen_artist_of(enrich[0]), std::wstring(L"Korn"));
+            CHECK_EQ(youtube_listen_title_of(enrich[0]), std::wstring(L"Blind"));
+            CHECK(!push_youtube_listen_history(meta, L"vidMeta", 1700000200));
+            CHECK_EQ(youtube_listen_artist_of(meta[0]), std::wstring(L"Korn"));
             AppSettings with_listen;
             with_listen.youtube_listen_history = listen;
             with_listen.youtube_home_seed = L"v39";
             const AppSettings listen_round = settings_from_ini(settings_to_ini(with_listen));
             CHECK(listen_round.youtube_listen_history == with_listen.youtube_listen_history);
             CHECK_EQ(listen_round.youtube_home_seed, std::wstring(L"v39"));
+            with_listen.youtube_listen_history = meta;
+            const AppSettings meta_round = settings_from_ini(settings_to_ini(with_listen));
+            CHECK(meta_round.youtube_listen_history == meta);
         }
         // Local listening history: artist/title only (portable), dedupe, cap.
         {
@@ -1209,6 +1230,8 @@ void test_settings()
             CHECK(!push_local_listen_history(local, L"KORN", L"blind", 1700000003));
             CHECK_EQ(local.size(), size_t{2});
             CHECK_EQ(local_listen_query_of(local[0]), std::wstring(L"Korn Blind"));
+            CHECK_EQ(local_listen_artist_of(local[0]), std::wstring(L"Korn"));
+            CHECK_EQ(local_listen_title_of(local[0]), std::wstring(L"Blind"));
             CHECK_EQ(local_listen_ts_of(local[0]), 1700000002LL);
             CHECK(local_listen_query_of(L"no tab").empty());
             CHECK(!push_local_listen_history(local, L"Korn", L"  ", 1700000004));

@@ -4623,11 +4623,15 @@ void App::maybe_extend_youtube_home()
     }
     std::vector<std::wstring> seeds;
     std::unordered_set<std::wstring> excluded;
+    std::unordered_set<std::wstring> excluded_songs;
     for (const YouTubeEntry& entry : home.entries) {
         if (!entry.id.empty())
             excluded.insert(entry.id);
+        const std::wstring key = youtube_song_key(entry.channel, entry.title);
+        if (!key.empty())
+            excluded_songs.insert(key);
     }
-    for (size_t i = home.entries.size(); i-- > 0 && seeds.size() < 2;) {
+    for (size_t i = home.entries.size(); i-- > 0 && seeds.size() < 1;) {
         const std::wstring& id = home.entries[i].id;
         if (youtube_mix_url(id).empty())
             continue;
@@ -4638,13 +4642,26 @@ void App::maybe_extend_youtube_home()
         const std::wstring id = youtube_listen_id_of(entry);
         if (!id.empty())
             excluded.insert(id);
+        const std::wstring key = youtube_song_key(youtube_listen_artist_of(entry),
+                                                  youtube_listen_title_of(entry));
+        if (!key.empty())
+            excluded_songs.insert(key);
+    }
+    for (const std::wstring& entry : settings_.local_listen_history) {
+        const std::wstring query = local_listen_query_of(entry);
+        if (query.empty())
+            continue;
+        const std::wstring key =
+            youtube_song_key(local_listen_artist_of(entry), local_listen_title_of(entry));
+        if (!key.empty())
+            excluded_songs.insert(key);
     }
     if (seeds.empty())
         return;
     auto state = std::make_shared<YouTubeHomeFetch>();
     state->append = true;
     youtube_home_fetch_ = state;
-    std::thread([state, seeds, excluded]() {
+    std::thread([state, seeds, excluded, excluded_songs]() {
         std::vector<std::vector<YouTubeEntry>> listings;
         for (const std::wstring& id : seeds) {
             const std::wstring url = youtube_mix_url(id);
@@ -4653,10 +4670,11 @@ void App::maybe_extend_youtube_home()
             std::wstring title;
             std::vector<YouTubeEntry> entries;
             std::wstring error;
-            if (fetch_youtube_listing(url, title, entries, error, 20) && !entries.empty())
+            if (fetch_youtube_listing(url, title, entries, error, 40) && !entries.empty())
                 listings.push_back(std::move(entries));
         }
-        std::vector<YouTubeEntry> merged = youtube_home_entries(listings, excluded, 24);
+        std::vector<YouTubeEntry> merged =
+            youtube_home_entries(listings, excluded, 24, 4, excluded_songs);
         std::lock_guard<std::mutex> lock(state->mutex);
         state->entries = std::move(merged);
         state->ok = !state->entries.empty();
@@ -4666,10 +4684,12 @@ void App::maybe_extend_youtube_home()
         main_window_.invalidate_toolbar(false);
 }
 
-void App::record_youtube_listened(const std::wstring& video_id)
+void App::record_youtube_listened(const std::wstring& video_id, const std::wstring& artist,
+                                  const std::wstring& title)
 {
     if (push_youtube_listen_history(settings_.youtube_listen_history, video_id,
-                                    static_cast<long long>(std::time(nullptr))))
+                                    static_cast<long long>(std::time(nullptr)), artist,
+                                    title))
         save_settings_now();
 }
 
@@ -4703,14 +4723,19 @@ void App::maybe_start_youtube_home_refresh(bool force)
     };
     std::vector<HomeSeed> all;
     std::unordered_set<std::wstring> excluded;
+    std::unordered_set<std::wstring> excluded_songs;
     for (const std::wstring& entry : settings_.youtube_listen_history) {
         const std::wstring id = youtube_listen_id_of(entry);
         if (id.empty() || youtube_mix_url(id).empty())
             continue;
         excluded.insert(id);
         HomeSeed seed;
-        seed.ts = last_search_ts_of(entry);
+        seed.ts = youtube_listen_ts_of(entry);
         seed.video_id = id;
+        const std::wstring song = youtube_song_key(youtube_listen_artist_of(entry),
+                                                   youtube_listen_title_of(entry));
+        if (!song.empty())
+            excluded_songs.insert(song);
         all.push_back(std::move(seed));
     }
     for (const std::wstring& entry : settings_.local_listen_history) {
@@ -4720,29 +4745,19 @@ void App::maybe_start_youtube_home_refresh(bool force)
         HomeSeed seed;
         seed.ts = local_listen_ts_of(entry);
         seed.query = query;
+        const std::wstring song = youtube_song_key(local_listen_artist_of(entry),
+                                                   local_listen_title_of(entry));
+        if (!song.empty())
+            excluded_songs.insert(song);
         all.push_back(std::move(seed));
     }
     std::stable_sort(all.begin(), all.end(),
                      [](const HomeSeed& a, const HomeSeed& b) { return a.ts > b.ts; });
+    // One recent seed keeps For you in the same genre lane (no cross-genre
+    // jumps from merging unrelated listening history).
     std::vector<HomeSeed> seeds;
-    for (const HomeSeed& seed : all) {
-        if (seeds.size() >= 5)
-            break;
-        const std::wstring key =
-            seed.video_id.empty() ? L"local:" + text_fold_key(seed.query) : seed.video_id;
-        bool dup = false;
-        for (const HomeSeed& kept : seeds) {
-            const std::wstring kept_key = kept.video_id.empty()
-                                              ? L"local:" + text_fold_key(kept.query)
-                                              : kept.video_id;
-            if (kept_key == key) {
-                dup = true;
-                break;
-            }
-        }
-        if (!dup)
-            seeds.push_back(seed);
-    }
+    if (!all.empty())
+        seeds.push_back(all.front());
     if (seeds.empty())
         return;
     const std::wstring top_key = seeds.front().video_id.empty()
@@ -4755,7 +4770,7 @@ void App::maybe_start_youtube_home_refresh(bool force)
     auto state = std::make_shared<YouTubeHomeFetch>();
     state->seed = top_key;
     youtube_home_fetch_ = state;
-    std::thread([state, seeds, excluded]() {
+    std::thread([state, seeds, excluded, excluded_songs]() {
         std::unordered_set<std::wstring> local_excluded = excluded;
         std::vector<std::vector<YouTubeEntry>> listings;
         for (const HomeSeed& seed : seeds) {
@@ -4783,7 +4798,7 @@ void App::maybe_start_youtube_home_refresh(bool force)
                 std::wstring title;
                 std::vector<YouTubeEntry> entries;
                 std::wstring error;
-                if (fetch_youtube_listing(url, title, entries, error, 20) &&
+                if (fetch_youtube_listing(url, title, entries, error, 40) &&
                     !entries.empty()) {
                     listings.push_back(std::move(entries));
                     fetched = true;
@@ -4793,7 +4808,7 @@ void App::maybe_start_youtube_home_refresh(bool force)
                 listings.push_back(std::move(fallback));
         }
         std::vector<YouTubeEntry> merged =
-            youtube_home_entries(listings, local_excluded, 40);
+            youtube_home_entries(listings, local_excluded, 40, 4, excluded_songs);
         std::lock_guard<std::mutex> lock(state->mutex);
         state->entries = std::move(merged);
         state->ok = !state->entries.empty();
@@ -8218,7 +8233,7 @@ bool App::play_current(bool from_error_skip)
         record_play_history(*track, false);
     if (is_youtube_track_path(track->path)) {
         const std::wstring id = youtube_video_id_from_path(track->path);
-        record_youtube_listened(id);
+        record_youtube_listened(id, track->artist, track_display_title(*track));
         record_autoplay_played(id);
     } else if (!radio_active_ && track->path.find(L"://") == std::wstring::npos) {
         record_local_listened(*track);
@@ -9492,7 +9507,7 @@ void App::maybe_start_autoplay_prefetch(bool force, bool append)
         autoplay_failed_for_.clear();
         autoplay_pending_for_ = id;
         autoplay_pending_title_ = track_display_title(seed);
-        launch_youtube_import(youtube_mix_url(id), L"RD" + id, -1, false, false, true, 21,
+        launch_youtube_import(youtube_mix_url(id), L"RD" + id, -1, false, false, true, 40,
                               id, std::wstring(), true);
         main_window_.invalidate_transport();
         return;
@@ -9511,9 +9526,17 @@ void App::maybe_start_autoplay_prefetch(bool force, bool append)
         return; // replenish threshold: top up only when few remain
 
     auto local_query_for = [](const Track& track) {
-        const std::wstring title =
+        std::wstring title =
             track.title.empty() ? path_display_name(track.path) : track.title;
-        return trim_ws(track.artist.empty() ? title : track.artist + L" " + title);
+        if (!track.artist.empty()) {
+            const std::wstring sep = L" - ";
+            const size_t pos = title.find(sep);
+            if (pos != std::wstring::npos &&
+                text_fold_equals(trim_ws(title.substr(0, pos)), track.artist))
+                title = trim_ws(title.substr(pos + sep.size()));
+            return trim_ws(track.artist + L" " + title);
+        }
+        return trim_ws(title);
     };
     auto local_path = [](const std::wstring& path) {
         const std::wstring lower = to_lower_ascii(path);
@@ -9529,6 +9552,10 @@ void App::maybe_start_autoplay_prefetch(bool force, bool append)
         video_id = youtube_video_id_from_path(track->path);
         key = video_id;
         title = track_display_title(*track);
+        // Resolve the canonical song version for the radio seed; the worker
+        // falls back to the video's own RD mix if search fails.
+        if (!track->artist.empty())
+            query = local_query_for(*track);
     } else if (track && local_path(track->path)) {
         query = local_query_for(*track);
         if (!query.empty()) {
@@ -9579,14 +9606,15 @@ void App::maybe_start_autoplay_prefetch(bool force, bool append)
         autoplay_failed_for_.clear();
     autoplay_pending_for_ = key;
     autoplay_pending_title_ = title;
-    // One batch: fetch 21 mix entries (the first is usually the seed track
-    // itself, filtered out later) instead of enumerating the whole mix. Local
-    // seeds are resolved to a YouTube video inside the fetch worker first.
+    // One seed, one RD mix: coherent with the current song's artist/genre.
+    // 40 entries empirically cover a full 20-track batch after the diversity
+    // filter without pulling unrelated deep-tail entries. Local seeds are
+    // resolved to a YouTube video in the worker first.
     if (!video_id.empty()) {
         launch_youtube_import(youtube_mix_url(video_id), L"RD" + video_id, -1, false, false,
-                              true, 21, key, std::wstring());
+                              true, 40, key, query);
     } else {
-        launch_youtube_import(std::wstring(), std::wstring(), -1, false, false, true, 21, key,
+        launch_youtube_import(std::wstring(), std::wstring(), -1, false, false, true, 40, key,
                               query);
     }
     main_window_.invalidate_transport();
@@ -10440,23 +10468,30 @@ void App::drain_youtube_imports()
                 continue;
             }
             std::unordered_set<std::wstring> excluded;
+            std::unordered_set<std::wstring> excluded_songs;
             if (!autoplay_for.empty())
                 excluded.insert(autoplay_for);
-            for (const Track& queued : queue_.materialize()) {
-                if (is_youtube_track_path(queued.path))
-                    excluded.insert(youtube_video_id_from_path(queued.path));
-            }
-            for (const Track& pending : recommended_) {
-                if (is_youtube_track_path(pending.path))
-                    excluded.insert(youtube_video_id_from_path(pending.path));
-            }
+            auto exclude_track = [&](const Track& item) {
+                if (is_youtube_track_path(item.path))
+                    excluded.insert(youtube_video_id_from_path(item.path));
+                const std::wstring title =
+                    item.title.empty() ? path_display_name(item.path) : item.title;
+                const std::wstring key = youtube_song_key(item.artist, title);
+                if (!key.empty())
+                    excluded_songs.insert(key);
+            };
+            for (const Track& queued : queue_.materialize())
+                exclude_track(queued);
+            for (const Track& pending : recommended_)
+                exclude_track(pending);
             for (const std::wstring& played : autoplay_played_)
                 excluded.insert(played);
             for (const std::wstring& dropped : autoplay_discarded_)
                 excluded.insert(dropped);
             const size_t limit = autoplay_append ? 20 : 20;
             const std::vector<YouTubeEntry> additions =
-                autoplay_continuation_entries(playlist.entries, excluded, limit);
+                autoplay_continuation_entries(playlist.entries, excluded, limit, 4,
+                                              excluded_songs);
             if (additions.empty())
                 autoplay_failed_for_ = autoplay_key;
             const size_t room = autoplay_append

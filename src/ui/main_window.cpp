@@ -9120,9 +9120,9 @@ const wchar_t* MainWindow::cursor_for_point(POINT pt) const
     if (point_in(rc_search_, pt))
         return IDC_IBEAM;
     if (point_in(rc_sidebar_, pt)) {
-        if (sidebar_.thumb_hit(pt) || sidebar_.scrollbar_track_hit(pt))
-            return IDC_ARROW;
-        return sidebar_.hit_test(pt).kind != SidebarHit::None ? IDC_HAND : IDC_ARROW;
+        // Sidebar rows are navigation targets, not links: hover keeps the
+        // standard arrow cursor over the pane (drag/splitter handled above).
+        return IDC_ARROW;
     }
     if (playlist_visible() && point_in(rc_playlist_, pt)) {
         if (playlist_.full_mode() && point_in(playlist_.columns_rect(), pt)) {

@@ -4,8 +4,10 @@
 #include <cmath>
 #include <cwchar>
 #include <string>
+#include <unordered_map>
 #include <unordered_set>
 
+#include "text_fold.h"
 #include "utf8.h"
 
 namespace {
@@ -344,55 +346,188 @@ std::wstring youtube_mix_url(const std::wstring& video_id)
     return L"https://www.youtube.com/watch?v=" + video_id + L"&list=RD" + video_id;
 }
 
-std::vector<YouTubeEntry> autoplay_continuation_entries(
-    const std::vector<YouTubeEntry>& entries,
-    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit)
+namespace {
+
+std::wstring strip_bracket_segments(const std::wstring& text)
+{
+    std::wstring out;
+    out.reserve(text.size());
+    wchar_t closer = 0;
+    int depth = 0;
+    for (wchar_t c : text) {
+        if (depth == 0) {
+            if (c == L'(') {
+                closer = L')';
+                depth = 1;
+            } else if (c == L'[') {
+                closer = L']';
+                depth = 1;
+            } else if (c == L'{') {
+                closer = L'}';
+                depth = 1;
+            } else {
+                out.push_back(c);
+            }
+            continue;
+        }
+        if (c == L'(' || c == L'[' || c == L'{') {
+            ++depth;
+        } else if (c == closer) {
+            if (--depth == 0)
+                closer = 0;
+        }
+    }
+    return out;
+}
+
+std::wstring normalize_title_key(const std::wstring& title)
+{
+    const std::wstring folded = text_fold_key(strip_bracket_segments(trim_ws(title)));
+    std::wstring key;
+    key.reserve(folded.size());
+    for (wchar_t c : folded) {
+        if ((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c >= 0x80)
+            key.push_back(c);
+    }
+    return key;
+}
+
+std::vector<YouTubeEntry> select_diverse_entries(
+    const std::vector<const YouTubeEntry*>& ordered,
+    const std::unordered_set<std::wstring>& excluded_video_ids,
+    const std::unordered_set<std::wstring>& excluded_song_keys, size_t limit,
+    size_t max_per_artist)
 {
     std::vector<YouTubeEntry> result;
     if (limit == 0)
         return result;
-    std::unordered_set<std::wstring> seen;
-    result.reserve(entries.size());
-    for (const YouTubeEntry& entry : entries) {
-        if (entry.id.empty() || excluded_video_ids.count(entry.id) ||
-            !seen.insert(entry.id).second)
+    std::vector<const YouTubeEntry*> candidates;
+    candidates.reserve(ordered.size());
+    std::unordered_set<std::wstring> candidate_ids;
+    for (const YouTubeEntry* entry : ordered) {
+        if (!entry || entry->id.empty() || excluded_video_ids.count(entry->id))
             continue;
-        result.push_back(entry);
-        // RD mixes can enumerate hundreds of entries; take one batch and
-        // let the chain continue from the last track of that batch.
-        if (result.size() >= limit)
-            break;
+        if (!candidate_ids.insert(entry->id).second)
+            continue;
+        candidates.push_back(entry);
+    }
+    std::unordered_set<std::wstring> seen_songs;
+    std::unordered_map<std::wstring, size_t> per_artist;
+    std::unordered_set<const YouTubeEntry*> accepted;
+    // First pass honors the per-artist cap; the second fills remaining room
+    // when the candidate pool has no other artists, never repeating a song.
+    for (int pass = 0; pass < 2 && result.size() < limit; ++pass) {
+        for (const YouTubeEntry* entry : candidates) {
+            if (result.size() >= limit)
+                break;
+            if (accepted.count(entry))
+                continue;
+            const std::wstring artist = youtube_artist_key(entry->channel);
+            const std::wstring song = youtube_song_key(entry->channel, entry->title);
+            if (!song.empty() &&
+                (excluded_song_keys.count(song) || seen_songs.count(song)))
+                continue;
+            if (pass == 0 && max_per_artist > 0 && !artist.empty()) {
+                const auto it = per_artist.find(artist);
+                if (it != per_artist.end() && it->second >= max_per_artist)
+                    continue;
+            }
+            accepted.insert(entry);
+            if (!song.empty())
+                seen_songs.insert(song);
+            if (!artist.empty())
+                ++per_artist[artist];
+            result.push_back(*entry);
+        }
     }
     return result;
 }
 
-std::vector<YouTubeEntry> youtube_home_entries(
-    const std::vector<std::vector<YouTubeEntry>>& seed_listings,
-    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit)
+} // namespace
+
+std::wstring youtube_artist_key(const std::wstring& channel)
+{
+    std::wstring folded = text_fold_key(trim_ws(channel));
+    while (!folded.empty() && folded.back() == L' ')
+        folded.pop_back();
+    const std::wstring topic = L" - topic";
+    if (folded.size() > topic.size() &&
+        folded.compare(folded.size() - topic.size(), topic.size(), topic) == 0) {
+        folded.erase(folded.size() - topic.size());
+        while (!folded.empty() && folded.back() == L' ')
+            folded.pop_back();
+    }
+    if (folded.size() > 4 && folded.compare(folded.size() - 4, 4, L"vevo") == 0)
+        folded.erase(folded.size() - 4);
+    while (!folded.empty() && folded.back() == L' ')
+        folded.pop_back();
+    if (folded == L"na" || folded == L"unknown")
+        return std::wstring();
+    return folded;
+}
+
+std::wstring youtube_song_key(const std::wstring& artist, const std::wstring& title)
+{
+    const std::wstring title_key = normalize_title_key(title);
+    if (title_key.empty())
+        return std::wstring();
+    const std::wstring artist_key = youtube_artist_key(artist);
+    if (artist_key.empty())
+        return title_key;
+    return artist_key + L"\x1f" + title_key;
+}
+
+std::vector<YouTubeEntry> youtube_interleave_listings(
+    const std::vector<std::vector<YouTubeEntry>>& seed_listings)
 {
     std::vector<YouTubeEntry> result;
-    if (limit == 0)
-        return result;
-    std::unordered_set<std::wstring> seen;
+    size_t total = 0;
+    for (const std::vector<YouTubeEntry>& listing : seed_listings)
+        total += listing.size();
+    result.reserve(total);
     size_t position = 0;
     bool progressed = true;
-    while (result.size() < limit && progressed) {
+    while (progressed) {
         progressed = false;
         for (const std::vector<YouTubeEntry>& listing : seed_listings) {
             if (position >= listing.size())
                 continue;
             progressed = true;
-            const YouTubeEntry& entry = listing[position];
-            if (entry.id.empty() || excluded_video_ids.count(entry.id) ||
-                !seen.insert(entry.id).second)
-                continue;
-            result.push_back(entry);
-            if (result.size() >= limit)
-                break;
+            result.push_back(listing[position]);
         }
         ++position;
     }
     return result;
+}
+
+std::vector<YouTubeEntry> autoplay_continuation_entries(
+    const std::vector<YouTubeEntry>& entries,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit,
+    size_t max_per_artist,
+    const std::unordered_set<std::wstring>& excluded_song_keys)
+{
+    std::vector<const YouTubeEntry*> ordered;
+    ordered.reserve(entries.size());
+    for (const YouTubeEntry& entry : entries)
+        ordered.push_back(&entry);
+    return select_diverse_entries(ordered, excluded_video_ids, excluded_song_keys, limit,
+                                  max_per_artist);
+}
+
+std::vector<YouTubeEntry> youtube_home_entries(
+    const std::vector<std::vector<YouTubeEntry>>& seed_listings,
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit,
+    size_t max_per_artist,
+    const std::unordered_set<std::wstring>& excluded_song_keys)
+{
+    const std::vector<YouTubeEntry> interleaved =
+        youtube_interleave_listings(seed_listings);
+    std::vector<const YouTubeEntry*> ordered;
+    ordered.reserve(interleaved.size());
+    for (const YouTubeEntry& entry : interleaved)
+        ordered.push_back(&entry);
+    return select_diverse_entries(ordered, excluded_video_ids, excluded_song_keys, limit,
+                                  max_per_artist);
 }
 
 bool is_youtube_playlist_thumb_path(const std::wstring& path)

@@ -47,19 +47,38 @@ std::wstring youtube_watch_url(const std::wstring& video_id);
 // Empty when the id is not a valid video id.
 std::wstring youtube_mix_url(const std::wstring& video_id);
 
+// Normalized artist/channel key (case-folded, strips "- Topic" and VEVO
+// suffixes) and song key (normalized artist + title without bracket
+// annotations such as "(Official Video)") used to diversify and dedupe
+// recommendations across uploads of the same song.
+std::wstring youtube_artist_key(const std::wstring& channel);
+std::wstring youtube_song_key(const std::wstring& artist, const std::wstring& title);
+
+// Interleaves seed listings round-robin without filtering (used to merge
+// several auto-generated RD mixes before autoplay filtering).
+std::vector<YouTubeEntry> youtube_interleave_listings(
+    const std::vector<std::vector<YouTubeEntry>>& seed_listings);
+
 // Filters a mix listing down to the autoplay continuation: entries whose
-// video id is not excluded (already queued/playing/discarded), de-duplicated
-// in order and capped at limit entries.
+// video id is not excluded (already queued/playing/discarded) or whose
+// normalized song key is excluded, de-duplicated in order, preferring at
+// most max_per_artist entries per artist/channel in a first pass and filling
+// any remaining room in a second pass. Capped at limit entries.
 std::vector<YouTubeEntry> autoplay_continuation_entries(
     const std::vector<YouTubeEntry>& entries,
-    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20);
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20,
+    size_t max_per_artist = 3,
+    const std::unordered_set<std::wstring>& excluded_song_keys = {});
 
 // Merges several seed listings (RD mixes) into one Home recommendation list:
 // round-robin across listings so every recently played seed contributes,
-// dropping excluded/duplicate/empty ids and capping at limit.
+// dropping excluded/duplicate/empty ids and applying the same artist-diversity
+// and normalized-title dedupe as autoplay_continuation_entries.
 std::vector<YouTubeEntry> youtube_home_entries(
     const std::vector<std::vector<YouTubeEntry>>& seed_listings,
-    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 40);
+    const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 40,
+    size_t max_per_artist = 3,
+    const std::unordered_set<std::wstring>& excluded_song_keys = {});
 
 // Synthetic artwork-cache key for a YouTube Music album/playlist cover
 // (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single

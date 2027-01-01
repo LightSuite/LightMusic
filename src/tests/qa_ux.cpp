@@ -6627,6 +6627,80 @@ void test_area_e()
                to_utf8(ga.autoplay_pending_for_));
     }
 
+    // ---- E6d: diverse autoplay feed + sidebar arrow cursor ----------------
+    {
+        Fixture g;
+        App& ga = g.app;
+        MainWindow& mw = g.mw;
+        ga.settings_.autoplay_youtube = true;
+        Track local_seed;
+        local_seed.path = L"C:\\__lm_render__\\music\\korn_freak.flac";
+        local_seed.title = L"Freak on a Leash";
+        local_seed.artist = L"Korn";
+        local_seed.album = L"Follow the Leader";
+        local_seed.format_ext = L"flac";
+        local_seed.duration_sec = 241.0;
+        ga.queue_.set_items({ local_seed }, 0);
+        ga.update_current_row();
+        auto state = std::make_shared<App::YouTubePendingImport>();
+        state->save = false;
+        state->open_after = false;
+        state->autoplay = true;
+        state->autoplay_key = L"seedid";
+        state->autoplay_for = L"seedvideo";
+        state->autoplay_seed_title = L"Freak on a Leash";
+        state->playlist.title = L"Mix";
+        state->playlist.entries = {
+            yt_entry(L"dupsong0001", L"Freak on a Leash (Official Video)", L"Korn", 240.0),
+            yt_entry(L"rkorn000001", L"Korn A", L"Korn", 100.0),
+            yt_entry(L"rkorn000002", L"Korn B", L"Korn - Topic", 100.0),
+            yt_entry(L"rkorn000003", L"Korn C", L"KornVEVO", 100.0),
+            yt_entry(L"rkorn000004", L"Korn D", L"Korn", 100.0),
+            yt_entry(L"rkorn000005", L"Korn E", L"Korn", 100.0),
+        };
+        for (int i = 0; i < 30; ++i) {
+            const std::wstring artist = L"Other Artist " + std::to_wstring(i);
+            const std::wstring title = L"Other Song " + std::to_wstring(i);
+            state->playlist.entries.push_back(
+                yt_entry((L"rother0000" + std::to_wstring(10 + i)).c_str(), title.c_str(),
+                         artist.c_str(), 120.0));
+        }
+        state->ok = true;
+        state->done = true;
+        ga.autoplay_pending_for_ = L"seedid";
+        ga.youtube_imports_.push_back(state);
+        ga.drain_youtube_imports();
+        int korn_clips = 0;
+        bool has_queue_song = false;
+        bool has_korn_e = false;
+        for (size_t i = 0; i < ga.autoplay_size(); ++i) {
+            const Track* track = ga.autoplay_track(i);
+            if (!track)
+                continue;
+            if (youtube_artist_key(track->artist) == L"korn")
+                ++korn_clips;
+            if (youtube_song_key(track->artist, track->title) ==
+                youtube_song_key(L"Korn", L"Freak on a Leash"))
+                has_queue_song = true;
+            if (track->title == L"Korn E")
+                has_korn_e = true;
+        }
+        qc("E.autoplay_diverse_local_feed",
+           ga.autoplay_size() == 20 && korn_clips == 4 && !has_queue_song && !has_korn_e,
+           "auto=" + std::to_string(ga.autoplay_size()) + " korn=" +
+               std::to_string(korn_clips) + " queued_song=" +
+               std::to_string(has_queue_song) + " korn_e=" + std::to_string(has_korn_e));
+
+        mw.layout();
+        const POINT side_pt = find_sidebar(mw, [](const SidebarHit& h) {
+            return h.kind == SidebarHit::AllTracks;
+        });
+        const bool side_arrow =
+            side_pt.x >= 0 && mw.cursor_for_point(side_pt) == IDC_ARROW;
+        qc("E.sidebar_cursor_arrow", side_arrow,
+           "pt=" + std::to_string(side_pt.x) + "," + std::to_string(side_pt.y));
+    }
+
     // ---- E6c: clicking tracks in the loaded playlist keeps its recs ------
     {
         Fixture f;

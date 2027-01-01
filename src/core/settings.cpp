@@ -764,6 +764,50 @@ std::vector<RecentSearchItem> merge_recent_searches(
     return merged;
 }
 
+namespace {
+
+std::wstring clean_listen_text(const std::wstring& text)
+{
+    std::wstring cleaned;
+    cleaned.reserve(text.size());
+    for (wchar_t ch : text) {
+        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
+            cleaned.push_back(ch);
+    }
+    return trim_ws(cleaned);
+}
+
+std::vector<std::wstring> split_tab_fields(const std::wstring& entry)
+{
+    std::vector<std::wstring> parts;
+    size_t begin = 0;
+    while (true) {
+        const size_t tab = entry.find(L'\t', begin);
+        if (tab == std::wstring::npos) {
+            parts.push_back(entry.substr(begin));
+            break;
+        }
+        parts.push_back(entry.substr(begin, tab - begin));
+        begin = tab + 1;
+    }
+    return parts;
+}
+
+long long parse_history_ts(const std::wstring& part)
+{
+    if (part.empty())
+        return 0;
+    long long value = 0;
+    for (wchar_t ch : part) {
+        if (ch < L'0' || ch > L'9')
+            return 0;
+        value = value * 10 + (ch - L'0');
+    }
+    return value;
+}
+
+} // namespace
+
 std::wstring youtube_listen_id_of(const std::wstring& entry)
 {
     std::wstring id = entry.substr(0, entry.find(L'\t'));
@@ -776,18 +820,58 @@ std::wstring youtube_listen_id_of(const std::wstring& entry)
     return cleaned;
 }
 
+std::wstring youtube_listen_artist_of(const std::wstring& entry)
+{
+    const std::vector<std::wstring> parts = split_tab_fields(entry);
+    return parts.size() >= 3 ? trim_ws(parts[2]) : std::wstring();
+}
+
+std::wstring youtube_listen_title_of(const std::wstring& entry)
+{
+    const std::vector<std::wstring> parts = split_tab_fields(entry);
+    return parts.size() >= 4 ? trim_ws(parts[3]) : std::wstring();
+}
+
+long long youtube_listen_ts_of(const std::wstring& entry)
+{
+    const std::vector<std::wstring> parts = split_tab_fields(entry);
+    return parts.size() >= 2 ? parse_history_ts(parts[1]) : 0;
+}
+
 bool push_youtube_listen_history(std::vector<std::wstring>& list,
-                                 const std::wstring& video_id, long long ts)
+                                 const std::wstring& video_id, long long ts,
+                                 const std::wstring& artist, const std::wstring& title)
 {
     const std::wstring id = youtube_listen_id_of(video_id);
     if (id.empty())
         return false;
-    // Replaying the most recent track keeps its entry (and timestamp).
-    if (!list.empty() && youtube_listen_id_of(list.front()) == id)
+    const std::wstring clean_artist = clean_listen_text(artist);
+    const std::wstring clean_title = clean_listen_text(title);
+    auto format_entry = [&](long long stamp) {
+        std::wstring entry = id;
+        if (stamp > 0 || !clean_artist.empty() || !clean_title.empty()) {
+            entry += L'\t' + std::to_wstring(stamp > 0 ? stamp : 0);
+            if (!clean_artist.empty() || !clean_title.empty())
+                entry += L'\t' + clean_artist + L'\t' + clean_title;
+        }
+        return entry;
+    };
+    // Replaying the most recent track keeps its entry (and timestamp); only
+    // enrich legacy entries missing artist/title without changing the stamp.
+    if (!list.empty() && youtube_listen_id_of(list.front()) == id) {
+        const bool has_meta = !youtube_listen_artist_of(list.front()).empty() &&
+                              !youtube_listen_title_of(list.front()).empty();
+        const bool new_meta = !clean_artist.empty() || !clean_title.empty();
+        if (!has_meta && new_meta) {
+            const long long old_ts = youtube_listen_ts_of(list.front());
+            list.front() = format_entry(old_ts > 0 ? old_ts : ts);
+            return true;
+        }
         return false;
+    }
     std::vector<std::wstring> next;
     next.reserve(std::min(list.size() + 1, kListenHistoryLimit));
-    next.push_back(id + (ts > 0 ? L'\t' + std::to_wstring(ts) : std::wstring()));
+    next.push_back(format_entry(ts));
     for (const std::wstring& entry : list) {
         if (next.size() >= kListenHistoryLimit)
             break;
@@ -802,17 +886,6 @@ bool push_youtube_listen_history(std::vector<std::wstring>& list,
 }
 
 namespace {
-
-std::wstring clean_listen_text(const std::wstring& text)
-{
-    std::wstring cleaned;
-    cleaned.reserve(text.size());
-    for (wchar_t ch : text) {
-        if (ch != L'\t' && ch != L'\r' && ch != L'\n')
-            cleaned.push_back(ch);
-    }
-    return trim_ws(cleaned);
-}
 
 struct ParsedLocalListen {
     std::wstring artist;
@@ -869,6 +942,16 @@ std::wstring local_listen_query_of(const std::wstring& entry)
     if (parsed.artist.empty())
         return parsed.title;
     return parsed.artist + L" " + parsed.title;
+}
+
+std::wstring local_listen_artist_of(const std::wstring& entry)
+{
+    return parse_local_listen(entry).artist;
+}
+
+std::wstring local_listen_title_of(const std::wstring& entry)
+{
+    return parse_local_listen(entry).title;
 }
 
 long long local_listen_ts_of(const std::wstring& entry)

@@ -740,7 +740,8 @@ private:
     void drain_youtube_imports();
     void drain_youtube_home();
     int ensure_youtube_home_playlist();
-    void record_youtube_listened(const std::wstring& video_id);
+    void record_youtube_listened(const std::wstring& video_id, const std::wstring& artist,
+                                 const std::wstring& title);
     void record_local_listened(const Track& track);
     void maybe_start_youtube_home_refresh(bool force = false);
     bool youtube_home_view() const;

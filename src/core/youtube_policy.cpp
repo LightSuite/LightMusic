@@ -425,22 +425,37 @@ int format_rank(const std::wstring& itag)
 
 std::wstring youtube_search_params(bool playlists)
 {
-    return playlists ? L"EgIQAw%3D%3D" : L"EgIQAQ%3D%3D";
+    return playlists ? L"EgeKAQQoADgBahIQAxAEEAkQDhAKEAUQERAQEBU%3D"
+                     : L"EgWKAQIIAWoQEAMQBBAJEAoQBRAREBAQFQ%3D%3D";
 }
+
+namespace {
+
+std::string build_music_context(const std::wstring& client_version,
+                                const std::wstring& visitor_data)
+{
+    const std::wstring version = client_version.empty()
+                                     ? std::wstring(kYtMusicDefaultWebClientVersion)
+                                     : client_version;
+    std::string ctx =
+        "{\"client\":{\"clientName\":\"WEB_REMIX\",\"clientVersion\":\"" +
+        json_escape_utf8(wide_to_utf8(version)) +
+        "\",\"platform\":\"DESKTOP\",\"originalUrl\":\"https://music.youtube.com\"";
+    if (!visitor_data.empty())
+        ctx += ",\"visitorData\":\"" + json_escape_utf8(wide_to_utf8(visitor_data)) + "\"";
+    ctx += ",\"hl\":\"en\",\"gl\":\"US\"},\"request\":{\"useSsl\":true},"
+           "\"user\":{\"lockedSafetyMode\":false}}";
+    return ctx;
+}
+
+} // namespace
 
 std::string build_innertube_search_body(const std::wstring& query, bool playlists,
                                         const std::wstring& continuation,
                                         const std::wstring& client_version,
                                         const std::wstring& visitor_data)
 {
-    const std::wstring version =
-        client_version.empty() ? std::wstring(kYtDefaultWebClientVersion) : client_version;
-    std::string body = "{\"context\":{\"client\":{\"clientName\":\"WEB\",\"clientVersion\":\"" +
-                       json_escape_utf8(wide_to_utf8(version)) +
-                       "\",\"hl\":\"en\",\"gl\":\"US\"";
-    if (!visitor_data.empty())
-        body += ",\"visitorData\":\"" + json_escape_utf8(wide_to_utf8(visitor_data)) + "\"";
-    body += "}},";
+    std::string body = "{\"context\":" + build_music_context(client_version, visitor_data) + ",";
     if (!continuation.empty()) {
         body += "\"continuation\":\"" + json_escape_utf8(wide_to_utf8(continuation)) + "\"}";
     } else {
@@ -448,6 +463,16 @@ std::string build_innertube_search_body(const std::wstring& query, bool playlist
                 json_escape_utf8(wide_to_utf8(youtube_search_params(playlists))) + "\"}";
     }
     return body;
+}
+
+std::string build_innertube_radio_body(const std::wstring& video_id,
+                                       const std::wstring& client_version,
+                                       const std::wstring& visitor_data)
+{
+    return "{\"context\":" + build_music_context(client_version, visitor_data) +
+           ",\"playlistId\":\"" + json_escape_utf8(wide_to_utf8(L"RDAMVM" + video_id)) +
+           "\",\"params\":\"wAEB8gECeAE%3D\",\"enablePersistentPlaylistPanel\":true,"
+           "\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"}";
 }
 
 std::string build_innertube_player_body(const std::wstring& video_id,
@@ -471,9 +496,18 @@ std::wstring build_innertube_headers(const std::wstring& client_version,
                                      const std::wstring& visitor_data, int client_id)
 {
     const std::wstring version =
-        client_version.empty() ? std::wstring(kYtDefaultWebClientVersion) : client_version;
+        client_version.empty()
+            ? std::wstring(client_id == kYtMusicWebClientId ? kYtMusicDefaultWebClientVersion
+                                                            : kYtDefaultWebClientVersion)
+            : client_version;
     std::wstring headers = L"Content-Type: application/json\r\n";
     headers += L"Accept-Language: en-US,en;q=0.9\r\n";
+    if (client_id == kYtMusicWebClientId) {
+        headers += L"Origin: https://music.youtube.com\r\n";
+        headers += L"X-Origin: https://music.youtube.com\r\n";
+        headers += L"Referer: https://music.youtube.com/\r\n";
+        headers += L"Cookie: SOCS=CAISAiAD\r\n";
+    }
     if (!visitor_data.empty())
         headers += L"X-Goog-Visitor-Id: " + visitor_data + L"\r\n";
     headers += L"X-YouTube-Client-Name: " + std::to_wstring(client_id) + L"\r\n";

@@ -84,6 +84,13 @@ void youtube_test_parse_direct_search(const std::wstring& response, bool playlis
                                       std::vector<std::wstring>& titles_out,
                                       std::vector<std::wstring>& channels_out,
                                       std::wstring& token_out);
+// Test seam: parses one YouTube Music radio (next) reply with the production
+// scanner (no network).
+void youtube_test_parse_direct_radio(const std::wstring& response,
+                                     std::vector<YouTubeEntry>& entries_out);
+// Test seam: returns the video id routed to the direct YouTube Music radio
+// path for an RD mix URL (empty when it should use the yt-dlp listing path).
+std::wstring youtube_test_rd_mix_video_id(const std::wstring& url);
 // Test seam: runs only the native visionOS resolver (no yt-dlp fallback).
 bool youtube_test_try_visionos_resolve(const std::wstring& video_id,
                                        YoutubeStreamInfo& info_out,

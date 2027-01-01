@@ -149,12 +149,18 @@ inline constexpr size_t kListenHistoryLimit = 30;
 
 // Records a played YouTube video id at the front of the listening history:
 // tabs/whitespace stripped, empty ids ignored, duplicate moved to the front
-// with a fresh timestamp, capped at kListenHistoryLimit. Returns true when
-// the stored history actually changed.
+// with a fresh timestamp, capped at kListenHistoryLimit. Optional artist/title
+// metadata (new format "<id>\t<ts>\t<artist>\t<title>") drives seed diversity;
+// legacy "<id>\t<ts>" entries still parse. Returns true when the history changed.
 bool push_youtube_listen_history(std::vector<std::wstring>& list,
-                                 const std::wstring& video_id, long long ts);
-// Video id part of a stored listening-history entry.
+                                 const std::wstring& video_id, long long ts,
+                                 const std::wstring& artist = std::wstring(),
+                                 const std::wstring& title = std::wstring());
+// Stored listening-history fields (missing legacy fields are empty/0).
 std::wstring youtube_listen_id_of(const std::wstring& entry);
+std::wstring youtube_listen_artist_of(const std::wstring& entry);
+std::wstring youtube_listen_title_of(const std::wstring& entry);
+long long youtube_listen_ts_of(const std::wstring& entry);
 // Records a played local track (artist/title tags only) at the front of the
 // local listening history, deduped case-insensitively and capped like YouTube.
 bool push_local_listen_history(std::vector<std::wstring>& list,
@@ -162,6 +168,8 @@ bool push_local_listen_history(std::vector<std::wstring>& list,
                                long long ts);
 // YouTube search query ("artist title") for a stored local-history entry.
 std::wstring local_listen_query_of(const std::wstring& entry);
+std::wstring local_listen_artist_of(const std::wstring& entry);
+std::wstring local_listen_title_of(const std::wstring& entry);
 long long local_listen_ts_of(const std::wstring& entry);
 
 // Records a completed search at the front of a history list: tabs/newlines

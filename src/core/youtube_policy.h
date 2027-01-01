@@ -13,23 +13,30 @@
 
 inline constexpr uint64_t kYtClientContextTtlSec = 12ull * 3600ull;
 inline constexpr const wchar_t* kYtDefaultWebClientVersion = L"2.20261226.00.00";
+inline constexpr const wchar_t* kYtMusicDefaultWebClientVersion = L"1.20261006.10.00";
 inline constexpr const wchar_t* kVisionosClientName = L"VISIONOS";
 inline constexpr const wchar_t* kVisionosClientVersion = L"1.02";
 inline constexpr const wchar_t* kVisionosUserAgent =
     L"com.google.visionos.youtube/1.02 (RealityDevice17,1; U; CPU visionOS 26.5 like Mac OS X)";
 inline constexpr int kYtWebClientId = 1;
+inline constexpr int kYtMusicWebClientId = 67;
 inline constexpr int kYtVisionosClientId = 101;
 inline constexpr const wchar_t* kYtDlpPlayerClients = L"default,web_safari";
 inline constexpr const wchar_t* kYtDlpAltPlayerClients = L"web_safari,tv";
 inline constexpr uint64_t kYtDlpMaxAgeSec = 7ull * 24ull * 3600ull;
 
 // ---- InnerTube search -------------------------------------------------
-// Songs filter: EgIQAQ%3D%3D (params "EgIQAQ=="), playlists: EgIQAw%3D%3D.
+// YouTube Music (WEB_REMIX) filters: songs and playlists, matching
+// music.youtube.com search tabs.
 std::wstring youtube_search_params(bool playlists);
 std::string build_innertube_search_body(const std::wstring& query, bool playlists,
                                         const std::wstring& continuation,
                                         const std::wstring& client_version,
                                         const std::wstring& visitor_data);
+// YouTube Music song radio ("RDAMVM<videoId>") next request.
+std::string build_innertube_radio_body(const std::wstring& video_id,
+                                       const std::wstring& client_version,
+                                       const std::wstring& visitor_data);
 std::string build_innertube_player_body(const std::wstring& video_id,
                                         const std::wstring& client_version,
                                         const std::wstring& visitor_data);

@@ -1042,6 +1042,7 @@ struct DirectHit {
     std::wstring title;
     std::wstring channel;
     double duration_sec = 0.0;
+    bool is_video = false;
 };
 
 const wchar_t* kBrowserAgent =
@@ -1248,21 +1249,121 @@ YtClientContext load_yt_client_context(bool force)
     return g_client_ctx;
 }
 
-void invalidate_yt_client_context()
-{
-    std::lock_guard<std::mutex> lock(g_client_ctx_mutex);
-    g_client_ctx.valid = false;
-    const std::wstring cache_path = yt_client_cache_path();
-    if (!cache_path.empty())
-        DeleteFileW(cache_path.c_str());
-}
-
 void invalidate_yt_visitor_only()
 {
     std::lock_guard<std::mutex> lock(g_client_ctx_mutex);
     g_client_ctx.valid = false;
     g_client_ctx.visitor.clear();
     const std::wstring cache_path = yt_client_cache_path();
+    if (!cache_path.empty())
+        DeleteFileW(cache_path.c_str());
+}
+
+// YouTube Music (WEB_REMIX) has its own 1.x client version, distinct from
+// www.youtube.com's 2.x WEB version, so it gets a separate cached context.
+std::mutex g_music_ctx_mutex;
+YtClientContext g_music_ctx;
+
+std::wstring yt_music_client_cache_path()
+{
+    const std::wstring local = local_app_data_dir();
+    if (local.empty())
+        return std::wstring();
+    const std::wstring dir = join_path(local, L"youtube");
+    ensure_dir(dir);
+    return join_path(dir, L"yt_music_client.txt");
+}
+
+YtClientContext load_yt_music_client_context(bool force)
+{
+    const uint64_t now = refusal_now_sec();
+    auto fresh = [&](const YtClientContext& ctx) {
+        return ctx.valid && !ctx.version.empty() &&
+               now <= ctx.fetched_at + kYtClientContextTtlSec;
+    };
+    if (!force) {
+        std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+        if (fresh(g_music_ctx))
+            return g_music_ctx;
+    }
+    const std::wstring cache_path = yt_music_client_cache_path();
+    std::string disk_bytes;
+    const bool have_disk = !cache_path.empty() && lm_read_file_bytes(cache_path, disk_bytes);
+    if (!force && have_disk) {
+        std::wstring version;
+        std::wstring visitor;
+        uint64_t fetched = 0;
+        if (parse_yt_client_context(disk_bytes, now, kYtClientContextTtlSec, version, visitor,
+                                    fetched)) {
+            const YtClientContext from_disk{ version, visitor, fetched, true };
+            std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+            if (fresh(g_music_ctx))
+                return g_music_ctx;
+            g_music_ctx = from_disk;
+            return g_music_ctx;
+        }
+    }
+    // Network scrape runs outside the mutex so search/radio on other threads
+    // are not blocked behind a slow music.youtube.com response.
+    std::string html;
+    int status = 0;
+    std::wstring err;
+    YtClientContext scraped;
+    if (winhttp_request_text(L"GET", L"music.youtube.com", L"/", nullptr,
+                             L"Cookie: SOCS=CAISAiAD\r\nAccept-Language: en-US,en;q=0.9\r\n",
+                             nullptr, std::wstring(), html, status, err,
+                             4u * 1024u * 1024u)) {
+        std::wstring version;
+        std::wstring visitor;
+        if (parse_ytcfg_from_html(utf8_to_wide(html), version, visitor))
+            scraped = YtClientContext{ version, visitor, now, true };
+    }
+    if (scraped.valid) {
+        {
+            std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+            if (!force && fresh(g_music_ctx))
+                return g_music_ctx;
+            g_music_ctx = scraped;
+        }
+        if (!cache_path.empty())
+            write_text_atomic(cache_path,
+                              serialize_yt_client_context(scraped.version, scraped.visitor, now));
+        lm_log(L"ytclient", L"scraped music client context version=" + scraped.version);
+        return scraped;
+    }
+    std::wstring stale_version;
+    std::wstring stale_visitor;
+    if (have_disk) {
+        uint64_t ignored = 0;
+        parse_yt_client_context(disk_bytes, 0, UINT64_MAX, stale_version, stale_visitor, ignored);
+    }
+    if (stale_version.empty())
+        stale_version = kYtMusicDefaultWebClientVersion;
+    const uint64_t backoff_anchor =
+        now > (kYtClientContextTtlSec - 600) ? now - (kYtClientContextTtlSec - 600) : 0;
+    const YtClientContext stale{ stale_version, stale_visitor, backoff_anchor, true };
+    std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+    if (!force && fresh(g_music_ctx))
+        return g_music_ctx;
+    g_music_ctx = stale;
+    return g_music_ctx;
+}
+
+void invalidate_yt_music_client_context()
+{
+    std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+    g_music_ctx.valid = false;
+    const std::wstring cache_path = yt_music_client_cache_path();
+    if (!cache_path.empty())
+        DeleteFileW(cache_path.c_str());
+}
+
+void invalidate_yt_music_visitor_only()
+{
+    std::lock_guard<std::mutex> lock(g_music_ctx_mutex);
+    g_music_ctx.valid = false;
+    g_music_ctx.visitor.clear();
+    const std::wstring cache_path = yt_music_client_cache_path();
     if (!cache_path.empty())
         DeleteFileW(cache_path.c_str());
 }
@@ -1297,6 +1398,7 @@ struct DirectScanner {
     bool playlists = false;
     std::vector<DirectHit> hits;
     std::wstring token;
+    bool radio = false;
 
     bool parse_text_field(bool join_all, std::wstring& out)
     {
@@ -1430,6 +1532,180 @@ struct DirectScanner {
         }
     }
 
+    // YouTube Music search rows: flexColumns[] ->
+    // musicResponsiveListItemFlexColumnRenderer.text.
+    bool parse_flex_columns(std::vector<std::wstring>& columns)
+    {
+        if (!p.consume(L'['))
+            return false;
+        for (;;) {
+            if (p.consume(L']'))
+                return true;
+            wchar_t c = 0;
+            if (!p.peek(c))
+                return false;
+            if (c != L'{') {
+                if (!p.skip_value())
+                    return false;
+            } else {
+                if (!p.consume(L'{'))
+                    return false;
+                std::wstring column;
+                for (;;) {
+                    if (p.consume(L'}'))
+                        break;
+                    std::wstring key;
+                    if (!p.parse_string(key) || !p.consume(L':'))
+                        return false;
+                    if (key == L"musicResponsiveListItemFlexColumnRenderer") {
+                        if (!p.consume(L'{'))
+                            return false;
+                        for (;;) {
+                            if (p.consume(L'}'))
+                                break;
+                            std::wstring inner;
+                            if (!p.parse_string(inner) || !p.consume(L':'))
+                                return false;
+                            if (inner == L"text") {
+                                if (!parse_text_field(true, column))
+                                    return false;
+                            } else if (!p.skip_value()) {
+                                return false;
+                            }
+                            if (p.consume(L','))
+                                continue;
+                            if (p.consume(L'}'))
+                                break;
+                            return false;
+                        }
+                    } else if (!p.skip_value()) {
+                        return false;
+                    }
+                    if (p.consume(L','))
+                        continue;
+                    if (p.consume(L'}'))
+                        break;
+                    return false;
+                }
+                columns.push_back(std::move(column));
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L']'))
+                return true;
+            return false;
+        }
+    }
+
+    bool scan_music_ids(std::wstring& browse, std::wstring& video, int depth)
+    {
+        if (depth > 80)
+            return p.skip_value();
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c == L'{') {
+            if (!p.consume(L'{'))
+                return false;
+            for (;;) {
+                if (p.consume(L'}'))
+                    return true;
+                std::wstring key;
+                if (!p.parse_string(key) || !p.consume(L':'))
+                    return false;
+                if (key == L"browseId" && browse.empty()) {
+                    if (!p.parse_string(browse))
+                        return false;
+                } else if (key == L"videoId" && video.empty()) {
+                    if (!p.parse_string(video))
+                        return false;
+                } else if (!scan_music_ids(browse, video, depth + 1)) {
+                    return false;
+                }
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L'}'))
+                    return true;
+                return false;
+            }
+        }
+        if (c == L'[') {
+            if (!p.consume(L'['))
+                return false;
+            for (;;) {
+                if (p.consume(L']'))
+                    return true;
+                if (!scan_music_ids(browse, video, depth + 1))
+                    return false;
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L']'))
+                    return true;
+                return false;
+            }
+        }
+        return p.skip_value();
+    }
+
+    bool parse_music_row(DirectHit& hit)
+    {
+        if (!p.consume(L'{'))
+            return false;
+        std::vector<std::wstring> columns;
+        std::wstring browse;
+        std::wstring video;
+        for (;;) {
+            if (p.consume(L'}'))
+                break;
+            std::wstring key;
+            if (!p.parse_string(key) || !p.consume(L':'))
+                return false;
+            if (key == L"flexColumns") {
+                if (!parse_flex_columns(columns))
+                    return false;
+            } else if (key == L"playlistItemData" || key == L"navigationEndpoint") {
+                if (!scan_music_ids(browse, video, 0))
+                    return false;
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L'}'))
+                break;
+            return false;
+        }
+        if (playlists) {
+            if (browse.size() > 2 && browse.compare(0, 2, L"VL") == 0)
+                hit.id = browse.substr(2);
+        } else {
+            hit.id = video;
+        }
+        if (!columns.empty())
+            hit.title = columns[0];
+        if (columns.size() > 1) {
+            const std::wstring& meta = columns[1];
+            std::vector<std::wstring> parts;
+            size_t start = 0;
+            for (;;) {
+                const size_t bullet = meta.find(L'\u2022', start);
+                parts.push_back(trim_ws(meta.substr(
+                    start, bullet == std::wstring::npos ? std::wstring::npos : bullet - start)));
+                if (bullet == std::wstring::npos)
+                    break;
+                start = bullet + 1;
+            }
+            if (!parts.empty())
+                hit.channel = parts[0];
+            if (parts.size() >= 2) {
+                const std::wstring& tail = parts.back();
+                if (tail.find(L':') != std::wstring::npos)
+                    hit.duration_sec = parse_length_text(tail);
+            }
+        }
+        return true;
+    }
+
     // Walk a lockupViewModel subtree collecting playlist contentId, title
     // (lockupMetadataViewModel.title) and first metadata row channel.
     bool scan_lockup_value(DirectHit& hit, bool in_metadata, int depth)
@@ -1494,6 +1770,57 @@ struct DirectScanner {
         return scan_lockup_value(hit, false, 0);
     }
 
+    bool scan_video_flag(bool& is_video, int depth)
+    {
+        if (depth > 80)
+            return p.skip_value();
+        wchar_t c = 0;
+        if (!p.peek(c))
+            return false;
+        if (c == L'{') {
+            if (!p.consume(L'{'))
+                return false;
+            for (;;) {
+                if (p.consume(L'}'))
+                    return true;
+                std::wstring key;
+                if (!p.parse_string(key) || !p.consume(L':'))
+                    return false;
+                if (key == L"musicVideoType") {
+                    std::wstring value;
+                    if (!p.parse_string(value))
+                        return false;
+                    if (value == L"MUSIC_VIDEO_TYPE_OMV" || value == L"MUSIC_VIDEO_TYPE_UGC" ||
+                        value == L"MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC")
+                        is_video = true;
+                } else if (!scan_video_flag(is_video, depth + 1)) {
+                    return false;
+                }
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L'}'))
+                    return true;
+                return false;
+            }
+        }
+        if (c == L'[') {
+            if (!p.consume(L'['))
+                return false;
+            for (;;) {
+                if (p.consume(L']'))
+                    return true;
+                if (!scan_video_flag(is_video, depth + 1))
+                    return false;
+                if (p.consume(L','))
+                    continue;
+                if (p.consume(L']'))
+                    return true;
+                return false;
+            }
+        }
+        return p.skip_value();
+    }
+
     bool parse_renderer(DirectHit& hit)
     {
         if (!p.consume(L'{'))
@@ -1504,13 +1831,21 @@ struct DirectScanner {
             std::wstring key;
             if (!p.parse_string(key) || !p.consume(L':'))
                 return false;
-            if (key == L"videoId" || key == L"playlistId") {
+            if (key == L"videoId") {
                 if (!p.parse_string(hit.id))
                     return false;
+            } else if (key == L"playlistId") {
+                if (hit.id.empty()) {
+                    if (!p.parse_string(hit.id))
+                        return false;
+                } else if (!p.skip_value()) {
+                    return false;
+                }
             } else if (key == L"title") {
                 if (!parse_text_field(true, hit.title))
                     return false;
-            } else if (key == L"ownerText") {
+            } else if (key == L"ownerText" || key == L"longBylineText" ||
+                       key == L"shortBylineText") {
                 if (!parse_text_field(false, hit.channel))
                     return false;
             } else if (key == L"lengthText") {
@@ -1518,6 +1853,53 @@ struct DirectScanner {
                 if (!parse_text_field(true, len))
                     return false;
                 hit.duration_sec = parse_length_text(len);
+            } else if (key == L"navigationEndpoint") {
+                if (!scan_video_flag(hit.is_video, 0))
+                    return false;
+            } else if (!p.skip_value()) {
+                return false;
+            }
+            if (p.consume(L','))
+                continue;
+            if (p.consume(L'}'))
+                return true;
+            return false;
+        }
+    }
+
+    // Radio queue items may wrap the primary entry with a counterpart (the
+    // music-video version). Read only primaryRenderer, as the web player does.
+    bool parse_radio_wrapper(DirectHit& hit)
+    {
+        if (!p.consume(L'{'))
+            return false;
+        for (;;) {
+            if (p.consume(L'}'))
+                return true;
+            std::wstring key;
+            if (!p.parse_string(key) || !p.consume(L':'))
+                return false;
+            if (key == L"primaryRenderer") {
+                if (!p.consume(L'{'))
+                    return false;
+                for (;;) {
+                    if (p.consume(L'}'))
+                        break;
+                    std::wstring inner;
+                    if (!p.parse_string(inner) || !p.consume(L':'))
+                        return false;
+                    if (inner == L"playlistPanelVideoRenderer") {
+                        if (!parse_renderer(hit))
+                            return false;
+                    } else if (!p.skip_value()) {
+                        return false;
+                    }
+                    if (p.consume(L','))
+                        continue;
+                    if (p.consume(L'}'))
+                        break;
+                    return false;
+                }
             } else if (!p.skip_value()) {
                 return false;
             }
@@ -1619,6 +2001,26 @@ struct DirectScanner {
                         return false;
                     if (!hit.id.empty())
                         hits.push_back(std::move(hit));
+                } else if (!radio && key == L"musicResponsiveListItemRenderer") {
+                    // YouTube Music search rows (songs and playlists).
+                    DirectHit hit;
+                    if (!parse_music_row(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
+                } else if (radio && key == L"playlistPanelVideoWrapperRenderer") {
+                    DirectHit hit;
+                    if (!parse_radio_wrapper(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
+                } else if (radio && key == L"playlistPanelVideoRenderer") {
+                    // YouTube Music radio/queue rows.
+                    DirectHit hit;
+                    if (!parse_renderer(hit))
+                        return false;
+                    if (!hit.id.empty())
+                        hits.push_back(std::move(hit));
                 } else if (!scan_value(depth + 1)) {
                     return false;
                 }
@@ -1659,8 +2061,7 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
     const size_t n = endpoints.size();
     const size_t max_attempts = std::min<size_t>(n, 4) + 1; // + fresh-visitor retry
     size_t cursor = n > 0 ? g_egress_index.load() % n : 0;
-    const std::wstring path =
-        L"/youtubei/v1/search?key=AIzaSyAO_FJ2SlqU8Q4STEHLGCilw_Y9_11qcW8";
+    const std::wstring path = L"/youtubei/v1/search?prettyPrint=false";
     size_t ran = 0;
     bool any_attempt = false;
     bool fresh_visitor_retried = false;
@@ -1698,16 +2099,16 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
             }
             proxy_url = local.url();
         }
-        const YtClientContext ctx = load_yt_client_context(false);
+        const YtClientContext ctx = load_yt_music_client_context(false);
         const std::string body = build_innertube_search_body(query, playlists, token_in,
                                                             ctx.version, ctx.visitor);
         const std::wstring headers =
-            build_innertube_headers(ctx.version, ctx.visitor, kYtWebClientId);
+            build_innertube_headers(ctx.version, ctx.visitor, kYtMusicWebClientId);
         std::string response;
         int status = 0;
         std::wstring req_err;
         const bool http_ok = winhttp_post_text(
-            L"www.youtube.com", path.c_str(), headers, body, proxy_url, nullptr, response,
+            L"music.youtube.com", path.c_str(), headers, body, proxy_url, nullptr, response,
             status, req_err);
         if (http_ok) {
             const std::wstring wide = utf8_to_wide(response);
@@ -1717,10 +2118,10 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
                 // IDs are the usual cause of a sudden web botgate.
                 if (!ctx.visitor.empty() && !fresh_visitor_retried) {
                     fresh_visitor_retried = true;
-                    invalidate_yt_visitor_only();
+                    invalidate_yt_music_visitor_only();
                     lm_log(L"egress", L"direct search bot check; refreshing visitorData");
                 } else {
-                    invalidate_yt_client_context();
+                    invalidate_yt_music_client_context();
                 }
                 if (n > 0)
                     egress_mark_failure(endpoint, true);
@@ -1728,7 +2129,7 @@ bool direct_youtube_search(const std::wstring& query, bool playlists,
                 continue;
             }
             jsonmini::JsonParser parser(wide);
-            DirectScanner scanner{ parser, playlists, {}, L"" };
+            DirectScanner scanner{ parser, playlists, {}, L"", false };
             if (scanner.scan_value(0)) {
                 if (!scanner.hits.empty()) {
                     hits = std::move(scanner.hits);
@@ -2244,6 +2645,162 @@ std::wstring find_cached_youtube_file(const std::wstring& video_id)
     return std::wstring();
 }
 
+namespace {
+
+std::wstring rd_mix_video_id(const std::wstring& url)
+{
+    const std::wstring www = L"https://www.youtube.com/watch?";
+    const std::wstring music = L"https://music.youtube.com/watch?";
+    size_t query = std::wstring::npos;
+    if (url.compare(0, www.size(), www) == 0)
+        query = www.size();
+    else if (url.compare(0, music.size(), music) == 0)
+        query = music.size();
+    if (query == std::wstring::npos)
+        return std::wstring();
+    std::wstring video;
+    std::wstring list;
+    while (query < url.size()) {
+        const size_t amp = url.find(L'&', query);
+        const std::wstring part =
+            url.substr(query, amp == std::wstring::npos ? std::wstring::npos : amp - query);
+        if (part.compare(0, 2, L"v=") == 0)
+            video = part.substr(2);
+        else if (part.compare(0, 7, L"list=RD") == 0)
+            list = part.substr(7);
+        if (amp == std::wstring::npos)
+            break;
+        query = amp + 1;
+    }
+    if (video.size() < 6 || video.size() > 24 || list != video)
+        return std::wstring();
+    for (wchar_t c : video) {
+        const bool ok = (c >= L'A' && c <= L'Z') || (c >= L'a' && c <= L'z') ||
+                        (c >= L'0' && c <= L'9') || c == L'-' || c == L'_';
+        if (!ok)
+            return std::wstring();
+    }
+    return video;
+}
+
+bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_out,
+                              std::vector<YouTubeEntry>& entries_out,
+                              std::wstring& error_out, int limit)
+{
+    const std::wstring path = L"/youtubei/v1/next?prettyPrint=false";
+    const std::vector<EgressEndpoint> endpoints = load_endpoints();
+    const size_t n = endpoints.size();
+    const size_t max_attempts = std::min<size_t>(n, 4) + 1;
+    size_t cursor = n > 0 ? g_egress_index.load() % n : 0;
+    size_t ran = 0;
+    bool fresh_visitor_retried = false;
+    std::wstring last_error;
+    while (ran < max_attempts) {
+        EgressEndpoint endpoint;
+        if (n > 0) {
+            uint64_t remaining_ms = 0;
+            const size_t idx = egress_select(endpoints, cursor, remaining_ms);
+            if (idx >= n) {
+                if (last_error.empty()) {
+                    const unsigned long long secs = std::max<unsigned long long>(
+                        1, (remaining_ms + 999) / 1000);
+                    error_out = L"YouTube: all egress routes are cooling down (retry in " +
+                                std::to_wstring(secs) + L"s).";
+                }
+                break;
+            }
+            g_egress_index.store(idx);
+            endpoint = endpoints[idx];
+            cursor = (idx + 1) % n;
+        }
+        ++ran;
+        LocalEgressProxy local;
+        std::wstring proxy_url;
+        if (endpoint.is_proxy) {
+            proxy_url = endpoint.value;
+        } else if (!endpoint.value.empty()) {
+            if (!local.start(endpoint.value)) {
+                last_error = L"YouTube: could not start the local egress proxy.";
+                continue;
+            }
+            proxy_url = local.url();
+        }
+        const YtClientContext ctx = load_yt_music_client_context(fresh_visitor_retried);
+        const std::string body =
+            build_innertube_radio_body(video_id, ctx.version, ctx.visitor);
+        const std::wstring headers =
+            build_innertube_headers(ctx.version, ctx.visitor, kYtMusicWebClientId);
+        std::string response;
+        int status = 0;
+        std::wstring req_err;
+        if (!winhttp_post_text(L"music.youtube.com", path.c_str(), headers, body, proxy_url,
+                               nullptr, response, status, req_err)) {
+            last_error = req_err.empty() ? L"YouTube: radio request failed." : req_err;
+            if (n > 0 && (status == 0 || status == 403 || status == 429 || status >= 500))
+                egress_mark_failure(endpoint, status == 403 || status == 429);
+            if (n > 0 && (status == 0 || status == 403 || status == 429 || status >= 500))
+                continue;
+            break;
+        }
+        const std::wstring wide = utf8_to_wide(response);
+        if (classify_youtube_error(wide) == YoutubeErrorKind::BotCheck) {
+            if (!ctx.visitor.empty() && !fresh_visitor_retried) {
+                fresh_visitor_retried = true;
+                invalidate_yt_music_visitor_only();
+            } else {
+                invalidate_yt_music_client_context();
+            }
+            if (n > 0)
+                egress_mark_failure(endpoint, true);
+            last_error = L"YouTube: Sign in to confirm you're not a bot.";
+            continue;
+        }
+        jsonmini::JsonParser parser(wide);
+        DirectScanner scanner{ parser, false, {}, L"", true };
+        if (!scanner.scan_value(0) || scanner.hits.empty()) {
+            error_out = L"YouTube: could not parse radio.";
+            return false;
+        }
+        std::vector<YouTubeEntry> songs;
+        std::vector<YouTubeEntry> videos;
+        std::unordered_set<std::wstring> seen_ids;
+        songs.reserve(scanner.hits.size());
+        for (const DirectHit& hit : scanner.hits) {
+            if (hit.id.empty() || !seen_ids.insert(hit.id).second)
+                continue;
+            YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec };
+            if (hit.is_video)
+                videos.push_back(std::move(entry));
+            else
+                songs.push_back(std::move(entry));
+        }
+        std::vector<YouTubeEntry> entries =
+            songs.empty() ? std::move(videos) : std::move(songs);
+        const size_t min_needed =
+            static_cast<size_t>(std::min(limit > 0 ? limit : 50, 40));
+        if (entries.size() < min_needed) {
+            error_out = L"YouTube: radio listing too short.";
+            return false;
+        }
+        if (limit > 0 && entries.size() > static_cast<size_t>(limit))
+            entries.resize(static_cast<size_t>(limit));
+        if (n > 0)
+            egress_mark_success(endpoint);
+        entries_out = std::move(entries);
+        title_out = L"Mix";
+        return true;
+    }
+    error_out = last_error.empty() ? L"YouTube: radio request failed." : last_error;
+    return false;
+}
+
+} // namespace
+
+std::wstring youtube_test_rd_mix_video_id(const std::wstring& url)
+{
+    return rd_mix_video_id(url);
+}
+
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out, std::wstring& error_out,
                            int playlist_limit)
@@ -2251,6 +2808,18 @@ bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
     title_out.clear();
     entries_out.clear();
     error_out.clear();
+    const std::wstring radio_id = rd_mix_video_id(url);
+    if (!radio_id.empty()) {
+        std::wstring radio_err;
+        if (fetch_music_radio_direct(radio_id, title_out, entries_out, radio_err,
+                                     playlist_limit))
+            return true;
+        lm_log(L"youtube", L"music radio direct failed id=" + radio_id + L" err=" +
+                               radio_err);
+        title_out.clear();
+        entries_out.clear();
+        error_out.clear();
+    }
     const std::wstring exe = ensure_ytdlp(error_out);
     if (exe.empty())
         return false;
@@ -2341,6 +2910,26 @@ void youtube_test_parse_direct_search(const std::wstring& response, bool playlis
         channels_out.push_back(hit.channel);
     }
     token_out = scanner.token;
+}
+
+void youtube_test_parse_direct_radio(const std::wstring& response,
+                                     std::vector<YouTubeEntry>& entries_out)
+{
+    entries_out.clear();
+    jsonmini::JsonParser parser(response);
+    DirectScanner scanner{ parser, false, {}, L"", true };
+    if (!scanner.scan_value(0))
+        return;
+    std::vector<YouTubeEntry> songs;
+    std::vector<YouTubeEntry> videos;
+    for (const DirectHit& hit : scanner.hits) {
+        YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec };
+        if (hit.is_video)
+            videos.push_back(std::move(entry));
+        else
+            songs.push_back(std::move(entry));
+    }
+    entries_out = songs.empty() ? std::move(videos) : std::move(songs);
 }
 
 bool search_youtube_songs(const std::wstring& query,
