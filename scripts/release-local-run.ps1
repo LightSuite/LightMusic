@@ -37,8 +37,11 @@ if (-not (Test-Path $ReleaseScript)) { throw "Release script missing: $ReleaseSc
 if (-not (Test-Path $BuildExe)) { throw "Production build output missing: $BuildExe" }
 
 $InstallScript = Join-Path $Root 'scripts\install-local.ps1'
-$InstallArgs = if ($NoLaunch) { @('-NoRelaunch', '-TimeoutSeconds', "$TimeoutSeconds") } else { @('-TimeoutSeconds', "$TimeoutSeconds") }
-& $InstallScript @InstallArgs
+if ($NoLaunch) {
+    & $InstallScript -NoRelaunch -TimeoutSeconds $TimeoutSeconds
+} else {
+    & $InstallScript -TimeoutSeconds $TimeoutSeconds
+}
 $ExpectedHash = (Get-FileHash $BuildExe -Algorithm SHA256).Hash
 $Deadline = (Get-Date).AddSeconds($TimeoutSeconds)
 $InstalledHash = ''

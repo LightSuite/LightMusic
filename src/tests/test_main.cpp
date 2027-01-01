@@ -8,6 +8,7 @@ int run_main_render(const std::wstring& out_dir, bool full);
 int run_clicks_qa(const std::wstring& out_dir);
 int run_ux_qa(const std::wstring& out_dir);
 int run_dialogs_render(const std::wstring& out_dir, bool full);
+void run_options_layout_tests();
 
 int main(int argc, char** argv)
 {
@@ -55,12 +56,13 @@ int main(int argc, char** argv)
     run_audio_tests();
     run_youtube_tests();
     run_radio_search_tests();
-    run_assoc_hash_tests();
+    run_shell_tests();
     run_cue_tests();
     run_track_list_tests();
     run_playlist_scroll_tests();
     run_update_tests();
     run_profile_tests();
+    run_options_layout_tests();
 
     if (g_test_failures != 0) {
         std::printf("TEST_FAILED %d/%d checks failed\n", g_test_failures, g_test_checks);

@@ -11098,6 +11098,12 @@ void App::open_external_paths(const std::vector<std::wstring>& paths)
     start_track_import(0, -1, paths);
 }
 
+void App::enqueue_external_paths(const std::vector<std::wstring>& paths)
+{
+    // Shell "Add to LightMusic queue": append without interrupting playback.
+    start_track_import(1, -1, paths);
+}
+
 void App::on_files_dropped(const DropTarget& target,
                            const std::vector<std::wstring>& folders,
                            const std::vector<std::wstring>& files)

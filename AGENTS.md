@@ -20,7 +20,14 @@ Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in 
 - `src/platform/`: atomic `storage`, `playlist_store`, `session_store`, `artwork_cache`,
   decoders (`decoder.cpp` factory: MF/stb_vorbis/Opus/AIFF/FFmpeg only for googlevideo),
   `player`, `lightapo_bridge` (read-only), `lightlink`, `youtube_*` (yt-dlp), `radio_browser`,
-  `assoc_hash`, `shell_integration`, `action_log`.
+  `assoc_registry` (supported association claims; never writes protected UserChoice hashes),
+  `shell_settings` (HKCU shell options + sparse package register/deregister),
+  `shell_integration`, `action_log`.
+- `src/shell/`: `lmshellext.cpp` (`IExplorerCommand` launcher only, CLSID
+  `{6F3C2A7E-8B41-4D5A-9C72-1E5B8D4F2A63}`, package `LightMusic.ShellExtension`);
+  `resources/shellext/AppxManifest.xml` + `scripts/make-identity.ps1` build the sparse
+  identity package (`build/lmshellext.dll`, `build/LightMusic.identity.msix`,
+  `build/lm-sign.cer`) that setup/runtime deploy next to the exe.
 - `src/ui/`: `main_window.cpp`, `track_list`, `source_sidebar`, `playlist_sidebar`,
   `tray_panel`, `transport`, `options_dialog`, `dialog_component`, `playlist_picker/prompt`,
   `text`, `gfx`, `ui_style.h`, `theme`, `row_paint.h`; layout/relayout is single geometry source;
@@ -43,7 +50,10 @@ Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in 
 - Build/tests: `scripts\build.bat` (builds third-party + incremental + `build\LightMusic-tests.exe`;
   `skip-tests` skips tests; prints `BUILD_OK`, tests print `TEST_OK <n> checks`).
 - Build guard: fails if `build\LightMusic.exe` is running (installed/DEV copies do not block).
-  Outputs `build\LightMusic.exe`, `LightMusic-DEV.exe`, `LightMusicSetup.exe`.
+  Outputs `build\LightMusic.exe`, `LightMusic-DEV.exe`, `LightMusicSetup.exe`,
+  `lmshellext.dll`, `LightMusic.identity.msix`, `lm-sign.cer`.
+- Shell harness: `powershell -File scripts\test_shell.ps1` drives `build\lmshellext.dll`
+  directly (no Explorer, no registry writes) and prints `SHELLTEST_OK`.
 - `build\LightMusic-tests.exe` modes (all require `out_dir` as second arg):
   - `--render-main <dir> [all]`, `--render-dialogs <dir> [all]`, `--render-tray <dir> [all]`
     (default 1 variant light-96; `all` = light/dark × 96/144).
@@ -92,7 +102,6 @@ Known visual gaps (seen in screenshots; some captures were mid-edit: confirm in 
   `src\app.manifest` and `src\setup\setup.manifest` to `<version>.0` and kills `LightMusic`
   processes; local release/install/relaunch is part of the global delivery rule, full
   release/tag/push requires explicit approval; tag must match `v<version>`.
-- UI changes: update a render/qa case and report visual verification honestly ("not visually
-  verified" if not reviewed); four variants `all` only at pre-release/visual gate.
+- UI changes: update a render/qa case, inspect the captures, and report visual verification honestly (state what remains unverified); four variants `all` only at pre-release/visual gate.
 - `docs\qa-coverage.md` is the coverage inventory; `docs\agents\memory.md` is floating
   memory; `docs\playbook.md` holds dated lessons; `docs\pending.md` holds open gaps.

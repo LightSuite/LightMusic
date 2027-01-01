@@ -6,9 +6,11 @@
 #include <vector>
 
 // Per-user shell integration (HKCU + known folders only, never admin):
-// Start Menu / Desktop shortcuts and Open-with / default-app file associations.
-// Everything is opt-in via the Options dialog (or reconciled silently at
-// startup when the persisted toggle is already on).
+// Start Menu / Desktop shortcuts and supported file-association claims.
+// Associations never write hash-protected UserChoice/UserChoiceLatest keys;
+// when Windows keeps another app as the effective default, the user confirms
+// in Settings > Default apps. Everything is opt-in via the Options dialog (or
+// the installer's first-launch seed flag).
 
 namespace shell_integration {
 
@@ -17,8 +19,9 @@ struct ExtToggle {
     bool on = false;
 };
 
-// True when the effective Windows default handler for ext (e.g. L".mp3") is
-// LightMusic (queried through Windows, not just our "Open with" registration).
+// True when ext is claimed by us (HKCU Classes default) or the effective
+// Windows default handler resolves to LightMusic (UserChoiceLatest ->
+// UserChoice -> HKCU Classes -> HKCR).
 bool ext_associated_with_us(const wchar_t* ext);
 
 // Associates (on=true) or releases (on=false) one extension for the current
@@ -26,14 +29,18 @@ bool ext_associated_with_us(const wchar_t* ext);
 bool set_ext_association(const wchar_t* ext, bool on);
 
 // Applies a batch of association changes with ONE registration refresh (only
-// changed registry values are written), ONE assoc_hash::apply_defaults_batch
-// (one context/verification pass), backup of each extension's previous
-// effective ProgID in %APPDATA%\LightMusic\assoc-backup.ini (first change
-// only) and ONE SHChangeNotify at the end. Disabling restores the saved
-// previous handler when one was recorded. Returns the resulting effective
-// state per requested extension (in the same order). DEV mode is a no-op
-// that reports the live state.
-std::vector<bool> apply_associations(const std::vector<ExtToggle>& changes);
+// changed registry values are written), claims through lm::assocreg (never
+// forging UserChoice), backup of each extension's previous effective ProgID in
+// %APPDATA%\LightMusic\assoc-backup.ini (first change only) and ONE
+// non-blocking SHChangeNotify at the end. Disabling restores the saved
+// previous handler when one was recorded (or writes an empty shadow when
+// HKLM claims the extension for us). Returns the resulting claimed/effective
+// state per requested extension (same order). DEV mode is a no-op that reports
+// the live state. When Windows keeps another effective default after enabling,
+// *needs_confirmation is set; with interactive=true and a changed batch the
+// Windows Default apps page for LightMusic is opened once.
+std::vector<bool> apply_associations(const std::vector<ExtToggle>& changes, bool interactive = false,
+                                     bool* needs_confirmation = nullptr);
 
 // Rewrites the per-user candidate registration (Applications\<exe>,
 // RegisteredApplications capabilities, ProgIDs, OpenWithProgids) for all
@@ -41,14 +48,10 @@ std::vector<bool> apply_associations(const std::vector<ExtToggle>& changes);
 // Values that already match are not rewritten.
 void ensure_openwith_registration();
 
-// First-launch-after-install seeding: associates every supported format
-// with LightMusic for the current user in one batch.
+// First-launch-after-install seeding: claims every supported format with
+// LightMusic for the current user in one batch (opens Default apps once when
+// Windows keeps another default).
 void seed_file_associations();
-
-// Fallback when the direct registry write is refused by a future Windows
-// hash scheme: opens the system "Select a default app" picker for ext on a
-// worker thread and posts notify_msg to notify_hwnd when it closes.
-void open_default_app_picker_async(HWND notify_hwnd, UINT notify_msg, const wchar_t* ext);
 
 // True when the .lnk in the Start Menu (start_menu=true) or on the Desktop
 // exists and points at the current exe.

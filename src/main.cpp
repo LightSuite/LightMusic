@@ -12,6 +12,7 @@
 
 #include "platform/action_log.h"
 #include "platform/util.h"
+#include "core/launch_args.h"
 #include "app.h"
 #include "main_window.h"
 #include "text.h"
@@ -85,22 +86,28 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     bool start_minimized = false;
     bool start_silent = false;
     bool dev_mode = exe_name_is_dev();
+    bool forward_enqueue = false;
     std::vector<std::wstring> open_paths;
     int argc = 0;
     LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
     if (argv) {
-        for (int i = 1; i < argc; ++i) {
-            if (wcscmp(argv[i], L"--minimized") == 0 || wcscmp(argv[i], L"--tray") == 0) {
-                start_minimized = true;
-            } else if (wcscmp(argv[i], L"--silent") == 0) {
-                start_silent = true;
-            } else if (wcscmp(argv[i], L"--dev") == 0) {
-                dev_mode = true;
-            } else if (argv[i][0] != L'-') {
-                open_paths.emplace_back(argv[i]);
+        std::vector<std::wstring> raw;
+        raw.reserve(argc > 1 ? static_cast<size_t>(argc - 1) : 0);
+        for (int i = 1; i < argc; ++i)
+            raw.emplace_back(argv[i]);
+        LocalFree(argv);
+        lm::launch::Args parsed = lm::launch::parse_args(raw, dev_mode);
+        start_minimized = parsed.start_minimized;
+        start_silent = parsed.start_silent;
+        dev_mode = parsed.dev_mode;
+        forward_enqueue = parsed.mode == lm::launch::Mode::Enqueue;
+        open_paths = parsed.paths;
+        if (!parsed.list_path.empty()) {
+            std::vector<std::wstring> listed;
+            if (lm::launch::read_path_list_file(parsed.list_path, listed)) {
+                open_paths.insert(open_paths.end(), listed.begin(), listed.end());
             }
         }
-        LocalFree(argv);
     }
     // Dev mode must be known before any data path, identity or window-class
     // lookup: it swaps in isolated folders/names so a DEV instance can run
@@ -170,12 +177,15 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         if (existing && !open_paths.empty()) {
             // Forward the paths to the running instance (WM_COPYDATA):
             // header {magic, count} followed by NUL-separated wide paths.
+            // The magic selects play vs enqueue mode.
+            const UINT_PTR mode_magic = forward_enqueue ? kLightMusicEnqueuePathsMagic
+                                                        : kLightMusicOpenPathsMagic;
             struct Payload {
                 DWORD magic;
                 DWORD count;
             };
             std::vector<wchar_t> buffer;
-            Payload header{ static_cast<DWORD>(kLightMusicOpenPathsMagic),
+            Payload header{ static_cast<DWORD>(mode_magic),
                             static_cast<DWORD>(open_paths.size()) };
             const wchar_t* header_ptr = reinterpret_cast<const wchar_t*>(&header);
             buffer.insert(buffer.end(), header_ptr, header_ptr + sizeof(header) / sizeof(wchar_t));
@@ -185,7 +195,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
             }
             buffer.push_back(L'\0');
             COPYDATASTRUCT cds{};
-            cds.dwData = kLightMusicOpenPathsMagic;
+            cds.dwData = mode_magic;
             cds.cbData = static_cast<DWORD>(buffer.size() * sizeof(wchar_t));
             cds.lpData = buffer.data();
             LRESULT result = 0;
@@ -214,8 +224,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         lm_startup_mark(L"text_init done, App::init next");
         if (app.init(instance, start_minimized, start_silent)) {
             lm_startup_mark(L"App::init returned, entering message loop");
-            if (!open_paths.empty())
-                app.open_external_paths(open_paths);
+            if (!open_paths.empty()) {
+                if (forward_enqueue)
+                    app.enqueue_external_paths(open_paths);
+                else
+                    app.open_external_paths(open_paths);
+            }
             MSG msg{};
             while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
                 TranslateMessage(&msg);

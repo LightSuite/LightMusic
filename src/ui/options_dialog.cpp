@@ -25,6 +25,7 @@
 #include "dialog_chrome.h"
 #include "gfx.h"
 #include "platform/profile_store.h"
+#include "platform/shell_settings.h"
 #include "platform/update_client.h"
 #include "platform/util.h"
 #include "shell_integration.h"
@@ -43,7 +44,9 @@ const wchar_t* options_class()
 constexpr UINT kAssocRefreshMessage = WM_APP + 41;
 constexpr UINT kUpdateNotifyMessage = WM_APP + 42;
 constexpr UINT kProfileNotifyMessage = WM_APP + 43;
+constexpr UINT kShellNotifyMessage = WM_APP + 44;
 constexpr UINT_PTR kProfileTimerId = 9;
+constexpr UINT_PTR kProfileStatusTimerId = 10;
 constexpr int kAssocCount = lm::assoc::kCount;
 const auto& kAssocExts = lm::assoc::kExts;
 
@@ -67,6 +70,8 @@ enum RowId {
     R_CUE_REPLACE,
     R_CUE_ADD,
     R_CUE_IGNORE,
+    R_SHELL_INTEGRATE,
+    R_SHELL_ICONS,
     R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
     R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
     R_AUTOPLAY_YT,
@@ -74,7 +79,17 @@ enum RowId {
     R_PROFILE,
     R_ABOUT,
     R_ABOUT_GITHUB,
+    R_PAGE0, // R_PAGE0..R_PAGE0+OPTION_PAGE_COUNT-1: left page selector items
     R_NONE = -1,
+};
+
+enum OptionPage {
+    PAGE_PLAYBACK = 0,
+    PAGE_APPEARANCE,
+    PAGE_SYSTEM,
+    PAGE_INTEGRATION,
+    PAGE_PROFILE_ABOUT,
+    OPTION_PAGE_COUNT
 };
 
 enum class RowKind {
@@ -114,21 +129,44 @@ struct Row {
     RECT credit1{};
     RECT credit2{};
     bool enabled = true;
+    // Shared action-row layout (Profile, Update, About): wrapped text lines
+    // on the left and buttons on the right (or wrapped below when narrow).
+    std::vector<std::wstring> label_lines;
+    std::vector<std::wstring> desc_lines;
+    std::vector<std::wstring> extra_lines;
+    std::vector<RECT> label_line_rects;
+    std::vector<RECT> desc_line_rects;
+    std::vector<RECT> extra_line_rects;
+    std::vector<std::wstring> credit_lines;
+    std::vector<RECT> credit_line_rects;
+    RECT text_block{};
+    bool buttons_below = false;
 };
 
 struct Card {
     RECT rect{};
+    RECT header_rect{};
     std::wstring section;
     int last_row = -1;
 };
 
-// Logical dialog geometry (see layout_dialog for the two-column grid).
+struct PageItem {
+    RECT hit{};
+    RECT text_rect{};
+    std::wstring label;
+    int page = 0;
+};
+
+// Logical dialog geometry: left page selector + one options page on the right.
 constexpr int kWinW = 760;
-constexpr int kWinH = 862;
+constexpr int kWinH = 560;
 constexpr int kCaptionH = 36;
 constexpr int kCaptionButtonW = 46;
 constexpr int kPad = 16;
 constexpr int kColGap = 12;
+constexpr int kSidebarW = 176;
+constexpr int kPageItemH = 36;
+constexpr int kPageItemGap = 2;
 constexpr int kCardGap = 10;
 constexpr DWORD kOptionsStyle = WS_POPUP | WS_CLIPCHILDREN;
 constexpr int kCardTop = 10;
@@ -188,8 +226,19 @@ struct AssocJob {
     unsigned seq = 0;
     bool enable = false;
     bool done = false;
+    bool needs_confirmation = false;
     std::vector<shell_integration::ExtToggle> changes;
     std::vector<bool> states;
+};
+
+struct ShellJob {
+    std::mutex mutex;
+    unsigned seq = 0;
+    bool integrate = false;
+    bool icons = false;
+    bool done = false;
+    bool ok = false;
+    std::wstring note;
 };
 
 struct OptionsState {
@@ -217,6 +266,7 @@ struct OptionsState {
     ProfileBundle pending_bundle;
     std::wstring pending_source_path;
     int profile_spin = 0;
+    ULONGLONG profile_flash_until = 0;
     int profile_hover_button = 0; // 1 = secondary/left (Export/Discard), 2 = primary/right (Import/Apply)
     bool skip_commit_on_close = false; // Apply already staged the imported profile
     std::array<bool, kAssocCount> assoc{};
@@ -226,12 +276,23 @@ struct OptionsState {
     bool assoc_busy = false;
     unsigned assoc_seq = 0;
     std::shared_ptr<AssocJob> assoc_job;
+    std::wstring assoc_note;
+    bool shell_integrate = true;
+    bool shell_icons = true;
+    bool shell_available = false;
+    bool shell_busy = false;
+    unsigned shell_seq = 0;
+    std::shared_ptr<ShellJob> shell_job;
+    std::wstring shell_note;
     bool suppress_edit_events = false;
     bool slider_drag = false;
     RECT drag_slider_track_screen{};
     std::vector<Row> rows;
     std::vector<Card> cards;
     std::vector<RECT> separators;
+    std::vector<PageItem> pages;
+    RECT sidebar_rect{};
+    int page = PAGE_PLAYBACK;
     int hover_row = R_NONE;
     int pressed_row = R_NONE;
     DialogChrome chrome;
@@ -397,15 +458,43 @@ void start_assoc_apply(OptionsState* state, std::vector<shell_integration::ExtTo
     std::thread([job, hwnd]() {
         const HRESULT com =
             CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        std::vector<bool> states = shell_integration::apply_associations(job->changes);
+        bool needs_confirmation = false;
+        std::vector<bool> states = shell_integration::apply_associations(
+            job->changes, /*interactive=*/true, &needs_confirmation);
         if (SUCCEEDED(com))
             CoUninitialize();
         {
             std::lock_guard<std::mutex> lock(job->mutex);
             job->states = std::move(states);
+            job->needs_confirmation = needs_confirmation;
             job->done = true;
         }
         PostMessageW(hwnd, kAssocRefreshMessage, static_cast<WPARAM>(job->seq), 0);
+    }).detach();
+}
+
+void start_shell_apply(OptionsState* state)
+{
+    if (!state->hwnd || state->shell_busy || !state->shell_available)
+        return;
+    auto job = std::make_shared<ShellJob>();
+    job->seq = ++state->shell_seq;
+    job->integrate = state->shell_integrate;
+    job->icons = state->shell_icons;
+    state->shell_job = job;
+    state->shell_busy = true;
+    state->shell_note.clear();
+    const HWND hwnd = state->hwnd;
+    std::thread([job, hwnd]() {
+        std::wstring note;
+        const bool ok = lm::shellcfg::apply_shell_options(job->integrate, job->icons, L"", note);
+        {
+            std::lock_guard<std::mutex> lock(job->mutex);
+            job->ok = ok;
+            job->note = note;
+            job->done = true;
+        }
+        PostMessageW(hwnd, kShellNotifyMessage, static_cast<WPARAM>(job->seq), 0);
     }).detach();
 }
 
@@ -446,6 +535,8 @@ bool row_checked(const OptionsState* state, int id)
     case R_CUE_REPLACE: return s.cue_import_mode == 1;
     case R_CUE_ADD: return s.cue_import_mode == 2;
     case R_CUE_IGNORE: return s.cue_import_mode == 0;
+    case R_SHELL_INTEGRATE: return state->shell_integrate;
+    case R_SHELL_ICONS: return state->shell_icons;
     case R_NUMBERED_FIRST: return s.sort_numbered_first;
     case R_RG_EN: return s.replaygain_enabled;
     case R_RG_ANALYSE: return s.replaygain_analyse_on_fly;
@@ -536,22 +627,96 @@ void set_edit_text_quiet(OptionsState* state, HWND edit, const std::wstring& tex
     state->suppress_edit_events = previous;
 }
 
+// Greedy word wrap for the shared action-row component. Returns at least one
+// (possibly empty) line for non-empty paragraphs; breaks over-long words so a
+// narrow column never overflows into the buttons.
+std::vector<std::wstring> wrap_action_lines(const UiFont& font, const std::wstring& text,
+                                            int max_width)
+{
+    std::vector<std::wstring> lines;
+    if (text.empty())
+        return lines;
+    if (max_width <= 0) {
+        lines.push_back(text);
+        return lines;
+    }
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t para_end = text.find(L'\n', pos);
+        const bool has_para = para_end == std::wstring::npos;
+        if (has_para)
+            para_end = text.size();
+        const std::wstring para = text.substr(pos, para_end - pos);
+        if (para.empty()) {
+            lines.push_back(L"");
+        } else {
+            size_t start = 0;
+            while (start < para.size()) {
+                while (start < para.size() && para[start] == L' ')
+                    ++start;
+                if (start >= para.size())
+                    break;
+                // Find the longest prefix that fits (break at spaces when
+                // possible, else hard-break the word).
+                size_t best = 0;
+                size_t i = start;
+                size_t last_space = std::wstring::npos;
+                while (i < para.size()) {
+                    if (para[i] == L' ')
+                        last_space = i;
+                    const std::wstring candidate = para.substr(start, i - start + 1);
+                    if (text_measure(font, candidate).cx > max_width) {
+                        if (last_space != std::wstring::npos && last_space > start)
+                            best = last_space;
+                        else
+                            best = i;  // hard break at the overflowing char
+                        break;
+                    }
+                    ++i;
+                    best = i;
+                }
+                if (best <= start)
+                    best = std::min(para.size(), start + 1);
+                std::wstring line = para.substr(start, best - start);
+                while (!line.empty() && line.back() == L' ')
+                    line.pop_back();
+                lines.push_back(line);
+                start = best;
+                while (start < para.size() && para[start] == L' ')
+                    ++start;
+            }
+        }
+        if (has_para)
+            break;
+        pos = para_end + 1;
+    }
+    if (lines.empty())
+        lines.push_back(L"");
+    return lines;
+}
+
 // ---- Layout (LightAPO Settings style: section cards, label+description rows,
 // pill switches, segmented controls, two columns grouped by category). --------
 
 void layout_dialog(OptionsState* state)
 {
     int w = state->render_w;
+    int h = state->render_h;
     if (state->hwnd) {
         RECT cr{};
         GetClientRect(state->hwnd, &cr);
         w = cr.right - cr.left;
+        h = cr.bottom - cr.top;
     }
     auto S = [state](int v) { return S_of(state, v); };
 
     state->rows.clear();
     state->cards.clear();
     state->separators.clear();
+    state->pages.clear();
+    state->rc_assoc_desc = RECT{};
+    if (state->page < 0 || state->page >= OPTION_PAGE_COUNT)
+        state->page = PAGE_PLAYBACK;
 
     // Custom caption: themed app icon, title, minimize and close buttons with
     // native Windows 11 caption-bar proportions (DPI-scaled, zoom-independent).
@@ -568,12 +733,33 @@ void layout_dialog(OptionsState* state)
     chrome_spec.divider = true;
     state->chrome = layout_dialog_chrome(chrome_spec, w);
 
-    const int content_w = w - 2 * S(kPad);
-    const int col_w = (content_w - S(kColGap)) / 2;
-    const int left_x = S(kPad);
-    const int right_x = left_x + col_w + S(kColGap);
+    const int side_x = S(kPad);
+    const int side_top = caption_h + S(kPad);
+    const int side_w = S(kSidebarW);
+    const int side_bottom = h - S(kPad);
+    state->sidebar_rect = { side_x, side_top, side_x + side_w, side_bottom };
+    {
+        static const wchar_t* const labels[OPTION_PAGE_COUNT] = {
+            L"Playback", L"Appearance", L"System", L"Integration", L"Profile & about",
+        };
+        const int item_h = S(kPageItemH);
+        const int item_gap = S(kPageItemGap);
+        const int px = side_x + S(8);
+        const int pw = side_w - S(16);
+        int py = side_top + S(8);
+        for (int i = 0; i < OPTION_PAGE_COUNT; ++i) {
+            PageItem item;
+            item.page = i;
+            item.label = labels[i];
+            item.hit = { px, py, px + pw, py + item_h };
+            item.text_rect = { px + S(12), py, px + pw - S(8), py + item_h };
+            state->pages.push_back(item);
+            py += item_h + item_gap;
+        }
+    }
+    const int col_w = std::max(S(120), w - S(kPad) - (side_x + side_w + S(kColGap)));
+    const int left_x = side_x + side_w + S(kColGap);
     int y_left = caption_h + S(kPad);
-    int y_right = y_left;
 
     auto inner_left = [&S](int col_x) { return col_x + S(kRowInset); };
     auto inner_right = [col_w, &S](int col_x) { return col_x + col_w - S(kRowInset); };
@@ -582,6 +768,9 @@ void layout_dialog(OptionsState* state)
         const int index = static_cast<int>(state->cards.size());
         Card card;
         card.rect = { col_x, y, col_x + col_w, y };
+        card.header_rect = { col_x + S(kRowInset), y + S(kCardTop),
+                             col_x + col_w - S(kRowInset),
+                             y + S(kCardTop) + S(kSectionH) };
         card.section = section;
         state->cards.push_back(card);
         y += S(kCardTop + kSectionH + kSectionGap);
@@ -695,50 +884,121 @@ void layout_dialog(OptionsState* state)
         r.label_rect = { lx, r.hit.top + S(13), track_l - S(12), r.hit.top + S(33) };
     };
 
-    auto add_update_row = [&](int card_index, int col_x, int& y) {
-        const int idx = push_row(card_index, col_x, y, RowKind::Update, R_UPDATE,
-                                 L"Application update", L"", true, 62);
-        Row& r = state->rows[static_cast<size_t>(idx)];
+    // Shared action row for Profile export/import, Application update and
+    // About: wrapped text block on the left, equal-height (32 px, min 96 px)
+    // buttons on the right vertically centered with the text block. When the
+    // column is too narrow for both, buttons wrap below the text so text and
+    // buttons can never overlap. All action buttons use secondary style.
+    auto add_action_row = [&](int card_index, int col_x, int& y, RowKind kind, int id,
+                              const std::wstring& title, const std::wstring& desc,
+                              const std::wstring& extra, const UiFont& title_font,
+                              const UiFont& desc_font, const UiFont& extra_font,
+                              const std::vector<std::wstring>& button_labels, bool enabled,
+                              int progress_mode) -> int {
         const int lx = inner_left(col_x);
         const int ir = inner_right(col_x);
-        const int cy = (r.hit.top + r.hit.bottom) / 2;
-        const int bw = S(104);
-        const int bh = S(30);
-        r.action_rect = { ir - bw, cy - bh / 2, ir, cy + bh / 2 };
-        const int tr = r.action_rect.left - S(12);
-        r.label_rect = { lx, r.hit.top + S(6), tr, r.hit.top + S(24) };
-        r.desc_rect = { lx, r.hit.top + S(25), tr, r.hit.top + S(43) };
-        r.progress_rect = { lx, r.hit.top + S(49), tr, r.hit.top + S(53) };
+        const int inner_w = std::max(1, ir - lx);
+        const int btn_h = S(32);
+        const int btn_gap = S(8);
+        const int text_gap = S(12);
+        const int title_lh = S(20);
+        const int desc_lh = S(16);
+        const int extra_lh = S(16);
+        const int vgap = S(2);
+        const size_t nbtn = button_labels.size();
+        std::vector<int> bw(nbtn, S(96));
+        int widest = S(96);
+        for (size_t i = 0; i < nbtn; ++i) {
+            bw[i] = std::max(S(96), static_cast<int>(
+                                        text_measure(state->fonts.button, button_labels[i]).cx) +
+                                        S(24));
+            widest = std::max(widest, bw[i]);
+        }
+        if (kind == RowKind::Profile) {
+            for (int& w : bw)
+                w = widest;  // equal size for the stacked sibling actions
+        }
+        int total_btn = 0;
+        for (size_t i = 0; i < nbtn; ++i)
+            total_btn += bw[i];
+        if (nbtn > 1)
+            total_btn += btn_gap * static_cast<int>(nbtn - 1);
+        const int min_text_w = S(180);
+        const bool side = inner_w >= total_btn + text_gap + min_text_w;
+        const int text_w = std::max(1, side ? inner_w - total_btn - text_gap : inner_w);
+
+        std::vector<std::wstring> title_lines = wrap_action_lines(title_font, title, text_w);
+        std::vector<std::wstring> desc_lines = wrap_action_lines(desc_font, desc, text_w);
+        std::vector<std::wstring> extra_lines = wrap_action_lines(extra_font, extra, text_w);
+        const int title_h = static_cast<int>(title_lines.size()) * title_lh;
+        const int desc_h = static_cast<int>(desc_lines.size()) * desc_lh;
+        const int extra_h = extra_lines.empty()
+                                ? 0
+                                : vgap + static_cast<int>(extra_lines.size()) * extra_lh;
+        const int text_h = title_h + desc_h + extra_h;
+        const int main_h = side ? std::max(text_h, btn_h) : text_h + (nbtn ? S(12) + btn_h : 0);
+        const int progress_h = progress_mode ? S(14) : 0;
+        const int content_top = y;
+        const int content_h = main_h + progress_h;
+
+        Row r;
+        r.kind = kind;
+        r.id = id;
+        r.label = title;
+        r.desc = desc;
+        r.enabled = enabled;
+        r.buttons_below = !side;
+        r.hit = { lx, content_top, ir, content_top + content_h };
+        const int text_x = lx;
+        const int text_y = side ? content_top + (main_h - text_h) / 2 : content_top;
+        r.text_block = { text_x, text_y, text_x + text_w, text_y + text_h };
+        int ly = text_y;
+        for (const std::wstring& line : title_lines) {
+            r.label_lines.push_back(line);
+            r.label_line_rects.push_back({ text_x, ly, text_x + text_w, ly + title_lh });
+            ly += title_lh;
+        }
+        for (const std::wstring& line : desc_lines) {
+            r.desc_lines.push_back(line);
+            r.desc_line_rects.push_back({ text_x, ly, text_x + text_w, ly + desc_lh });
+            ly += desc_lh;
+        }
+        if (!extra_lines.empty()) {
+            ly += vgap;
+            for (const std::wstring& line : extra_lines) {
+                r.extra_lines.push_back(line);
+                r.extra_line_rects.push_back({ text_x, ly, text_x + text_w, ly + extra_lh });
+                ly += extra_lh;
+            }
+        }
+        if (nbtn) {
+            const int btn_top = side ? content_top + (main_h - btn_h) / 2
+                                     : content_top + text_h + S(12);
+            int bx = ir - total_btn;
+            for (size_t i = 0; i < nbtn; ++i) {
+                const RECT br{ bx, btn_top, bx + bw[i], btn_top + btn_h };
+                if (nbtn == 1)
+                    r.action_rect = br;
+                else if (i == 0)
+                    r.secondary_rect = br;
+                else
+                    r.action_rect = br;
+                bx += bw[i] + btn_gap;
+            }
+        }
+        if (progress_mode) {
+            const int py = content_top + main_h + S(10);
+            r.progress_rect = { lx, py, ir, py + S(4) };
+        }
+        const int idx = static_cast<int>(state->rows.size());
+        state->rows.push_back(std::move(r));
+        state->cards[static_cast<size_t>(card_index)].last_row = idx;
+        y = content_top + content_h;
+        return idx;
     };
 
-    auto add_profile_row = [&](int card_index, int col_x, int& y) {
-        const int idx = push_row(card_index, col_x, y, RowKind::Profile, R_PROFILE,
-                                 L"Profile export / import", L"", true, 100);
-        Row& r = state->rows[static_cast<size_t>(idx)];
-        const int lx = inner_left(col_x);
-        const int ir = inner_right(col_x);
-        r.label_rect = { lx, r.hit.top + S(7), ir, r.hit.top + S(26) };
-        r.desc_rect = { lx, r.hit.top + S(27), ir, r.hit.top + S(44) };
-        r.value_rect = { lx, r.hit.top + S(44), ir, r.hit.top + S(60) };
-        const int bh = S(28);
-        const int top = r.hit.top + S(66);
-        const int export_w = static_cast<int>(text_measure(state->fonts.button, L"Export...").cx);
-        const int discard_w = static_cast<int>(text_measure(state->fonts.button, L"Discard").cx);
-        const int import_w = static_cast<int>(text_measure(state->fonts.button, L"Import...").cx);
-        const int apply_w = static_cast<int>(text_measure(state->fonts.button, L"Apply").cx);
-        const int bw_secondary = std::max(S(88), std::max(export_w, discard_w) + S(26));
-        const int bw_primary = std::max(S(88), std::max(import_w, apply_w) + S(26));
-        r.action_rect = { ir - bw_primary, top, ir, top + bh };
-        r.secondary_rect = { r.action_rect.left - S(8) - bw_secondary, top,
-                             r.action_rect.left - S(8), top + bh };
-        const int progress_right = r.secondary_rect.left - S(12);
-        const int progress_h = S(4);
-        const int progress_top = top + (bh - progress_h) / 2;
-        r.progress_rect = { lx, progress_top, progress_right, progress_top + progress_h };
-    };
-
-    // Left column: Playback, Appearance, System.
-    {
+    switch (state->page) {
+    case PAGE_PLAYBACK: {
         const int card = begin_card(left_x, y_left, L"PLAYBACK");
         add_toggle(card, left_x, y_left, R_LOGVOL, L"Logarithmic volume control",
                    L"Finer volume control at low levels.");
@@ -747,16 +1007,31 @@ void layout_dialog(OptionsState* state)
         add_toggle(card, left_x, y_left, R_AUTOPLAY_YT, L"Recommended for you (YouTube)",
                    L"Show recommendations and continue at queue end.");
         end_card(card, y_left);
+        const int rg_card = begin_card(left_x, y_left, L"REPLAYGAIN");
+        const bool rg_on = state->working.replaygain_enabled;
+        add_toggle(rg_card, left_x, y_left, R_RG_EN, L"ReplayGain normalization",
+                   L"Match loudness between tracks during playback.");
+        add_edit_row(rg_card, left_x, y_left, RowKind::Edit, R_RG_DEFAULT, L"Default value",
+                     L"Used when a file has no ReplayGain value.", L"dB", rg_on, false);
+        add_edit_row(rg_card, left_x, y_left, RowKind::EditToggle, R_RG_ANALYSE,
+                     L"Analyse on the fly", L"Preamp offset in dB.", L"dB", rg_on, true);
+        add_edit_row(rg_card, left_x, y_left, RowKind::EditToggle, R_RG_USE_TAGS,
+                     L"Use values from tags", L"Preamp offset in dB.", L"dB", rg_on, true);
+        add_toggle(rg_card, left_x, y_left, R_RG_ALBUM, L"Use album gain when available",
+                   L"Prefer album gain over track gain.", rg_on);
+        end_card(rg_card, y_left);
+        break;
     }
-    {
+    case PAGE_APPEARANCE: {
         const int card = begin_card(left_x, y_left, L"APPEARANCE");
         add_segmented(card, left_x, y_left, L"Theme", R_THEME_SYS, R_THEME_LIGHT, R_THEME_DARK);
         add_slider(card, left_x, y_left, R_ZOOM, L"Zoom level");
         add_toggle(card, left_x, y_left, R_NUMBERED_FIRST, L"Numbered items first",
                    L"Vol 1, Vol 2... before unnumbered specials.");
         end_card(card, y_left);
+        break;
     }
-    {
+    case PAGE_SYSTEM: {
         const int card = begin_card(left_x, y_left, L"SYSTEM");
         add_segmented(card, left_x, y_left, L"Cue sheets", R_CUE_REPLACE, R_CUE_ADD,
                       R_CUE_IGNORE);
@@ -769,40 +1044,24 @@ void layout_dialog(OptionsState* state)
         add_toggle(card, left_x, y_left, R_SHORTCUT_DESKTOP, L"Desktop shortcut",
                    L"Add a LightMusic shortcut on the Desktop.");
         end_card(card, y_left);
+        break;
     }
-
-    // Right column: ReplayGain, File associations.
-    {
-        const int card = begin_card(right_x, y_right, L"REPLAYGAIN");
-        const bool rg_on = state->working.replaygain_enabled;
-        add_toggle(card, right_x, y_right, R_RG_EN, L"ReplayGain normalization",
-                   L"Match loudness between tracks during playback.");
-        add_edit_row(card, right_x, y_right, RowKind::Edit, R_RG_DEFAULT, L"Default value",
-                     L"Used when a file has no ReplayGain value.", L"dB", rg_on, false);
-        add_edit_row(card, right_x, y_right, RowKind::EditToggle, R_RG_ANALYSE,
-                     L"Analyse on the fly", L"Preamp offset in dB.", L"dB", rg_on, true);
-        add_edit_row(card, right_x, y_right, RowKind::EditToggle, R_RG_USE_TAGS,
-                     L"Use values from tags", L"Preamp offset in dB.", L"dB", rg_on, true);
-        add_toggle(card, right_x, y_right, R_RG_ALBUM, L"Use album gain when available",
-                   L"Prefer album gain over track gain.", rg_on);
-        end_card(card, y_right);
-    }
-    {
-        const int card = begin_card(right_x, y_right, L"FILE ASSOCIATIONS");
-        const int lx = inner_left(right_x);
-        const int ir = inner_right(right_x);
-        state->rc_assoc_desc = { lx, y_right, ir, y_right + S(18) };
-        y_right += S(18) + S(6);
+    case PAGE_INTEGRATION: {
+        const int card = begin_card(left_x, y_left, L"FILE ASSOCIATIONS");
+        const int lx = inner_left(left_x);
+        const int ir = inner_right(left_x);
+        state->rc_assoc_desc = { lx, y_left, ir, y_left + S(18) };
+        y_left += S(18) + S(6);
         {
             const int all_h = S(24);
             Row all;
             all.kind = RowKind::Assoc;
             all.id = R_ASSOC_ALL;
             all.label = L"Select all";
-            all.hit = { lx, y_right, ir, y_right + all_h };
-            all.label_rect = { lx + S(26), y_right, ir, y_right + all_h };
+            all.hit = { lx, y_left, ir, y_left + all_h };
+            all.label_rect = { lx + S(26), y_left, ir, y_left + all_h };
             state->rows.push_back(all);
-            y_right += all_h + S(2);
+            y_left += all_h + S(2);
         }
         const int col_gap = S(8);
         const int cell_w = (ir - lx - col_gap * 2) / 3;
@@ -816,54 +1075,111 @@ void layout_dialog(OptionsState* state)
             row.assoc_index = i;
             row.label = kAssocExts[i];
             const int cx = lx + col * (cell_w + col_gap);
-            const int cy = y_right + row_index * cell_h;
+            const int cy = y_left + row_index * cell_h;
             row.hit = { cx, cy, cx + cell_w, cy + cell_h };
             row.label_rect = { cx + S(26), cy, cx + cell_w, cy + cell_h };
             state->rows.push_back(row);
         }
-        y_right += cell_h * 4;
-        end_card(card, y_right);
+        y_left += cell_h * 4;
+        end_card(card, y_left);
+        {
+            const int ex_card = begin_card(left_x, y_left, L"EXPLORER");
+            const bool shell_enabled = state->shell_available && !state->shell_busy;
+            const wchar_t* integrate_desc =
+                !state->shell_available
+                    ? L"Installed build required for Explorer menu"
+                    : (state->shell_note.empty()
+                           ? L"Add LightMusic to the Explorer context menu."
+                           : state->shell_note.c_str());
+            add_toggle(ex_card, left_x, y_left, R_SHELL_INTEGRATE, L"Integrate with Explorer",
+                       integrate_desc, shell_enabled);
+            add_toggle(ex_card, left_x, y_left, R_SHELL_ICONS, L"Icons in context menu",
+                       L"Show icons in the Explorer context menu.", shell_enabled);
+            end_card(ex_card, y_left);
+        }
+        break;
     }
-    {
-        const int card = begin_card(right_x, y_right, L"PROFILE & UPDATE");
-        add_profile_row(card, right_x, y_right);
-        add_update_row(card, right_x, y_right);
-        end_card(card, y_right);
+    case PAGE_PROFILE_ABOUT: {
+        const int lx = inner_left(left_x);
+        const int ir = inner_right(left_x);
+        auto push_card = [&](const wchar_t* section) {
+            const int index = static_cast<int>(state->cards.size());
+            Card c;
+            c.rect = { left_x, y_left, left_x + col_w, y_left };
+            c.section = section;
+            c.header_rect = { lx, y_left + S(16), ir, y_left + S(16) + S(kSectionH) };
+            state->cards.push_back(c);
+            y_left = c.header_rect.bottom + S(8);
+            return index;
+        };
+
+        // ---- Profile & Update card (shared action-row component) ----------
+        const int card = push_card(L"PROFILE & UPDATE");
+        const bool busy = state->profile_phase == ProfilePhase::Busy;
+        const bool pending = state->profile_phase == ProfilePhase::Pending;
+        const std::wstring export_label = pending ? L"Discard" : L"Export...";
+        const std::wstring import_label = pending ? L"Apply" : L"Import...";
+        // Status line lives below the profile description, only while a
+        // completion/error flash is active (hidden in Idle/Pending/Busy).
+        const bool show_status =
+            (state->profile_phase == ProfilePhase::Done ||
+             state->profile_phase == ProfilePhase::Error) &&
+            !state->profile_status.empty();
+        add_action_row(card, left_x, y_left, RowKind::Profile, R_PROFILE,
+                       L"Profile export / import",
+                       L"Settings, playlists, radio, YouTube and history.",
+                       show_status ? state->profile_status : L"",
+                       state->fonts.body, state->fonts.small, state->fonts.small_strong,
+                       { export_label, import_label }, !busy, busy ? 1 : 0);
+        // Equal space above and below the divider (16 px logical each).
+        y_left += S(16);
+        state->separators.push_back({ lx, y_left, ir, y_left + 1 });
+        y_left += 1 + S(16);
+        add_action_row(card, left_x, y_left, RowKind::Update, R_UPDATE,
+                       L"Application update", update_status_line(state), L"",
+                       state->fonts.body, state->fonts.small, state->fonts.small,
+                       { update_button_label(state) }, update_button_enabled(state),
+                       state->update_phase == UpdatePhase::Downloading ? 2 : 0);
+        y_left += S(16);
+        state->cards[static_cast<size_t>(card)].rect.bottom = y_left;
+        y_left += S(kCardGap);
+
+        // ---- About & Credits card -----------------------------------------
+        const int about_card = push_card(L"ABOUT & CREDITS");
+        const int about_idx =
+            add_action_row(about_card, left_x, y_left, RowKind::About, R_ABOUT,
+                           std::wstring(L"LightMusic ") + LIGHTMUSIC_VERSION_WIDE,
+                           L"Created by Daniel Khadour \u00B7 MIT License", L"",
+                           state->fonts.body_strong, state->fonts.small_strong,
+                           state->fonts.small, { kAboutRepoLabel }, true, 0);
+        Row& about_row = state->rows[static_cast<size_t>(about_idx)];
+        const std::wstring credits =
+            L"Audio decoding: Windows Media Foundation, stb_vorbis, libopus/opusfile, "
+            L"libogg. YouTube: yt-dlp.";
+        about_row.credit_lines =
+            wrap_action_lines(state->fonts.small, credits, std::max(1, ir - lx));
+        y_left += S(10);
+        for (size_t i = 0; i < about_row.credit_lines.size(); ++i) {
+            about_row.credit_line_rects.push_back(
+                { lx, y_left, ir, y_left + S(16) });
+            y_left += S(16);
+        }
+        about_row.credit1 = { lx, about_row.credit_line_rects.empty()
+                                      ? y_left
+                                      : about_row.credit_line_rects.front().top,
+                              ir, y_left };
+        y_left += S(16);
+        state->cards[static_cast<size_t>(about_card)].rect.bottom = y_left;
+        y_left += S(kCardGap);
+        break;
     }
-    {
-        // Full-width About & credits card at the bottom of both columns.
-        const int card_right = left_x + col_w * 2 + S(kColGap);
-        const int top = std::max(y_left, y_right);
-        const int card = static_cast<int>(state->cards.size());
-        Card about;
-        about.rect = { left_x, top, card_right, top };
-        about.section = L"ABOUT & CREDITS";
-        state->cards.push_back(about);
-        int y = top + S(kCardTop + kSectionH + kSectionGap);
-        const int il = inner_left(left_x);
-        const int ir = card_right - S(kRowInset);
-        Row row;
-        row.kind = RowKind::About;
-        row.id = R_ABOUT;
-        row.label = std::wstring(L"LightMusic ") + LIGHTMUSIC_VERSION_WIDE;
-        row.desc =
-            L"Created by Daniel Khadour \u00B7 MIT License \u00B7 Local music player for Windows.";
-        const int bw = std::max(
-            S(96), static_cast<int>(text_measure(state->fonts.button, kAboutRepoLabel).cx) + S(24));
-        const int bh = S(32);
-        row.action_rect = { ir - bw, y, ir, y + bh };
-        const int text_right = row.action_rect.left - S(12);
-        row.label_rect = { il, y, text_right, y + S(20) };
-        row.desc_rect = { il, y + S(20), text_right, y + S(36) };
-        row.credit1 = { il, y + S(40), ir, y + S(56) };
-        row.credit2 = { il, y + S(56), ir, y + S(72) };
-        row.hit = { left_x + S(2), top, card_right - S(2), y + S(72) + S(10) };
-        state->rows.push_back(row);
-        y += S(72) + S(10);
-        state->cards[static_cast<size_t>(card)].rect.bottom = y;
+    default:
+        break;
     }
 
-    // Place EDIT children vertically centred inside their painted frames.
+    // Place EDIT children vertically centred inside their painted frames and
+    // hide the ones that belong to a non-active page.
+    bool edit_shown[4] = { false, false, false, false };
     for (const Row& row : state->rows) {
         if (row.edit_frame.right <= row.edit_frame.left)
             continue;
@@ -871,6 +1187,7 @@ void layout_dialog(OptionsState* state)
         HWND edit = edit_index >= 0 ? state->edits[edit_index] : nullptr;
         if (!edit)
             continue;
+        edit_shown[edit_index] = true;
         const RECT& f = row.edit_frame;
         const int inset_x = S(8);
         const int frame_h = static_cast<int>(f.bottom - f.top);
@@ -880,6 +1197,11 @@ void layout_dialog(OptionsState* state)
         const int ey = f.top + (frame_h - eh) / 2;
         MoveWindow(edit, ex, ey, ew, std::max(1, eh), FALSE);
         EnableWindow(edit, row_edit_enabled(state, row) ? TRUE : FALSE);
+        ShowWindow(edit, SW_SHOWNA);
+    }
+    for (int i = 0; i < 4; ++i) {
+        if (!edit_shown[i] && state->edits[i])
+            ShowWindow(state->edits[i], SW_HIDE);
     }
 }
 
@@ -888,6 +1210,10 @@ void request_close(OptionsState* state);
 
 int row_at_point(const OptionsState* state, POINT pt)
 {
+    for (const PageItem& item : state->pages) {
+        if (point_in(item.hit, pt))
+            return R_PAGE0 + item.page;
+    }
     for (const Row& row : state->rows) {
         if (!row.enabled)
             continue;
@@ -1362,12 +1688,25 @@ void set_profile_timer(OptionsState* state, bool on)
 void reset_profile_to_idle(OptionsState* state)
 {
     state->profile_phase = ProfilePhase::Idle;
-    state->profile_status = profile_idle_status();
-    state->profile_detail = profile_idle_detail();
+    state->profile_status.clear();
+    state->profile_detail.clear();
+    state->profile_flash_until = 0;
     state->pending_bundle = ProfileBundle{};
     state->pending_source_path.clear();
     state->profile_job.reset();
     set_profile_timer(state, false);
+    if (state->hwnd)
+        KillTimer(state->hwnd, kProfileStatusTimerId);
+}
+
+void show_profile_result(OptionsState* state, bool error, const wchar_t* message)
+{
+    state->profile_phase = error ? ProfilePhase::Error : ProfilePhase::Done;
+    state->profile_status = message ? message : L"";
+    state->profile_detail.clear();
+    state->profile_flash_until = GetTickCount64() + 2500;
+    if (state->hwnd)
+        SetTimer(state->hwnd, kProfileStatusTimerId, 200, nullptr);
 }
 
 void sync_profile_from_job(OptionsState* state)
@@ -1402,27 +1741,25 @@ void sync_profile_from_job(OptionsState* state)
     }
     state->profile_job.reset();
     set_profile_timer(state, false);
+    (void)status;
+    (void)detail;
+    (void)error;
     if (is_export) {
-        if (ok) {
-            state->profile_phase = ProfilePhase::Done;
-            state->profile_status = status.empty() ? L"Profile exported." : status;
-            state->profile_detail = detail;
-        } else {
-            state->profile_phase = ProfilePhase::Error;
-            state->profile_status = error.empty() ? L"Profile export failed." : error;
-            state->profile_detail = detail;
-        }
+        if (ok)
+            show_profile_result(state, false, L"Profile exported.");
+        else
+            show_profile_result(state, true, L"Profile export failed.");
     } else {
         if (ok) {
             state->profile_phase = ProfilePhase::Pending;
             state->pending_bundle = std::move(bundle);
             state->pending_source_path = source;
-            state->profile_status = L"Ready: " + preview.summary_line;
-            state->profile_detail = L"Press Apply to import \u00b7 Discard cancels";
+            state->profile_status.clear();
+            state->profile_detail.clear();
+            state->profile_flash_until = 0;
+            (void)preview;
         } else {
-            state->profile_phase = ProfilePhase::Error;
-            state->profile_status = error.empty() ? L"Profile import failed." : error;
-            state->profile_detail = source;
+            show_profile_result(state, true, L"Profile import failed.");
         }
     }
 }
@@ -1456,8 +1793,9 @@ void start_profile_export(OptionsState* state)
     job->is_export = true;
     state->profile_job = job;
     state->profile_phase = ProfilePhase::Busy;
-    state->profile_status = L"Exporting profile...";
-    state->profile_detail = target;
+    state->profile_status.clear();
+    state->profile_detail.clear();
+    state->profile_flash_until = 0;
     state->profile_spin = 0;
     set_profile_timer(state, true);
     if (state->hwnd)
@@ -1509,8 +1847,9 @@ void start_profile_import(OptionsState* state)
     job->source_path = source;
     state->profile_job = job;
     state->profile_phase = ProfilePhase::Busy;
-    state->profile_status = L"Reading profile...";
-    state->profile_detail = source;
+    state->profile_status.clear();
+    state->profile_detail.clear();
+    state->profile_flash_until = 0;
     state->profile_spin = 0;
     set_profile_timer(state, true);
     if (state->hwnd)
@@ -1567,8 +1906,9 @@ void handle_profile_action(OptionsState* state, POINT pt)
             }
             state->skip_commit_on_close = true;
             state->profile_phase = ProfilePhase::Done;
-            state->profile_status = L"Applying profile...";
-            state->profile_detail = L"Imported settings are being applied.";
+            state->profile_status.clear();
+            state->profile_detail.clear();
+            state->profile_flash_until = 0;
             state->pending_bundle = ProfileBundle{};
             state->pending_source_path.clear();
             if (state->hwnd) {
@@ -1582,6 +1922,18 @@ void handle_profile_action(OptionsState* state, POINT pt)
 }
 
 // ---- Painting ---------------------------------------------------------------
+
+// Button-like labels share one baseline rule: Canvas::text always centers the
+// DirectWrite line box in the control rect, which places the cap/x-height body
+// of the font at the control's vertical center for every label. A per-label
+// descender nudge shifted descender strings (Export..., Import..., Apply,
+// Discard, sidebar pages) up by 2 px and left their body visibly high; keep
+// the single metric-based centering instead so all labels align optically.
+void paint_button_text(Canvas& canvas, const UiFont& font, const std::wstring& label, RECT rect,
+                       UINT align, COLORREF color)
+{
+    canvas.text(font, label, rect, align, color);
+}
 
 void paint_dialog(OptionsState* state, HDC dc)
 {
@@ -1602,27 +1954,65 @@ void paint_dialog(OptionsState* state, HDC dc)
     auto S = [&canvas](int v) { return canvas.s(v); };
     canvas.fill_rect(0, 0, w, h, theme.bg);
     canvas.ring(0, 0, w, h, S(8), 1, theme.border, theme.bg);
+    // Action-row buttons (Export/Import/Discard/Apply, Check/Download/...,
+    // GitHub) all share one secondary neutral style; none uses accent fill.
+    auto paint_option_button = [&](const RECT& rect, const std::wstring& label, bool enabled,
+                                   bool hot, bool down) {
+        const int radius = S(4);
+        if (!enabled)
+            canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius, theme.control,
+                         theme.border);
+        else
+            canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, radius,
+                         style_neutral_fill(theme, hot, down), theme.border);
+        paint_button_text(canvas, state->fonts.button, label, rect, DT_CENTER,
+                          !enabled ? style_disabled(theme) : theme.text);
+    };
 
     // Custom caption: app icon left, title, minimize/close buttons right.
     paint_dialog_chrome(canvas, theme, state->caption_font, state->fonts.icons_small,
                         state->chrome, L"Options", state->caption_icon, state->chrome_hover,
                         state->chrome_pressed);
 
+    // Left page selector.
+    if (state->sidebar_rect.right > state->sidebar_rect.left) {
+        const RECT& sb = state->sidebar_rect;
+        canvas.boxed(sb.left, sb.top, sb.right, sb.bottom, S(8), theme.card, theme.border);
+        for (const PageItem& item : state->pages) {
+            const bool selected = item.page == state->page;
+            const bool hot = state->hover_row == R_PAGE0 + item.page;
+            if (selected) {
+                const COLORREF fill = state->pressed_row == R_PAGE0 + item.page && hot
+                                          ? style_accent_pressed(theme)
+                                          : theme.accent;
+                canvas.boxed(item.hit.left, item.hit.top, item.hit.right, item.hit.bottom,
+                             S(6), fill, fill);
+            } else if (hot) {
+                canvas.boxed(item.hit.left, item.hit.top, item.hit.right, item.hit.bottom,
+                             S(6), theme.control, theme.control);
+            }
+            paint_button_text(canvas, state->fonts.body, item.label, item.text_rect,
+                              DT_LEFT | DT_END_ELLIPSIS,
+                              selected ? theme.on_accent : theme.text);
+        }
+    }
+
     // Cards and section headers.
     for (const Card& card : state->cards) {
         canvas.boxed(card.rect.left, card.rect.top, card.rect.right, card.rect.bottom, S(8),
                      theme.card, theme.border);
-        RECT sr{ card.rect.left + S(kRowInset), card.rect.top + S(10),
-                 card.rect.right - S(kRowInset), card.rect.top + S(10) + S(kSectionH) };
-        canvas.text(state->fonts.small_strong, card.section, sr, DT_LEFT | DT_END_ELLIPSIS,
-                    theme.text2);
+        canvas.text(state->fonts.small_strong, card.section, card.header_rect,
+                    DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     }
 
     // File associations hint / busy status.
     if (state->rc_assoc_desc.right > state->rc_assoc_desc.left) {
-        const wchar_t* hint = state->assoc_busy
-                                  ? L"Applying association changes..."
-                                  : L"Click a format to make LightMusic its default app.";
+        const wchar_t* hint =
+            state->assoc_busy
+                ? L"Applying association changes..."
+                : (!state->assoc_note.empty()
+                       ? state->assoc_note.c_str()
+                       : L"Click a format to make LightMusic its default app.");
         canvas.text(state->fonts.small, hint, state->rc_assoc_desc,
                     DT_LEFT | DT_END_ELLIPSIS, theme.text2);
     }
@@ -1637,44 +2027,36 @@ void paint_dialog(OptionsState* state, HDC dc)
         const bool enabled = row.enabled;
         const COLORREF fg = enabled ? theme.text : style_disabled(theme);
 
+        // Shared painted action-row component (Profile, Update, About):
+        // wrapped title/description/status lines on the left, buttons on the
+        // right (or wrapped below when the layout stacked them).
+        auto paint_action_text = [&](const std::vector<std::wstring>& lines,
+                                     const std::vector<RECT>& rects, const UiFont& font,
+                                     COLORREF color) {
+            for (size_t i = 0; i < lines.size() && i < rects.size(); ++i)
+                canvas.text(font, lines[i], rects[i], DT_LEFT | DT_END_ELLIPSIS, color);
+        };
         if (row.kind == RowKind::Profile) {
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
+            paint_action_text(row.label_lines, row.label_line_rects, state->fonts.body,
+                              theme.text);
+            paint_action_text(row.desc_lines, row.desc_line_rects, state->fonts.small,
+                              theme.text2);
             const ProfilePhase phase = state->profile_phase;
-            const std::wstring status = state->profile_status.empty()
-                                            ? profile_idle_status()
-                                            : state->profile_status;
-            const std::wstring detail = state->profile_detail.empty()
-                                            ? profile_idle_detail()
-                                            : state->profile_detail;
-            canvas.text(state->fonts.small, status, row.desc_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        phase == ProfilePhase::Error ? theme.bad : theme.text);
-            canvas.text(state->fonts.small, detail, row.value_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text2);
+            const COLORREF status_color = phase == ProfilePhase::Error ? theme.bad : theme.accent;
+            paint_action_text(row.extra_lines, row.extra_line_rects,
+                              state->fonts.small_strong, status_color);
             const bool busy = phase == ProfilePhase::Busy;
             const bool pending = phase == ProfilePhase::Pending;
             const std::wstring secondary_label = pending ? L"Discard" : L"Export...";
             const std::wstring primary_label = pending ? L"Apply" : L"Import...";
             const bool secondary_enabled = !busy;
             const bool primary_enabled = !busy;
-            auto paint_action = [&](const RECT& rect, const std::wstring& label, bool primary,
-                                    bool enabled, bool hot) {
-                if (!enabled) {
-                    canvas.boxed(rect.left, rect.top, rect.right, rect.bottom, S(4), theme.control,
-                                 theme.border);
-                    canvas.text(state->fonts.button, label, rect, DT_CENTER, style_disabled(theme));
-                } else if (primary) {
-                    paint_primary_button(canvas, theme, state->fonts.button, rect, label, hot, false,
-                                         S(4));
-                } else {
-                    paint_neutral_button(canvas, theme, state->fonts.button, rect, label, hot, false,
-                                         S(4));
-                }
-            };
             const bool hot_sec = secondary_enabled && state->profile_hover_button == 1;
             const bool hot_pri = primary_enabled && state->profile_hover_button == 2;
-            paint_action(row.secondary_rect, secondary_label, false, secondary_enabled, hot_sec);
-            paint_action(row.action_rect, primary_label, true, primary_enabled, hot_pri);
+            paint_option_button(row.secondary_rect, secondary_label, secondary_enabled,
+                                hot_sec, false);
+            paint_option_button(row.action_rect, primary_label, primary_enabled, hot_pri,
+                                false);
             if (busy && row.progress_rect.right > row.progress_rect.left) {
                 const int radius = S(2);
                 canvas.round_fill(row.progress_rect.left, row.progress_rect.top,
@@ -1697,42 +2079,25 @@ void paint_dialog(OptionsState* state, HDC dc)
         }
 
         if (row.kind == RowKind::About) {
-            canvas.text(state->fonts.body_strong, row.label, row.label_rect,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, theme.text);
-            canvas.text(state->fonts.small_strong, row.desc, row.desc_rect,
-                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS, theme.text);
-            canvas.text(state->fonts.small,
-                        L"Audio decoding: Windows Media Foundation, stb_vorbis, libopus/opusfile, "
-                        L"libogg. YouTube: yt-dlp.",
-                        row.credit1, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                        theme.text2);
-            canvas.text(state->fonts.small,
-                        L"Default-app hashing adapted from cssxn/UserChoiceLatestHash and Danysys "
-                        L"PS-SFTA (MIT).",
-                        row.credit2, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
-                        theme.text2);
+            paint_action_text(row.label_lines, row.label_line_rects, state->fonts.body_strong,
+                              theme.text);
+            paint_action_text(row.desc_lines, row.desc_line_rects, state->fonts.small_strong,
+                              theme.text);
+            paint_action_text(row.credit_lines, row.credit_line_rects, state->fonts.small,
+                              theme.text2);
             const bool hot = row.enabled && state->hover_row == R_ABOUT_GITHUB;
             const bool down = hot && state->pressed_row == R_ABOUT_GITHUB;
-            if (!row.enabled) {
-                canvas.boxed(row.action_rect.left, row.action_rect.top, row.action_rect.right,
-                             row.action_rect.bottom, S(4), theme.control, theme.border);
-                canvas.text(state->fonts.button, kAboutRepoLabel, row.action_rect, DT_CENTER,
-                            style_disabled(theme));
-            } else {
-                paint_neutral_button(canvas, theme, state->fonts.button, row.action_rect,
-                                     kAboutRepoLabel, hot, down, S(4));
-            }
+            paint_option_button(row.action_rect, kAboutRepoLabel, row.enabled, hot, down);
             continue;
         }
 
         if (row.kind == RowKind::Update) {
             const bool action_enabled = update_button_enabled(state);
-            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
-                        theme.text);
-            const std::wstring status = update_status_line(state);
+            paint_action_text(row.label_lines, row.label_line_rects, state->fonts.body,
+                              theme.text);
             const bool is_error = state->update_phase == UpdatePhase::Error;
-            canvas.text(state->fonts.small, status, row.desc_rect,
-                        DT_LEFT | DT_END_ELLIPSIS, is_error ? theme.bad : theme.text2);
+            paint_action_text(row.desc_lines, row.desc_line_rects, state->fonts.small,
+                              is_error ? theme.bad : theme.text2);
             if (state->update_phase == UpdatePhase::Downloading &&
                 row.progress_rect.right > row.progress_rect.left) {
                 const int radius = S(2);
@@ -1756,19 +2121,8 @@ void paint_dialog(OptionsState* state, HDC dc)
             }
             const bool hot = state->hover_row == row.id && action_enabled;
             const bool down = state->pressed_row == row.id && hot;
-            const std::wstring label = update_button_label(state);
-            if (!action_enabled) {
-                canvas.boxed(row.action_rect.left, row.action_rect.top, row.action_rect.right,
-                             row.action_rect.bottom, S(4), theme.control, theme.border);
-                canvas.text(state->fonts.button, label, row.action_rect, DT_CENTER,
-                            style_disabled(theme));
-            } else if (update_button_primary(state)) {
-                paint_primary_button(canvas, theme, state->fonts.button, row.action_rect, label,
-                                     hot, down, S(4));
-            } else {
-                paint_neutral_button(canvas, theme, state->fonts.button, row.action_rect, label,
-                                     hot, down, S(4));
-            }
+            paint_option_button(row.action_rect, update_button_label(state), action_enabled,
+                                hot, down);
             continue;
         }
 
@@ -1797,8 +2151,8 @@ void paint_dialog(OptionsState* state, HDC dc)
                                               : theme.accent;
                     canvas.round_fill(cell.left, cell.top, cell.right, cell.bottom, S(3), fill);
                 }
-                canvas.text(state->fonts.button, seg_label(id), cell, DT_CENTER,
-                            selected ? theme.on_accent : theme.text);
+                paint_button_text(canvas, state->fonts.button, seg_label(id), cell, DT_CENTER,
+                                  selected ? theme.on_accent : theme.text);
             }
             canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text);
@@ -1897,8 +2251,10 @@ void request_close(OptionsState* state)
 
 void destroy_profile_session(OptionsState* state)
 {
-    if (state->hwnd)
+    if (state->hwnd) {
         KillTimer(state->hwnd, kProfileTimerId);
+        KillTimer(state->hwnd, kProfileStatusTimerId);
+    }
     // Closing Options without pressing Apply discards a previewed profile (standard
     // confirmation); only the explicit Apply button stages the import.
     state->profile_phase = ProfilePhase::Idle;
@@ -1975,6 +2331,7 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 std::vector<bool> results;
                 std::vector<shell_integration::ExtToggle> changes;
                 bool enable = false;
+                bool needs_confirmation = false;
                 bool done = false;
                 {
                     std::lock_guard<std::mutex> lock(state->assoc_job->mutex);
@@ -1982,6 +2339,7 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                         results = state->assoc_job->states;
                         changes = state->assoc_job->changes;
                         enable = state->assoc_job->enable;
+                        needs_confirmation = state->assoc_job->needs_confirmation;
                         done = true;
                     }
                 }
@@ -1989,31 +2347,48 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                     state->assoc_busy = false;
                     state->assoc_job.reset();
                     refresh_assoc_flags(state);
-                    int failed_index = -1;
+                    bool any_failed = false;
                     if (enable) {
                         for (size_t i = 0; i < changes.size() && i < results.size(); ++i) {
-                            if (results[i])
-                                continue;
-                            for (int k = 0; k < kAssocCount; ++k) {
-                                if (lm::assoc::same_ext(kAssocExts[static_cast<size_t>(k)],
-                                                        changes[i].ext)) {
-                                    failed_index = k;
-                                    break;
-                                }
-                            }
-                            if (failed_index >= 0)
-                                break;
+                            if (!results[i])
+                                any_failed = true;
                         }
                     }
-                    if (failed_index >= 0) {
-                        shell_integration::open_default_app_picker_async(
-                            hwnd, kAssocRefreshMessage,
-                            kAssocExts[static_cast<size_t>(failed_index)]);
-                    }
+                    if (any_failed)
+                        state->assoc_note = L"Could not register LightMusic for some formats.";
+                    else if (needs_confirmation)
+                        state->assoc_note =
+                            L"Registered. Confirm LightMusic in Settings > Default apps.";
+                    else
+                        state->assoc_note.clear();
                 }
             }
         } else if (!state->assoc_busy) {
             refresh_assoc_flags(state);
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
+    case kShellNotifyMessage: {
+        if (wparam != 0) {
+            const unsigned seq = static_cast<unsigned>(wparam);
+            if (state->shell_job && seq == state->shell_seq) {
+                std::wstring note;
+                bool done = false;
+                {
+                    std::lock_guard<std::mutex> lock(state->shell_job->mutex);
+                    if (state->shell_job->seq == seq && state->shell_job->done) {
+                        note = state->shell_job->note;
+                        done = true;
+                    }
+                }
+                if (done) {
+                    state->shell_busy = false;
+                    state->shell_job.reset();
+                    state->shell_note = note;
+                    layout_dialog(state);
+                }
+            }
         }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
@@ -2033,6 +2408,14 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 KillTimer(hwnd, kProfileTimerId);
+            }
+            return 0;
+        }
+        if (wparam == kProfileStatusTimerId) {
+            if (state->profile_flash_until != 0 &&
+                GetTickCount64() >= state->profile_flash_until) {
+                reset_profile_to_idle(state);
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
         }
@@ -2194,7 +2577,15 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
         if (GetCapture() == hwnd)
             ReleaseCapture();
         if (pressed != R_NONE && row_at_point(state, pt) == pressed) {
-            if (pressed == R_UPDATE) {
+            if (pressed >= R_PAGE0 && pressed < R_PAGE0 + OPTION_PAGE_COUNT) {
+                const int target = pressed - R_PAGE0;
+                if (target != state->page) {
+                    state->page = target;
+                    state->hover_row = R_NONE;
+                    state->slider_drag = false;
+                    layout_dialog(state);
+                }
+            } else if (pressed == R_UPDATE) {
                 handle_update_action(state);
             } else if (pressed == R_PROFILE) {
                 handle_profile_action(state, pt);
@@ -2227,6 +2618,18 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                     changes.push_back(shell_integration::ExtToggle{
                         kAssocExts[static_cast<size_t>(index)], want });
                     start_assoc_apply(state, std::move(changes), want);
+                }
+            } else if (pressed == R_SHELL_INTEGRATE) {
+                if (!state->shell_busy && state->shell_available) {
+                    state->shell_integrate = !state->shell_integrate;
+                    start_shell_apply(state);
+                    layout_dialog(state);
+                }
+            } else if (pressed == R_SHELL_ICONS) {
+                if (!state->shell_busy && state->shell_available) {
+                    state->shell_icons = !state->shell_icons;
+                    start_shell_apply(state);
+                    layout_dialog(state);
                 }
             } else {
                 const bool theme_clicked = is_theme_option(pressed);
@@ -2355,6 +2758,8 @@ void show_options_dialog(HWND owner, const Theme& theme, const UiFonts& fonts, i
     state.on_change = on_change;
     state.update_phase = lm_dev_mode() ? UpdatePhase::DevDisabled : UpdatePhase::Idle;
     refresh_assoc_flags(&state);
+    lm::shellcfg::refresh_settings(state.shell_integrate, state.shell_icons);
+    state.shell_available = lm::shellcfg::shell_available_in(exe_dir());
     state.startup = shell_integration::autostart_enabled();
     state.shortcut_start = shell_integration::shortcut_is_current(true);
     state.shortcut_desktop = shell_integration::shortcut_is_current(false);

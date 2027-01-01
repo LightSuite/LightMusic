@@ -224,6 +224,38 @@ if (Test-NeedsLink $testExe $testObjects (@($stbObj) + $thirdPartyLibs)) {
     Write-Host 'tests up to date'
 }
 
+# ---- Explorer shell extension DLL + sparse identity package ----
+$shellDll = 'build\lmshellext.dll'
+$shellRes = 'build\lmshellext.res'
+function Test-AnyNewer([string]$target, [string[]]$inputs) {
+    if (-not (Test-Path $target)) { return $true }
+    $t = (Get-Item $target).LastWriteTime
+    foreach ($p in $inputs) {
+        if ((Test-Path $p) -and ((Get-Item $p).LastWriteTime -gt $t)) { return $true }
+    }
+    return $false
+}
+if (Test-AnyNewer $shellRes @('src\shell\lmshellext.rc', 'src\shell\lmshellext.manifest', 'src\app_version.h')) {
+    Write-Host '  RC src\shell\lmshellext.rc'
+    & windres -I src -I src\shell src\shell\lmshellext.rc -O coff -o $shellRes
+    if ($LASTEXITCODE -ne 0) { throw 'lmshellext resource compile failed' }
+}
+if (Test-AnyNewer $shellDll @('src\shell\lmshellext.cpp', 'src\assoc_support.h', $shellRes)) {
+    Write-Host '  LINK build\lmshellext.dll'
+    & g++ @cxxflags -Isrc\shell -shared -static -o $shellDll src\shell\lmshellext.cpp $shellRes `
+        -lole32 -luuid -lshell32 -ladvapi32
+    if ($LASTEXITCODE -ne 0) { throw 'lmshellext dll link failed' }
+}
+$identityMsix = 'build\LightMusic.identity.msix'
+$identityCer = 'build\lm-sign.cer'
+$identityInputs = @(Get-ChildItem 'resources\shellext' -Recurse -File | ForEach-Object { $_.FullName }) +
+    @('src\app_version.h', 'scripts\make-identity.ps1')
+if ((Test-AnyNewer $identityMsix $identityInputs) -or -not (Test-Path $identityCer)) {
+    Write-Host '  IDENTITY build\LightMusic.identity.msix'
+    & pwsh -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'scripts\make-identity.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'make-identity failed' }
+}
+
 # ---- Setup / uninstaller (embeds build\LightMusic.exe as RCDATA 501) ----
 $setupSrc = 'src\setup\setup.cpp'
 $setupObj = Get-ObjPath $setupSrc
@@ -246,7 +278,10 @@ if (Test-NeedsRebuild $setupSrc $setupObj) {
 }
 $setupRes = 'build\LightMusicSetup.res'
 $setupResInputs = @('resources\LightMusicSetup.rc', 'resources\lightmusic.ico',
-                    'src\setup\setup.manifest', 'src\app_version.h', 'build\LightMusic.exe')
+                    'src\setup\setup.manifest', 'src\app_version.h', 'build\LightMusic.exe',
+                    'build\lmshellext.dll', 'build\LightMusic.identity.msix', 'build\lm-sign.cer',
+                    'resources\shellext\AppxManifest.xml') +
+    @(Get-ChildItem 'resources\shellext\Assets' -File | ForEach-Object { $_.FullName })
 $setupResStale = -not (Test-Path $setupRes)
 if (-not $setupResStale) {
     $setupResTime = (Get-Item $setupRes).LastWriteTime
@@ -264,7 +299,7 @@ if ($setupResStale) {
 }
 $setupUiObjs = @('src\ui\theme.cpp', 'src\ui\text.cpp', 'src\ui\gfx.cpp',
                  'src\ui\app_icon.cpp') | ForEach-Object { Get-ObjPath $_ }
-$setupAssocObj = Get-ObjPath 'src\platform\assoc_hash.cpp'
+$setupAssocObj = Get-ObjPath 'src\platform\assoc_registry.cpp'
 $setupExe = 'build\LightMusicSetup.exe'
 $setupLibs = @('-lgdiplus', '-ldwrite', '-lgdi32', '-luser32', '-lshell32', '-lshlwapi',
                '-lcomdlg32', '-lcomctl32', '-lole32', '-loleaut32', '-luuid', '-ladvapi32',

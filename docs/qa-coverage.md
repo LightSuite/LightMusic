@@ -9,7 +9,7 @@ Harness legend (all windowless, tests exe, fake in-memory state,
 DEV mode set first, output under gitignored `build\qa\`):
 
 - `ux:<check>` - `LightMusic-tests.exe --qa-ux build\qa\final-ux`
-  (321 checks, 103/53/43/51/71, `QA_DONE failures=0`, one PNG per step).
+  (349 checks, 109/55/43/51/91, `QA_DONE failures=0`, one PNG per step).
 - `clicks:<check>` - `LightMusic-tests.exe --qa-clicks build\qa\clicks`
   (55 PASS, `QA_DONE failures=0`).
 - `rmain:<case>` - `--render-main build\qa\renders` (12 cases x 4 variants
@@ -18,9 +18,10 @@ DEV mode set first, output under gitignored `build\qa\`):
   library-vol100, player-populated, player-long, player-empty,
   library-playing-narrow, library-liked-playing-narrow,
   library-liked-paused-narrow).
-- `rdlg:<case>` - `--render-dialogs build\qa\renders` (8 cases x 4 = 32 PNG; includes `profile-pending`, `profile-importing` and `assoc-busy`; `extremes` has Start with Windows ON).
+- `rdlg:<case>` - `--render-dialogs build\qa\renders` (11 cases x 4 = 44 PNG; includes `profile-pending`, `profile-importing`, `assoc-busy`, `shell-on`, `shell-off`, `shell-unavailable`; layout guard asserts no card/row overflows; `extremes` has Start with Windows ON).
 - `rtray:<case>` - `--render-tray build\qa\renders` (11 cases x 4 = 44 PNG).
-- `unit:` - pure logic tests in `LightMusic-tests.exe` (3867 checks; includes `test_profile` serialize/validate/remap/staged-close/apply-missing-roots/export-files/single-walk scan; `test_assoc_hash` shared ext list + startup Run command formatting).
+- `shellext:<check>` - `scripts\test_shell.ps1` (31 PASS, `SHELLTEST_OK`; loads `build\lmshellext.dll` in-proc, drives root/cascade hidden/visible, titles, icons/integrate overrides, Invoke `--play`/`--enqueue`/`--list` overflow with fake host exe; no Explorer/registry).
+- `unit:` - pure logic tests in `LightMusic-tests.exe` (3966 checks; includes `test_profile` serialize/validate/remap/staged-close/apply-missing-roots/export-files/single-walk scan; `test_shell` assoc_registry validators, launch args/list parsing, shell_settings path/prefix helpers, shared ext list + startup Run command formatting).
 
 Status values: **tested** (a harness item drives the real handler/painter
 and asserts state or pixels), **fails** (known defect), **NC** (not
@@ -177,7 +178,7 @@ possible but not written yet).
 
 | Dialog | Code | Status |
 |---|---|---|
-| Options dialog (Appearance/theme, playback, autoplay, fade, columns, Start with Windows toggle, async file associations, About & credits card with version/author/MIT/credits/single `LightMusic on GitHub` standard button, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, assoc-busy, zoom-min, profile-pending, profile-importing; text guard + dependent edit asserts; About card inspected light-96 in normal/extremes); association toggles/all run one batch on a worker with busy state + seq token (state/backup logic in `shell_integration::apply_associations`; live registry writes = **NC**); About product button click launches `ShellExecuteW` (DEV no-op) = **NC** (external browser); interactive clicks = **NC** (modal window loop) |
+| Options dialog (Appearance/theme, playback, autoplay, fade, columns, Start with Windows toggle, async file associations + confirmation note, EXPLORER card with Integrate/Icons toggles disabled with note when unavailable, About & credits card, etc.) | `options_dialog.cpp` | pixels tested `rdlg:*` (normal, rg-disabled, empty, extremes, assoc-busy, zoom-min, profile-pending, profile-importing, shell-on, shell-off, shell-unavailable; text guard + dependent edit asserts + layout overflow guard; About card inspected light-96); association toggles/all run one batch on a worker with busy state + seq token (claims/backup/Default apps opening in `shell_integration::apply_associations`; live registry writes = **NC**); shell toggles persist HKCU + sparse package register/deregister on a worker (`shell_settings::apply_shell_options`; live package registration = **NC**); About GitHub button = **NC** (external browser); interactive clicks = **NC** (modal window loop) |
 | Options Profile export / staged import (pending preview + Discard, busy/loading bar, disabled buttons, apply on close) | `RowKind::Profile`, `start_profile_export/import`, `sync_profile_from_job`, `destroy_profile_session`, `App::apply_staged_profile` | painted states tested `rdlg:profile-pending`, `rdlg:profile-importing`; staged-close/path-remap/apply/backup/missing-root/export round-trip unit `test_profile`; native save/open dialogs and live Options click-through = **NC** (shell modal dialogs) |
 | Playlist prompt (New/Rename text entry, long-name fit, empty/duplicate validation) | `playlist_prompt.cpp`, `saved_playlist_rename_error` | modal window **NC**; validation tested `ux:D.saved_playlist_rename_f2_dblclick_validates` (prompt hook + unit error paths) |
 | Confirm/error dialogs (delete playlist/track, M3U errors) | `playlist_prompt.cpp` confirm/error → native `TaskDialogIndirect` (runtime-resolved ComCtl32 v6; themed card fallback when v6 absent) | **NC** (modal); preview cards still covered by `rdlg:confirm/destructive/error` |
@@ -219,7 +220,7 @@ possible but not written yet).
 
 | Surface | Code | Status |
 |---|---|---|
-| Setup pages (welcome, progress, done), Desktop/Start Menu/Launch/Associate audio files/Start with Windows (minimized to tray) checkboxes, Install/Cancel/Finish buttons, uninstaller (removes Run value, restores association backup) | `src\setup\setup.cpp`, `resources\LightMusicSetup.rc` | **pending** (no render/flow harness in tests exe; `--startup`/`--no-startup` + preserve-on-update covered by shared `startup_support` unit checks; elevated install/real registry + uninstaller UI = **NC**) |
+| Setup pages (welcome, progress, done), Desktop/Start Menu/Launch/Associate audio files/Start with Windows/Integrate with Explorer checkboxes, Install/Cancel/Finish buttons, uninstaller (removes Run value, restores association backup/claims, removes shell package/CLSID/Approved) | `src\setup\setup.cpp`, `resources\LightMusicSetup.rc` (payloads 501-509: exe, shell DLL, AppxManifest, logos, identity msix/cer) | **pending** (no render/flow harness in tests exe; `--startup`/`--no-startup`/`--no-shell` parsing + preserve-on-update covered by shared unit checks; elevated install/real registry/package + uninstaller UI = **NC**) |
 
 ## 7. Other app-level surfaces
 
@@ -232,7 +233,8 @@ possible but not written yet).
 | YouTube import/download workers (yt-dlp/http) | `youtube_*`, `youtube_imports_` | **NC** (network/process); state machine covered with injected fake states `ux:A.yt_*`, `E.youtube_*` |
 | Radio search / catalog network search | `radio_browser` | **NC** (network); empty/running/error states injected `ux:E.radio_search_*` |
 | Real audio decode/playback/position callbacks | `decoder_*`, `player.cpp` | unit decoder smoke tests; UI state injected (`Fixture::set_player_state`); live audio = **NC** |
-| Single-instance mutex / activate existing window | `main.cpp` | **NC** (real process) |
+| Single-instance mutex / activate existing window / WM_COPYDATA play-vs-enqueue mode | `main.cpp`, `main_window.cpp` | parser pure unit `test_shell`; forwarding = **NC** (real process) |
+| Explorer context menu shell extension (`src\shell\lmshellext.cpp`, sparse package registration) | `lmshellext.cpp`, `shell_settings.cpp`, `assoc_registry.cpp` | cascade/titles/visibility/icons/Integrate/Invoke argv tested `shellext:*` (31 PASS); real Explorer menu + sparse MSIX registration = **NC** (installed build/Developer Mode) |
 | DEV identity isolation (data folders, title `(DEV)`, volume=1, no LightLink/associations) | `app_identity`, build copy | unit identity checks; `clicks:step15_volume_dev_cap` (DEV cap), `rdlg/rmain` DEV title; live = **NC** |
 
 ## 8. Summary counts (128 surface rows; primary status, a row may also
@@ -251,3 +253,5 @@ OS input/focus/DWM/placement, real network/yt-dlp/radio/decode, real
 filesystem Explorer rows, Setup/Uninstaller UI, and pending popup-model
 checks for column/smart-group/autoplay/collection menus plus sidebar
 drag/batch/thumb-drag pixel assertions.
+
+2027-01-01 Options pages pass: left page selector (8 pages) + single right-hand page card; window 760x560 logical; render_dialogs cases cover playback/appearance/system/replaygain/associations(busy)/explorer(on/off/unavailable)/profile/update/about with sidebar hit-test + bounds guard; render-dialogs 20/0, TEST_OK 3966.

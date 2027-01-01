@@ -32,6 +32,7 @@ $sources = @(
     Get-ChildItem 'src\ui\*.cpp' -File
     Get-ChildItem 'src\tests\*.cpp' -File
     Get-ChildItem 'src\setup\*.cpp' -File
+    Get-ChildItem 'src\shell\*.cpp' -File
 ) | ForEach-Object { $_.FullName.Replace($root + '\', '') } | Sort-Object -Unique
 
 if ($sources.Count -eq 0) {

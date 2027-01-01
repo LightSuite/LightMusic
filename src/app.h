@@ -56,8 +56,10 @@ constexpr int kHotkeyPrev = 0xA303;
 constexpr UINT_PTR kTrayClickTimerId = 4;
 
 // COPYDATA magic for file paths forwarded from a second instance (e.g. via
-// shell file associations / "Open with") to the running instance.
+// shell file associations / "Open with" or the Explorer context menu) to the
+// running instance. The magic carries the mode: open/play vs enqueue.
 inline constexpr UINT_PTR kLightMusicOpenPathsMagic = 0x4C4D4F50;
+inline constexpr UINT_PTR kLightMusicEnqueuePathsMagic = 0x4C4D4551;
 
 UINT app_show_main_message();
 
@@ -657,6 +659,7 @@ public:
     // Plays files/folders handed over from the command line or a second
     // instance (shell associations): folders expand recursively.
     void open_external_paths(const std::vector<std::wstring>& paths);
+    void enqueue_external_paths(const std::vector<std::wstring>& paths);
     void reveal_in_explorer(const std::wstring& path);
     void copy_to_clipboard(const std::wstring& text);
     void open_lightapo();

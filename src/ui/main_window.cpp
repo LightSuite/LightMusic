@@ -3829,14 +3829,18 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const int pad_y = canvas.s(4);
             const int tw = static_cast<int>(ts.cx) + pad_x * 2;
             const int th = static_cast<int>(ts.cy) + pad_y * 2;
-            const int min_left = static_cast<int>(clip.left) + canvas.s(4);
+            // Position against the full client area (never the dirty clip):
+            // a partial repaint under the tooltip (row hover / playback tick)
+            // must redraw the tooltip at the same window position, not clamp
+            // a relocated copy into the dirty band (duplicate/stale tooltip).
+            const int min_left = canvas.s(4);
             const int max_left = std::max(min_left, width - tw - canvas.s(4));
             const int anchor_cx = (anchor.left + anchor.right) / 2;
             const int left = std::clamp(anchor_cx - tw / 2, min_left, max_left);
             int top = static_cast<int>(anchor.bottom) + canvas.s(4);
             if (top + th > height - canvas.s(4))
                 top = static_cast<int>(anchor.top) - canvas.s(4) - th;
-            top = std::max(top, static_cast<int>(clip.top) + canvas.s(4));
+            top = std::max(top, canvas.s(4));
             canvas.boxed(left, top, left + tw, top + th, canvas.s(6), theme.card,
                          theme.border);
             RECT tt{ left + pad_x, top, left + tw - pad_x, top + th };
@@ -3887,17 +3891,18 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
             const int line_h = static_cast<int>(line_sz.cy) + canvas.s(2);
             const int tw = text_w + pad_x * 2;
             const int th = line_h * static_cast<int>(lines.size()) + pad_y * 2;
-            const int min_left = static_cast<int>(clip.left) + canvas.s(4);
+            // Same window-anchored positioning as the action tooltip: dirty
+            // rects only clip the redraw; they never move the popup.
+            const int min_left = canvas.s(4);
             const int max_left = std::max(min_left, width - tw - canvas.s(4));
             const int left =
                 std::clamp(static_cast<int>(tooltip_cursor_pt_.x) + canvas.s(14), min_left,
                            max_left);
             int top = static_cast<int>(tooltip_cursor_pt_.y) + canvas.s(20);
-            if (top + th > static_cast<int>(clip.bottom) - canvas.s(4))
+            if (top + th > height - canvas.s(4))
                 top = static_cast<int>(tooltip_cursor_pt_.y) - th - canvas.s(10);
-            top = std::clamp(top, static_cast<int>(clip.top) + canvas.s(4),
-                             std::max(static_cast<int>(clip.top) + canvas.s(4),
-                                      static_cast<int>(clip.bottom) - th - canvas.s(4)));
+            top = std::clamp(top, canvas.s(4),
+                             std::max(canvas.s(4), height - th - canvas.s(4)));
             canvas.boxed(left, top, left + tw, top + th, canvas.s(6), theme.card,
                          theme.border);
             for (size_t i = 0; i < lines.size(); ++i) {
@@ -9490,7 +9495,10 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_COPYDATA: {
         if (app_) {
             const auto* cds = reinterpret_cast<COPYDATASTRUCT*>(lparam);
-            if (cds && cds->dwData == kLightMusicOpenPathsMagic && cds->cbData >= 8 && cds->lpData) {
+            if (cds && (cds->dwData == kLightMusicOpenPathsMagic ||
+                        cds->dwData == kLightMusicEnqueuePathsMagic) &&
+                cds->cbData >= 8 && cds->lpData) {
+                const bool enqueue = cds->dwData == kLightMusicEnqueuePathsMagic;
                 const wchar_t* base = static_cast<const wchar_t*>(cds->lpData);
                 const size_t total_chars = cds->cbData / sizeof(wchar_t);
                 const DWORD count = reinterpret_cast<const DWORD*>(base)[1];
@@ -9506,8 +9514,12 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                     pos += len + 1;
                 }
                 if (!paths.empty()) {
-                    app_->show_main();
-                    app_->open_external_paths(paths);
+                    if (enqueue) {
+                        app_->enqueue_external_paths(paths);
+                    } else {
+                        app_->show_main();
+                        app_->open_external_paths(paths);
+                    }
                 }
                 return TRUE;
             }

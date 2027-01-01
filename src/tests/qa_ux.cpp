@@ -226,6 +226,68 @@ bool qa_paint_current(MainWindow& mw, const std::wstring& path)
     return ok;
 }
 
+// Repaints a dirty rect onto an already full-painted surface (exactly what
+// WM_PAINT does on screen) and counts pixels inside `dirty` that differ from
+// the full-paint baseline. Overlays like song tooltips must be clipped to the
+// dirty rect at their window position, never relocated/clamped into it.
+int qa_dirty_repaint_diff(MainWindow& mw, const RECT& dirty)
+{
+    const int w = mw.client_w_;
+    const int h = mw.client_h_;
+    if (w <= 0 || h <= 0)
+        return -1;
+    HDC mem = CreateCompatibleDC(nullptr);
+    if (!mem)
+        return -1;
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth = w;
+    bi.bmiHeader.biHeight = -h;
+    bi.bmiHeader.biPlanes = 1;
+    bi.bmiHeader.biBitCount = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(mem, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib || !bits) {
+        if (dib)
+            DeleteObject(dib);
+        DeleteDC(mem);
+        return -1;
+    }
+    HGDIOBJ old = SelectObject(mem, dib);
+    RECT full{ 0, 0, w, h };
+    text_stats_reset();
+    mw.paint(mem, w, h, full);
+    (void)render_text_guard_end();
+    const int l = std::clamp<int>(dirty.left, 0, w);
+    const int t = std::clamp<int>(dirty.top, 0, h);
+    const int r = std::clamp<int>(dirty.right, 0, w);
+    const int b = std::clamp<int>(dirty.bottom, 0, h);
+    const uint32_t* px = reinterpret_cast<const uint32_t*>(bits);
+    std::vector<uint32_t> before(static_cast<size_t>(r - l) * static_cast<size_t>(b - t));
+    for (int y = t; y < b; ++y)
+        for (int x = l; x < r; ++x)
+            before[static_cast<size_t>(y - t) * static_cast<size_t>(r - l) +
+                   static_cast<size_t>(x - l)] =
+                px[static_cast<size_t>(y) * static_cast<size_t>(w) + static_cast<size_t>(x)];
+    RECT d{ l, t, r, b };
+    text_stats_reset();
+    mw.paint(mem, w, h, d);
+    (void)render_text_guard_end();
+    int diff = 0;
+    for (int y = t; y < b; ++y)
+        for (int x = l; x < r; ++x) {
+            const uint32_t now = px[static_cast<size_t>(y) * static_cast<size_t>(w) + x];
+            if (now != before[static_cast<size_t>(y - t) * static_cast<size_t>(r - l) +
+                              static_cast<size_t>(x - l)])
+                ++diff;
+        }
+    SelectObject(mem, old);
+    DeleteObject(dib);
+    DeleteDC(mem);
+    return diff;
+}
+
 // Paints the current window state into an off-screen DIB (no window) and
 // measures `area`: `ink` = pixels differing from the local background sampled
 // 3px left of the area at its vertical center; `accent` = pixels close to the
@@ -6450,6 +6512,68 @@ void test_area_e()
                " cur=" + std::to_string(app.queue_.current_index()) + "/" +
                std::to_string(cur_before) + " addhit=" +
                std::to_string(mw.playlist_.autoplay_add_button_at(add_pt, app)));
+    }
+
+    // ---- E8c: single song tooltip, no stale duplicate on dirty repaints ---
+    {
+        Fixture f;
+        App& app = f.app;
+        MainWindow& mw = f.mw;
+        std::vector<Track> rows;
+        for (size_t i = 0; i < 4 && i < f.lib.size(); ++i)
+            rows.push_back(f.lib[i]);
+        app.queue_.set_items(rows, 0);
+        app.update_current_row();
+        mw.on_queue_changed();
+        mw.layout();
+        const RECT row0 = mw.playlist_.queue_row_rect(0);
+        const RECT row5 = mw.playlist_.queue_row_rect(3);
+        const bool rects_ok = row0.right > row0.left && row5.right > row5.left &&
+                              row5.top >= row0.bottom;
+        const POINT p0{ (row0.left + row0.right) / 2, (row0.top + row0.bottom) / 2 };
+        const POINT p5{ (row5.left + row5.right) / 2, (row5.top + row5.bottom) / 2 };
+        mw.hover_playlist_row_ = 0;
+        mw.playlist_.set_hover(0);
+        const std::wstring title0 = track_display_title(*app.queue_track(0));
+        mw.tooltip_visible_ = true;
+        mw.tooltip_has_target_ = true;
+        mw.tooltip_text_ = title0;
+        mw.tooltip_key_ = L"q:" + app.queue_track(0)->path;
+        mw.tooltip_anchor_pt_ = p0;
+        mw.tooltip_cursor_pt_ = p0;
+        mw.tooltip_show_at_ms_ = 0;
+        mw.tooltip_hide_at_ms_ = GetTickCount64() + 6000;
+        // A dirty repaint of another queue row (playback tick / hover row
+        // invalidation) must not relocate the visible tooltip into that
+        // row: the repainted pixels must equal the full-paint baseline.
+        const int diff_far = rects_ok ? qa_dirty_repaint_diff(mw, row5) : -1;
+        // Moving to another queue row hides/retargets the old tooltip.
+        const std::wstring title3 = track_display_title(*app.queue_track(3));
+        mw.hover_playlist_row_ = 3;
+        mw.playlist_.set_hover(3);
+        mw.update_song_tooltip_target(p5);
+        const bool moved_ok =
+            !mw.tooltip_visible_ && mw.tooltip_text_ == title3 &&
+            mw.tooltip_key_ == (L"q:" + app.queue_track(3)->path) &&
+            mw.tooltip_anchor_pt_.x == p5.x && mw.tooltip_anchor_pt_.y == p5.y;
+        // Stationary hover re-shows exactly one tooltip at the new row.
+        mw.tick_song_tooltip(GetTickCount64() + 600);
+        const bool reshown_ok =
+            mw.tooltip_visible_ && mw.tooltip_cursor_pt_.x == p5.x &&
+            mw.tooltip_cursor_pt_.y == p5.y && mw.tooltip_text_ == title3;
+        // Partial repaint at the OLD row must not leave a stale tooltip copy.
+        const int diff_old_row = rects_ok ? qa_dirty_repaint_diff(mw, row0) : -1;
+        // Any real mouse movement (> 3 px) hides the tooltip immediately.
+        POINT pm{ p5.x + 6, p5.y };
+        mw.update_song_tooltip_target(pm);
+        const bool hidden_on_move = !mw.tooltip_visible_;
+        qc("E.song_tooltip_single_no_stale",
+           rects_ok && diff_far == 0 && moved_ok && reshown_ok && diff_old_row == 0 &&
+               hidden_on_move,
+           "rects=" + std::to_string(rects_ok) + " diff_far=" + std::to_string(diff_far) +
+               " moved=" + std::to_string(moved_ok) + " reshown=" +
+               std::to_string(reshown_ok) + " diff_old=" + std::to_string(diff_old_row) +
+               " hidden=" + std::to_string(hidden_on_move));
     }
 
     // ---- E6b: stale autoplay fetch is dropped after a queue/seed change ---

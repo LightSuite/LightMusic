@@ -42,6 +42,18 @@ if (Test-Path $SetupManifestPath) {
         Log-Step "Synced setup.manifest version to $Version.0"
     }
 }
+$AppxManifestPath = Join-Path $Root "resources\shellext\AppxManifest.xml"
+if (Test-Path $AppxManifestPath) {
+    $AppxManifest = Get-Content $AppxManifestPath -Raw
+    $AppxManifestUpdated = ([regex]'(<Identity[^>]*?Version=")[^"]+(")').Replace(
+        $AppxManifest,
+        '${1}' + $Version + '.0${2}',
+        1)
+    if ($AppxManifestUpdated -ne $AppxManifest) {
+        [System.IO.File]::WriteAllText($AppxManifestPath, $AppxManifestUpdated, (New-Object System.Text.UTF8Encoding($false)))
+        Log-Step "Synced AppxManifest version to $Version.0"
+    }
+}
 
 Log-Step "Stopping LightMusic if running"
 Get-Process LightMusic -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -64,6 +76,23 @@ foreach ($Dir in @("scripts", "resources", "docs\screenshots", "src", "third_par
     New-Item -ItemType Directory -Force -Path (Join-Path $Stage $Dir) | Out-Null
 }
 Copy-Item (Join-Path $Root "build\LightMusic.exe") $Stage
+foreach ($ShellFile in @("build\lmshellext.dll", "build\LightMusic.identity.msix", "build\lm-sign.cer")) {
+    $p = Join-Path $Root $ShellFile
+    if (Test-Path $p) {
+        Copy-Item $p $Stage
+        if ($ShellFile.EndsWith(".dll", [StringComparison]::OrdinalIgnoreCase)) {
+            Copy-Item $p (Join-Path $Stage "lmshellext.dll") -Force
+        }
+    }
+}
+$shellextRes = Join-Path $Root "resources\shellext"
+if (Test-Path $shellextRes) {
+    Copy-Item $shellextRes (Join-Path $Stage "shellext") -Recurse
+    Copy-Item (Join-Path $shellextRes "AppxManifest.xml") $Stage -Force
+    if (Test-Path (Join-Path $shellextRes "Assets")) {
+        Copy-Item (Join-Path $shellextRes "Assets") $Stage -Recurse
+    }
+}
 Copy-Item (Join-Path $Root "scripts\*") (Join-Path $Stage "scripts")
 Copy-Item (Join-Path $Root "resources\*") (Join-Path $Stage "resources") -Recurse
 if (Test-Path (Join-Path $Root "docs\screenshots")) {

@@ -46,6 +46,20 @@ while ((Get-Date) -lt $deadline) {
         Write-Host "build=$buildHash"
         Write-Host "installed=$installedHash"
         Write-Host "match=True"
+        # Verify the shell integration files were synced next to the installed exe.
+        $installedDir = Join-Path $env:ProgramFiles 'LightMusic'
+        foreach ($pair in @(
+            @((Join-Path $root 'build\lmshellext.dll'), (Join-Path $installedDir 'lmshellext.dll')),
+            @((Join-Path $root 'build\LightMusic.identity.msix'), (Join-Path $installedDir 'LightMusic.identity.msix'))
+        )) {
+            $src = $pair[0]; $dst = $pair[1]
+            if (Test-Path $src) {
+                if (-not (Test-Path $dst)) { throw "Shell file missing next to installed exe: $dst" }
+                $sh = (Get-FileHash $src -Algorithm SHA256).Hash.ToUpperInvariant()
+                $dh = (Get-FileHash $dst -Algorithm SHA256).Hash.ToUpperInvariant()
+                if ($sh -ne $dh) { throw "Shell file hash mismatch: $dst" }
+            }
+        }
         if ($NoRelaunch) { Write-Host 'relaunch=skipped' } else { Write-Host "pid=$pidValue path=$installedExe" }
         exit 0
     }

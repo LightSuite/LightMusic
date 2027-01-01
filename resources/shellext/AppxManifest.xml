@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse package manifest for the LightMusic Explorer shell extension.
+  CLSID {6F3C2A7E-8B41-4D5A-9C72-1E5B8D4F2A63} (lmshellext.dll).
+  Setup/runtime deploy this manifest + Assets\ next to LightMusic.exe so
+  Path/Assets resolve from the external package location. Context-menu
+  ItemTypes mirror src\assoc_support.h.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:desktop="http://schemas.microsoft.com/appx/manifest/desktop/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  xmlns:desktop5="http://schemas.microsoft.com/appx/manifest/desktop/windows10/5"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:desktop7="http://schemas.microsoft.com/appx/manifest/desktop/windows10/7"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  IgnorableNamespaces="uap rescap desktop desktop4 desktop5 desktop6 desktop7 uap10 uap3 com">
+
+  <Identity
+    Name="LightMusic.ShellExtension"
+    Publisher="CN=Daniel Khadour"
+    Version="1.5.40.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>LightMusic Shell Extension</DisplayName>
+    <PublisherDisplayName>Daniel Khadour</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="ShellExtension" Executable="LightMusic.exe" uap10:TrustLevel="mediumIL" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements
+        DisplayName="LightMusic"
+        Description="Explorer context menu for LightMusic"
+        BackgroundColor="#105CA4"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudiomp3">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.mp3</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.mp3</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudioflac">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.flac</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.flac</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudiowav">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.wav</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.wav</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudioaac">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.aac</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.aac</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudiom4a">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.m4a</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.m4a</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudiowma">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.wma</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.wma</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudiomp2">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.mp2</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.mp2</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudioogg">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.ogg</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.ogg</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudioopus">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.opus</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.opus</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+          <uap3:Extension Category="windows.fileTypeAssociation">
+          <uap3:FileTypeAssociation Name="lightmusicaudioaiff">
+            <uap:DisplayName>LightMusic Audio</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes><uap:FileType>.aiff</uap:FileType></uap:SupportedFileTypes>
+            <desktop7:ProgId>LightMusic.aiff</desktop7:ProgId>
+          </uap3:FileTypeAssociation>
+        </uap3:Extension>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer DisplayName="LightMusic">
+              <com:Class Id="6f3c2a7e-8b41-4d5a-9c72-1e5b8d4f2a63" Path="lmshellext.dll" ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop5:ItemType Type="*">
+              <desktop5:Verb Id="LightSuiteLightMusic" Clsid="6f3c2a7e-8b41-4d5a-9c72-1e5b8d4f2a63" />
+            </desktop5:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+</Package>

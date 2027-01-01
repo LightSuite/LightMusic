@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- MSIX identity binding for the Explorer command DLL. The publisher,
+     packageName and applicationId must match AppxManifest.xml of the
+     sparse identity package exactly; without this element Explorer
+     refuses to load the extension (Microsoft sparse-package docs). -->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="0.0.0.0" name="LightMusic.ShellExtension"/>
+  <dependency>
+    <dependentAssembly>
+      <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+                        version="6.0.0.0" processorArchitecture="*"
+                        publicKeyToken="6595b64144ccf1df" language="*"/>
+    </dependentAssembly>
+  </dependency>
+  <msix xmlns="urn:schemas-microsoft-com:msix.v1"
+        publisher="CN=Daniel Khadour"
+        packageName="LightMusic.ShellExtension"
+        applicationId="ShellExtension"/>
+</assembly>

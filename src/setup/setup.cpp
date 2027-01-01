@@ -4,7 +4,7 @@
 //   (no args)                     Installer UI (asInvoker; elevates on Install)
 //   --uninstall                   Uninstaller UI
 //   --unattended [--dir <path>] [--no-system] [--no-shortcuts] [--no-launch] [--no-assoc]
-//                [--relaunch]
+//                [--no-shell] [--relaunch]
 //                                 Silent install for QA/automation. Never
 //                                 launches the app (--no-launch is accepted for
 //                                 symmetry and has no additional effect) unless
@@ -23,7 +23,9 @@
 // installing" was checked (--no-launch disables it). Closing the Done window
 // with X skips the launch.
 //
-// Payload: LightMusic.exe embedded as RCDATA resource 501.
+// Payloads embedded as RCDATA: 501 = LightMusic.exe, 502 = lmshellext.dll,
+// 503 = AppxManifest.xml, 504-507 = shell package logos, 508 = identity msix,
+// 509 = signing certificate.
 
 #include <algorithm>
 #include <cstdio>
@@ -43,10 +45,11 @@
 #include <shobjidl.h>
 #include <initguid.h>
 #include <knownfolders.h>
+#include <tlhelp32.h>
 
 #include "app_icon.h"
 #include "app_version.h"
-#include "assoc_hash.h"
+#include "assoc_registry.h"
 #include "assoc_support.h"
 #include "gfx.h"
 #include "startup_support.h"
@@ -57,11 +60,32 @@
 namespace {
 
 constexpr UINT kPayloadResource = 501;
+constexpr UINT kPayloadShellDll = 502;
+constexpr UINT kPayloadManifest = 503;
+constexpr UINT kPayloadLogoStore = 504;
+constexpr UINT kPayloadLogo150 = 505;
+constexpr UINT kPayloadLogo44 = 506;
+constexpr UINT kPayloadLogoWide = 507;
+constexpr UINT kPayloadIdentityMsix = 508;
+constexpr UINT kPayloadIdentityCer = 509;
 constexpr wchar_t kAppName[] = L"LightMusic";
 constexpr wchar_t kPublisher[] = L"Daniel Khadour";
 constexpr wchar_t kRepoUrl[] = L"https://github.com/LightSuite/LightMusic";
 constexpr wchar_t kUninstallKey[] =
     L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\LightMusic";
+constexpr wchar_t kApprovedKey[] =
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved";
+// Fixed CLSID of lmshellext.dll (must match the sparse package manifest).
+constexpr wchar_t kClsidString[] = L"{6F3C2A7E-8B41-4D5A-9C72-1E5B8D4F2A63}";
+constexpr wchar_t kPackageName[] = L"LightMusic.ShellExtension";
+constexpr wchar_t kShellSettingsKey[] = L"SOFTWARE\\LightMusic\\Shell";
+
+std::wstring parent_dir(const std::wstring& path);
+bool write_payload_resource(UINT resource_id, const std::wstring& target, std::wstring& error);
+void stop_dllhost_for_module(const std::wstring& module_path);
+void register_shell(const std::wstring& dir);
+void unregister_shell();
+void cleanup_associations();
 
 struct Options {
     bool uninstall_mode = false;
@@ -73,6 +97,7 @@ struct Options {
     bool no_startmenu = false;
     bool no_launch = false;
     bool no_assoc = false;
+    bool no_shell = false;
     bool startup = false;
     bool no_startup = false;
     std::wstring dir_override;
@@ -95,6 +120,7 @@ struct SetupState {
     bool opt_start_menu = true;
     bool opt_launch = true;
     bool opt_assoc = true;
+    bool opt_shell = true;
     bool opt_startup = false;
     bool opt_remove_data = false;
     bool installed_before = false;
@@ -108,7 +134,8 @@ struct SetupState {
     UiFonts fonts;
     int dpi = 96;
     HICON icon = nullptr;
-    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_opt4{}, rc_opt5{}, rc_primary{}, rc_secondary{};
+    RECT rc_opt1{}, rc_opt2{}, rc_opt3{}, rc_opt4{}, rc_opt5{}, rc_opt6{}, rc_primary{},
+        rc_secondary{};
     bool hover_primary = false, hover_secondary = false;
     int s(int v) const { return MulDiv(v, dpi, 96); }
 };
@@ -280,7 +307,7 @@ bool is_elevated()
 void notify_shell_item(DWORD event, const std::wstring& path)
 {
     if (!path.empty())
-        SHChangeNotify(event, SHCNF_PATHW | SHCNF_FLUSH, path.c_str(), nullptr);
+        SHChangeNotify(event, SHCNF_PATHW, path.c_str(), nullptr);
 }
 
 bool create_link(const std::wstring& lnk, const std::wstring& target, const std::wstring& workdir,
@@ -322,10 +349,10 @@ bool delete_file_if_exists(const std::wstring& path)
     return e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND;
 }
 
-bool write_payload(const std::wstring& target, std::wstring& error)
+bool write_payload_resource(UINT resource_id, const std::wstring& target, std::wstring& error)
 {
     HINSTANCE inst = GetModuleHandleW(nullptr);
-    HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(kPayloadResource), RT_RCDATA);
+    HRSRC res = FindResourceW(inst, MAKEINTRESOURCEW(resource_id), RT_RCDATA);
     if (!res) {
         error = L"The installer payload is missing.";
         return false;
@@ -363,6 +390,11 @@ bool write_payload(const std::wstring& target, std::wstring& error)
         return false;
     }
     return true;
+}
+
+bool write_payload(const std::wstring& target, std::wstring& error)
+{
+    return write_payload_resource(kPayloadResource, target, error);
 }
 
 bool reg_set_string(HKEY root, const wchar_t* subkey, const wchar_t* name,
@@ -454,66 +486,76 @@ bool read_backup_entry(const std::wstring& ini, const wchar_t* key, std::wstring
 
 bool is_our_progid_for(const wchar_t* ext, const std::wstring& value)
 {
-    if (value.empty())
-        return false;
-    const std::wstring ours = std::wstring(L"LightMusic") + ext;
-    return _wcsicmp(value.c_str(), ours.c_str()) == 0 ||
-           _wcsicmp(value.c_str(), L"Applications\\LightMusic.exe") == 0;
+    return lm::assocreg::is_own_progid_for_ext(value, ext);
 }
 
-// Restores the previous effective handler recorded by the app before its
-// first association change (only when the extension is still ours).
-void restore_associations_from_backup()
+// Uninstall cleanup: restore/delete the HKCU Classes default when our claim
+// or empty shadow is current, release our OpenWith claims and stale
+// UserChoice keys pointing at us, then remove our per-user ProgIDs,
+// Applications entry, capabilities mirror and shell settings. One
+// non-blocking association refresh when anything changed.
+void cleanup_associations()
 {
     const std::wstring ini = backup_ini_path();
-    if (ini.empty() || !file_exists(ini))
-        return;
-    std::vector<assoc_hash::DefaultRequest> requests;
+    bool changed = false;
+    std::vector<lm::assocreg::ClaimRequest> claims;
     for (const wchar_t* ext : lm::assoc::kExts) {
-        std::wstring previous;
-        const std::wstring key(ext + 1);
-        if (!read_backup_entry(ini, key.c_str(), previous))
-            continue;
-        const std::wstring fe =
-            std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") +
-            ext;
-        std::wstring choice;
-        bool choice_ours = false;
-        if (reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoiceLatest\\ProgId").c_str(),
-                           L"ProgId", choice) ||
-            reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoiceLatest").c_str(), L"ProgId",
-                           choice) ||
-            reg_get_string(HKEY_CURRENT_USER, (fe + L"\\UserChoice").c_str(), L"ProgId",
-                           choice)) {
-            choice_ours = is_our_progid_for(ext, choice);
-        }
-        if (choice_ours) {
-            assoc_hash::DefaultRequest req;
-            req.ext = ext;
-            if (!previous.empty() && !is_our_progid_for(ext, previous)) {
-                req.progid = previous;
-                req.enable = true;
-            } else {
-                req.progid = std::wstring(L"LightMusic") + ext;
-                req.enable = false;
-            }
-            requests.push_back(std::move(req));
-        }
+        const std::wstring progid = std::wstring(L"LightMusic") + ext;
+        claims.push_back(lm::assocreg::ClaimRequest{ ext, progid, false });
         const std::wstring ext_key = std::wstring(L"Software\\Classes\\") + ext;
-        std::wstring classes_value;
-        if (reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", classes_value) &&
-            is_our_progid_for(ext, classes_value)) {
-            if (!previous.empty() && !is_our_progid_for(ext, previous))
-                reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", previous);
-            else
-                reg_delete_value(HKEY_CURRENT_USER, ext_key.c_str(), L"");
+        std::wstring current;
+        const bool had = reg_get_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", current);
+        if (had && (current.empty() || is_our_progid_for(ext, current))) {
+            std::wstring previous;
+            const bool has_previous =
+                !ini.empty() &&
+                read_backup_entry(ini, std::wstring(ext).substr(1).c_str(), previous);
+            if (has_previous && !previous.empty() && !is_our_progid_for(ext, previous)) {
+                if (current != previous) {
+                    if (reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", previous))
+                        changed = true;
+                }
+            } else {
+                std::wstring hklm;
+                const bool hklm_ours =
+                    reg_get_string(HKEY_LOCAL_MACHINE, ext_key.c_str(), L"", hklm) &&
+                    is_our_progid_for(ext, hklm);
+                if (hklm_ours) {
+                    if (current != L"") {
+                        if (reg_set_string(HKEY_CURRENT_USER, ext_key.c_str(), L"", L""))
+                            changed = true;
+                    }
+                } else if (had) {
+                    reg_delete_value(HKEY_CURRENT_USER, ext_key.c_str(), L"");
+                    changed = true;
+                }
+            }
         }
+        const std::wstring progid_key = std::wstring(L"Software\\Classes\\") + progid;
+        if (RegDeleteTreeW(HKEY_CURRENT_USER, progid_key.c_str()) == ERROR_SUCCESS)
+            changed = true;
     }
-    if (!requests.empty()) {
+    if (!claims.empty()) {
         std::vector<bool> results;
-        assoc_hash::apply_defaults_batch(requests, results, /*notify=*/true);
+        if (lm::assocreg::apply_claims(claims, results, /*notify=*/false))
+            changed = true;
     }
-    delete_file_if_exists(ini);
+    if (RegDeleteTreeW(HKEY_CURRENT_USER,
+                       L"Software\\Classes\\Applications\\LightMusic.exe") == ERROR_SUCCESS)
+        changed = true;
+    if (RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightMusic") == ERROR_SUCCESS)
+        changed = true;
+    HKEY registered = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, KEY_SET_VALUE,
+                      &registered) == ERROR_SUCCESS) {
+        if (RegDeleteValueW(registered, L"LightMusic") == ERROR_SUCCESS)
+            changed = true;
+        RegCloseKey(registered);
+    }
+    if (!ini.empty())
+        delete_file_if_exists(ini);
+    if (changed)
+        lm::assocreg::notify_changed();
 }
 
 bool dir_exists(const std::wstring& p)
@@ -571,8 +613,8 @@ void close_running_app()
 }
 
 bool install_product(const std::wstring& dir, bool create_desktop, bool create_startmenu,
-                     bool seed_associations, bool opt_startup, bool elevated_allowed_system,
-                     std::wstring& status, bool& error)
+                     bool seed_associations, bool integrate_shell, bool opt_startup,
+                     bool elevated_allowed_system, std::wstring& status, bool& error)
 {
     error = false;
     auto fail = [&](const std::wstring& msg) {
@@ -584,11 +626,62 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
     if (mk != ERROR_SUCCESS && mk != ERROR_ALREADY_EXISTS && mk != ERROR_FILE_EXISTS)
         return fail(L"Could not create " + dir);
     const std::wstring exe = join_ws(dir, L"LightMusic.exe");
+    const std::wstring shell_dll = join_ws(dir, L"lmshellext.dll");
     const std::wstring uninst = join_ws(dir, L"Uninstall.exe");
     close_running_app();
+    if (integrate_shell)
+        stop_dllhost_for_module(shell_dll);
     std::wstring werr;
     if (!write_payload(exe, werr))
         return fail(werr);
+    if (integrate_shell) {
+        if (!write_payload_resource(kPayloadShellDll, shell_dll, werr))
+            return fail(werr);
+        write_payload_resource(kPayloadManifest, join_ws(dir, L"AppxManifest.xml"), werr);
+        const std::wstring assets = join_ws(dir, L"Assets");
+        SHCreateDirectoryExW(nullptr, assets.c_str(), nullptr);
+        write_payload_resource(kPayloadLogoStore, join_ws(assets, L"StoreLogo.png"), werr);
+        write_payload_resource(kPayloadLogo150, join_ws(assets, L"Square150x150Logo.png"), werr);
+        write_payload_resource(kPayloadLogo44, join_ws(assets, L"Square44x44Logo.png"), werr);
+        write_payload_resource(kPayloadLogoWide, join_ws(assets, L"Wide310x150Logo.png"), werr);
+        // Unplated taskbar/app-list target sizes: without them the taskbar
+        // draws the VisualElements background plate behind the rounded tile.
+        static const struct { UINT id; const wchar_t* name; } kUnplated[] = {
+    {510, L"Square44x44Logo.targetsize-16_altform-unplated.png"},
+    {511, L"Square44x44Logo.targetsize-16_altform-lightunplated.png"},
+    {512, L"Square44x44Logo.targetsize-20_altform-unplated.png"},
+    {513, L"Square44x44Logo.targetsize-20_altform-lightunplated.png"},
+    {514, L"Square44x44Logo.targetsize-24_altform-unplated.png"},
+    {515, L"Square44x44Logo.targetsize-24_altform-lightunplated.png"},
+    {516, L"Square44x44Logo.targetsize-30_altform-unplated.png"},
+    {517, L"Square44x44Logo.targetsize-30_altform-lightunplated.png"},
+    {518, L"Square44x44Logo.targetsize-32_altform-unplated.png"},
+    {519, L"Square44x44Logo.targetsize-32_altform-lightunplated.png"},
+    {520, L"Square44x44Logo.targetsize-36_altform-unplated.png"},
+    {521, L"Square44x44Logo.targetsize-36_altform-lightunplated.png"},
+    {522, L"Square44x44Logo.targetsize-40_altform-unplated.png"},
+    {523, L"Square44x44Logo.targetsize-40_altform-lightunplated.png"},
+    {524, L"Square44x44Logo.targetsize-48_altform-unplated.png"},
+    {525, L"Square44x44Logo.targetsize-48_altform-lightunplated.png"},
+    {526, L"Square44x44Logo.targetsize-60_altform-unplated.png"},
+    {527, L"Square44x44Logo.targetsize-60_altform-lightunplated.png"},
+    {528, L"Square44x44Logo.targetsize-64_altform-unplated.png"},
+    {529, L"Square44x44Logo.targetsize-64_altform-lightunplated.png"},
+    {530, L"Square44x44Logo.targetsize-72_altform-unplated.png"},
+    {531, L"Square44x44Logo.targetsize-72_altform-lightunplated.png"},
+    {532, L"Square44x44Logo.targetsize-80_altform-unplated.png"},
+    {533, L"Square44x44Logo.targetsize-80_altform-lightunplated.png"},
+    {534, L"Square44x44Logo.targetsize-96_altform-unplated.png"},
+    {535, L"Square44x44Logo.targetsize-96_altform-lightunplated.png"},
+    {536, L"Square44x44Logo.targetsize-256_altform-unplated.png"},
+    {537, L"Square44x44Logo.targetsize-256_altform-lightunplated.png"},
+        };
+        for (const auto& a : kUnplated)
+            write_payload_resource(a.id, join_ws(assets, a.name), werr);
+        write_payload_resource(kPayloadIdentityMsix, join_ws(dir, L"LightMusic.identity.msix"),
+                               werr);
+        write_payload_resource(kPayloadIdentityCer, join_ws(dir, L"lm-sign.cer"), werr);
+    }
     notify_shell_item(SHCNE_UPDATEITEM, exe);
     const std::wstring self = module_path();
     if (lower_ws(self) != lower_ws(uninst)) {
@@ -618,7 +711,7 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
         shortcuts_changed = true;
     }
     if (shortcuts_changed)
-        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     if (elevated_allowed_system) {
         wchar_t date[16] = L"";
         SYSTEMTIME st{};
@@ -646,72 +739,166 @@ bool install_product(const std::wstring& dir, bool create_desktop, bool create_s
                       static_cast<DWORD>((size_bytes + 1023) / 1024));
         reg_set_dword(HKEY_LOCAL_MACHINE, kUninstallKey, L"NoModify", 1);
         reg_set_dword(HKEY_LOCAL_MACHINE, kUninstallKey, L"NoRepair", 1);
+        if (integrate_shell)
+            register_shell(dir);
+        else
+            unregister_shell();
     }
     status = L"LightMusic " LIGHTMUSIC_VERSION_WIDE L" installed to " + dir;
     return true;
 }
 
-void remove_openwith_registration()
+// --------------------------------------------------------- sparse package ---
+
+std::wstring shell_log_path()
 {
-    for (const wchar_t* ext : lm::assoc::kExts) {
-        const std::wstring progid = std::wstring(L"LightMusic") + ext;
-        const std::wstring ow_key =
-            std::wstring(L"Software\\Classes\\") + ext + L"\\OpenWithProgids";
-        HKEY key = nullptr;
-        if (RegOpenKeyExW(HKEY_CURRENT_USER, ow_key.c_str(), 0, KEY_SET_VALUE, &key) ==
-            ERROR_SUCCESS) {
-            RegDeleteValueW(key, progid.c_str());
-            RegCloseKey(key);
-        }
-        const std::wstring ext_class = std::wstring(L"Software\\Classes\\") + ext;
-        wchar_t value[256] = L"";
-        DWORD size = sizeof(value);
-        if (RegGetValueW(HKEY_CURRENT_USER, ext_class.c_str(), L"", RRF_RT_REG_SZ, nullptr, value,
-                         &size) == ERROR_SUCCESS &&
-            std::wstring(value) == progid) {
-            if (RegOpenKeyExW(HKEY_CURRENT_USER, ext_class.c_str(), 0, KEY_SET_VALUE, &key) ==
-                ERROR_SUCCESS) {
-                RegDeleteValueW(key, L"");
-                RegCloseKey(key);
+    const std::wstring pd = known_folder(FOLDERID_ProgramData);
+    return join_ws(join_ws(pd, kAppName), L"shell-package.log");
+}
+
+void log_shell_package(const wchar_t* what, DWORD exit_code)
+{
+    const std::wstring path = shell_log_path();
+    if (path.empty())
+        return;
+    SHCreateDirectoryExW(nullptr, parent_dir(path).c_str(), nullptr);
+    HANDLE f = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f == INVALID_HANDLE_VALUE)
+        return;
+    wchar_t line[256] = L"";
+    swprintf(line, std::size(line), L"%ls exit=%lu\r\n", what, exit_code);
+    DWORD wrote = 0;
+    WriteFile(f, line, static_cast<DWORD>(wcslen(line) * sizeof(wchar_t)), &wrote, nullptr);
+    CloseHandle(f);
+}
+
+std::wstring ps_quote(std::wstring value)
+{
+    size_t pos = 0;
+    while ((pos = value.find(L'\'', pos)) != std::wstring::npos) {
+        value.insert(pos, L"'");
+        pos += 2;
+    }
+    return value;
+}
+
+DWORD run_powershell(const std::wstring& script)
+{
+    const std::wstring cmdline =
+        L"powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command \"" + script +
+        L"\"";
+    std::vector<wchar_t> mutable_cmd(cmdline.begin(), cmdline.end());
+    mutable_cmd.push_back(L'\0');
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    si.dwFlags = STARTF_USESHOWWINDOW;
+    si.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(nullptr, mutable_cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
+                        nullptr, nullptr, &si, &pi))
+        return ERROR_FILE_NOT_FOUND;
+    const DWORD waited = WaitForSingleObject(pi.hProcess, 60000);
+    DWORD code = 0;
+    if (waited == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        code = ERROR_TIMEOUT;
+    } else {
+        GetExitCodeProcess(pi.hProcess, &code);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return code;
+}
+
+// Best effort: stop dllhost.exe processes that loaded our shell extension
+// before overwriting the DLL on update (Explorer re-loads it on demand).
+void stop_dllhost_for_module(const std::wstring& module_path)
+{
+    if (module_path.empty())
+        return;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE)
+        return;
+    PROCESSENTRY32W pe{};
+    pe.dwSize = sizeof(pe);
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (_wcsicmp(pe.szExeFile, L"dllhost.exe") != 0)
+                continue;
+            HANDLE proc = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ | PROCESS_TERMINATE,
+                                      FALSE, pe.th32ProcessID);
+            if (!proc)
+                continue;
+            HANDLE mods = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32,
+                                                   pe.th32ProcessID);
+            if (mods != INVALID_HANDLE_VALUE) {
+                MODULEENTRY32W me{};
+                me.dwSize = sizeof(me);
+                if (Module32FirstW(mods, &me)) {
+                    do {
+                        if (_wcsicmp(me.szExePath, module_path.c_str()) == 0) {
+                            TerminateProcess(proc, 0);
+                            break;
+                        }
+                    } while (Module32NextW(mods, &me));
+                }
+                CloseHandle(mods);
             }
-        }
-        const std::wstring progid_key = std::wstring(L"Software\\Classes\\") + progid;
-        RegDeleteTreeW(HKEY_CURRENT_USER, progid_key.c_str());
-        // Clear per-user default choices only when they still point at our ProgID.
-        const std::wstring file_exts =
-            std::wstring(L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\") +
-            ext;
-        const std::wstring latest = file_exts + L"\\UserChoiceLatest";
-        wchar_t choice[256] = L"";
-        DWORD choice_size = sizeof(choice);
-        bool latest_ours = false;
-        if (RegGetValueW(HKEY_CURRENT_USER, (latest + L"\\ProgId").c_str(), L"ProgId",
-                         RRF_RT_REG_SZ, nullptr, choice, &choice_size) == ERROR_SUCCESS &&
-            progid == choice)
-            latest_ours = true;
-        choice_size = sizeof(choice);
-        if (!latest_ours &&
-            RegGetValueW(HKEY_CURRENT_USER, latest.c_str(), L"ProgId", RRF_RT_REG_SZ, nullptr,
-                         choice, &choice_size) == ERROR_SUCCESS &&
-            progid == choice)
-            latest_ours = true;
-        if (latest_ours)
-            RegDeleteTreeW(HKEY_CURRENT_USER, latest.c_str());
-        choice_size = sizeof(choice);
-        if (RegGetValueW(HKEY_CURRENT_USER, (file_exts + L"\\UserChoice").c_str(), L"ProgId",
-                         RRF_RT_REG_SZ, nullptr, choice, &choice_size) == ERROR_SUCCESS &&
-            progid == choice)
-            RegDeleteTreeW(HKEY_CURRENT_USER, (file_exts + L"\\UserChoice").c_str());
+            CloseHandle(proc);
+        } while (Process32NextW(snap, &pe));
     }
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Applications\\LightMusic.exe");
-    RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\LightMusic");
-    HKEY registered = nullptr;
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\RegisteredApplications", 0, KEY_SET_VALUE,
-                      &registered) == ERROR_SUCCESS) {
-        RegDeleteValueW(registered, L"LightMusic");
-        RegCloseKey(registered);
+    CloseHandle(snap);
+}
+
+void register_shell(const std::wstring& dir)
+{
+    const std::wstring dll = join_ws(dir, L"lmshellext.dll");
+    const std::wstring clsid_key = std::wstring(L"Software\\Classes\\CLSID\\") + kClsidString;
+    reg_set_string(HKEY_LOCAL_MACHINE, clsid_key.c_str(), nullptr, L"LightMusic");
+    reg_set_string(HKEY_LOCAL_MACHINE, (clsid_key + L"\\InprocServer32").c_str(), nullptr, dll);
+    reg_set_string(HKEY_LOCAL_MACHINE, (clsid_key + L"\\InprocServer32").c_str(), L"ThreadingModel",
+                   L"Apartment");
+    reg_set_string(HKEY_LOCAL_MACHINE, kApprovedKey, kClsidString, L"LightMusic");
+    reg_set_dword(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"Integrate", 1);
+    reg_set_dword(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"Cascade", 1);
+    reg_set_dword(HKEY_LOCAL_MACHINE, kShellSettingsKey, L"Icons", 1);
+
+    const std::wstring msix = join_ws(dir, L"LightMusic.identity.msix");
+    const std::wstring cer = join_ws(dir, L"lm-sign.cer");
+    if (file_exists(msix) && file_exists(cer)) {
+        const std::wstring qdir = ps_quote(dir);
+        const std::wstring qmsix = ps_quote(msix);
+        const std::wstring qcer = ps_quote(cer);
+        const std::wstring script =
+            L"Import-Certificate -FilePath '" + qcer +
+            L"' -CertStoreLocation 'Cert:\\CurrentUser\\TrustedPeople' -ErrorAction SilentlyContinue | Out-Null; "
+            L"Import-Certificate -FilePath '" + qcer +
+            L"' -CertStoreLocation 'Cert:\\LocalMachine\\TrustedPeople' -ErrorAction SilentlyContinue | Out-Null; "
+            L"try { Add-AppxPackage -Path '" + qmsix + L"' -ExternalLocation '" + qdir +
+            L"' -ErrorAction Stop } catch { "
+            L"if ($_.Exception.Message -match '80073CFB') { "
+            L"Get-AppxPackage -Name '" + std::wstring(kPackageName) +
+            L"' | Remove-AppxPackage -ErrorAction SilentlyContinue; "
+            L"Add-AppxPackage -Path '" + qmsix + L"' -ExternalLocation '" + qdir +
+            L"' -ErrorAction Stop } else { exit 1 } }";
+        log_shell_package(L"register-sparse-signed", run_powershell(script));
+    } else {
+        log_shell_package(L"register-sparse-missing-payload", 0);
     }
-    SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST | SHCNF_FLUSH, nullptr, nullptr);
+}
+
+void unregister_shell()
+{
+    const std::wstring script =
+        L"$p = Get-AppxPackage -Name '" + std::wstring(kPackageName) +
+        L"' -ErrorAction SilentlyContinue; "
+        L"if ($p) { Remove-AppxPackage -Package $p.PackageFullName -ErrorAction SilentlyContinue }";
+    log_shell_package(L"deregister-sparse", run_powershell(script));
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE,
+                   (std::wstring(L"Software\\Classes\\CLSID\\") + kClsidString).c_str());
+    reg_delete_value(HKEY_LOCAL_MACHINE, kApprovedKey, kClsidString);
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, kShellSettingsKey);
 }
 
 bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool remove_system,
@@ -732,10 +919,10 @@ bool uninstall_cleanup(const std::wstring& dir, bool remove_data, bool remove_sy
             notify_shell_item(SHCNE_DELETE, startmenu);
     }
     if (remove_system) {
-        restore_associations_from_backup();
+        unregister_shell();
         apply_run_startup(std::wstring(), false);
     }
-    remove_openwith_registration();
+    cleanup_associations();
     if (remove_system)
         reg_delete_tree(HKEY_LOCAL_MACHINE, kUninstallKey);
     if (remove_data) {
@@ -1082,6 +1269,9 @@ void paint_setup(SetupState& st)
     st.rc_opt5 = RECT{ left, y, right, y + st.s(26) };
     checkbox(st.rc_opt5, L"Start with Windows (minimized to tray)", st.opt_startup);
     y += st.s(26);
+    st.rc_opt6 = RECT{ left, y, right, y + st.s(26) };
+    checkbox(st.rc_opt6, L"Integrate with Explorer", st.opt_shell);
+    y += st.s(26);
     y += st.s(10);
     if (!st.status.empty()) {
         draw_wrapped(c, st.fonts.small_strong, st.status,
@@ -1110,7 +1300,7 @@ void do_install(SetupState& st)
     UpdateWindow(st.hwnd);
     const bool system = !g_opt.no_system && g_opt.elevated;
     const bool ok = install_product(st.install_dir, st.opt_desktop, st.opt_start_menu,
-                                    st.opt_assoc, st.opt_startup, system, st.status,
+                                    st.opt_assoc, st.opt_shell, st.opt_startup, system, st.status,
                                     st.status_error);
     st.install_ok = ok;
     st.stage = SetupState::Stage::Done;
@@ -1235,6 +1425,11 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
+            if (in_row(st->rc_opt6)) {
+                st->opt_shell = !st->opt_shell;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             if (in(st->rc_primary)) {
                 if (!g_opt.elevated && !g_opt.no_system) {
                     std::wstring extra;
@@ -1246,6 +1441,8 @@ LRESULT CALLBACK setup_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                         extra += L" --no-launch";
                     if (!st->opt_assoc)
                         extra += L" --no-assoc";
+                    if (!st->opt_shell)
+                        extra += L" --no-shell";
                     extra += st->opt_startup ? L" --startup" : L" --no-startup";
                     if (!g_opt.dir_override.empty())
                         extra += L" --dir \"" + g_opt.dir_override + L"\"";
@@ -1322,6 +1519,8 @@ Options parse_options()
             o.relaunch = true;
         else if (a == L"--no-assoc")
             o.no_assoc = true;
+        else if (a == L"--no-shell")
+            o.no_shell = true;
         else if (a == L"--startup")
             o.startup = true;
         else if (a == L"--no-startup")
@@ -1403,7 +1602,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         std::wstring status;
         bool error = false;
         const bool ok = install_product(dir, !g_opt.no_shortcuts, !g_opt.no_shortcuts,
-                                        !g_opt.no_assoc, opt_startup,
+                                        !g_opt.no_assoc, !g_opt.no_shell, opt_startup,
                                         !g_opt.no_system && g_opt.elevated, status, error);
         if (ok && g_opt.relaunch)
             launch_app_unelevated(join_ws(dir, L"LightMusic.exe"));
@@ -1430,6 +1629,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
         st->opt_start_menu = !g_opt.no_startmenu && !g_opt.no_shortcuts;
         st->opt_launch = !g_opt.no_launch;
         st->opt_assoc = !g_opt.no_assoc;
+        st->opt_shell = !g_opt.no_shell;
         st->opt_startup = g_opt.startup
                               ? true
                               : g_opt.no_startup
@@ -1449,7 +1649,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int)
     wc.lpszClassName = L"LightMusic.Setup";
     RegisterClassExW(&wc);
 
-    const int cw = st->s(560), ch = st->s(432);
+    const int cw = st->s(560), ch = st->s(462);
     RECT work{};
     SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
     const DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_VISIBLE;
