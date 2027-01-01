@@ -137,7 +137,7 @@ public:
     bool row_is_liked(size_t row) const override;
     std::wstring row_artwork_path(size_t row) const override;
     int row_number(size_t row) const override;
-    // Trailing "Recommended for you" section on the main Liked Songs list.
+    // Trailing "Recommended for you" section on saved collection views.
     bool main_autoplay_section_visible() const;
     size_t autoplay_row_count() const override
     {
@@ -148,6 +148,7 @@ public:
         return !radio_active_ && row < recommended_.size() ? &recommended_[row] : nullptr;
     }
     bool autoplay_row_is_current(size_t row) const override;
+    int autoplay_current_row() const { return autoplay_current_index(); }
 
     // QueueRowModel: play queue rows shown in the right playlist sidebar.
     size_t queue_size() const override;
@@ -175,6 +176,7 @@ public:
     }
     bool autoplay_row_is_liked(size_t index) const override;
     std::wstring autoplay_seed_title() const override { return autoplay_seed_title_; }
+    bool autoplay_playback_active() const override { return autoplay_playing_; }
     bool autoplay_enabled() const override { return settings_.autoplay_youtube; }
     bool autoplay_collapsed() const override { return settings_.autoplay_collapsed; }
 
@@ -357,7 +359,8 @@ public:
                                int replace_index, bool save = true, bool open_after = true,
                                bool autoplay = false, int playlist_limit = 0,
                                const std::wstring& autoplay_key = std::wstring(),
-                               const std::wstring& autoplay_query = std::wstring());
+                               const std::wstring& autoplay_query = std::wstring(),
+                               bool autoplay_append = false);
     void refresh_youtube_playlist(int index);
     void open_youtube_playlist(int index);
     void refresh_youtube_home();
@@ -457,13 +460,20 @@ public:
     // Single source of truth for "what plays next": used by the transport
     // up-next line and by Next/natural-end advancement.
     struct NextDecision {
-        enum Kind { None, QueueTrack, Recommendation, LoadingRecommendations };
+        enum Kind {
+            None,
+            QueueTrack,
+            Recommendation,
+            AutoplayTrack,
+            LoadingRecommendations
+        };
         Kind kind = None;
         const Track* track = nullptr;
     };
     NextDecision decide_next_playback(bool natural_end) const;
     void play_visible_row(int row);
     void play_visible_rows(const std::vector<int>& rows, int current_row);
+    bool reuse_existing_playlist_queue(int current_row);
     void explorer_play_row(int row);
     void explorer_play_all(const std::wstring& folder_path);
     void play_tracks(std::vector<Track> items, int current,
@@ -521,8 +531,6 @@ public:
     void discard_autoplay_row(int index);
     void set_autoplay_enabled(bool on);
     void set_autoplay_collapsed(bool collapsed);
-    // True while the main pane shows Liked Songs (local saved or YouTube).
-    bool main_liked_songs_view_active() const;
     void show_queue_sidebar();
     void toggle_play_pause();
     void next_track();
@@ -604,6 +612,7 @@ public:
     std::wstring queue_header_title() const;
     bool restore_queue_origin_view();
     bool current_belongs_to_recommendations() const;
+    const Track* current_playback_track() const { return active_playback_track(); }
     // Opens the transient main-pane "Recommended for you" view: the currently
     // playing song followed by the remaining autoplay recommendations.
     void open_recommended_view();
@@ -743,7 +752,7 @@ private:
     void restore_play_history_from_settings();
     std::vector<PlaybackHistoryEntry> play_history_; // oldest first; back = current
     bool suppress_play_history_ = false;
-    void maybe_start_autoplay_prefetch(bool force = false);
+    void maybe_start_autoplay_prefetch(bool force = false, bool append = false);
     void clear_autoplay_recommendations();
     void refresh_recommended_view();
     void record_autoplay_played(const std::wstring& video_id);
@@ -849,6 +858,11 @@ private:
     std::vector<Track> recommended_;
     std::vector<Track> recommended_view_tracks_;
     std::wstring autoplay_current_path_;
+    bool autoplay_playing_ = false; // playing the recommendation feed, queue untouched
+    int autoplay_current_index() const;
+    int autoplay_index_for_path(const std::wstring& path) const;
+    const Track* active_playback_track() const;
+    void leave_autoplay_playback();
     std::wstring autoplay_seed_title_; // track the current recommendations came from
     std::deque<std::wstring> autoplay_played_; // last 50 played YouTube ids (FIFO)
     std::deque<std::wstring> autoplay_discarded_; // discarded ids this session (FIFO, max 200)
@@ -862,6 +876,8 @@ private:
         bool save = true;
         bool open_after = true;
         bool autoplay = false; // RD mix continuation, never saved/opened as a playlist
+        bool autoplay_append = false; // append to the existing feed at the end
+        int autoplay_after_index = -1; // feed row current when extension requested
         std::wstring autoplay_for; // video id the mix was requested for
         std::wstring autoplay_key; // seed key (video id or "local:<fold(query)>")
         std::wstring autoplay_query; // local seed "artist title" resolved via search

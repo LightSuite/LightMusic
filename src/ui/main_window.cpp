@@ -2299,12 +2299,8 @@ bool MainWindow::go_to_playing_origin()
     }
     if (hwnd_)
         InvalidateRect(hwnd_, &rc_sidebar_, FALSE);
-    const Track* current =
-        app_->radio_active()
-            ? app_->current_radio_track()
-            : (app_->queue_current_index() >= 0
-                   ? app_->queue_track(static_cast<size_t>(app_->queue_current_index()))
-                   : nullptr);
+    const Track* current = app_->radio_active() ? app_->current_radio_track()
+                                                : app_->current_playback_track();
     if (current) {
         layout();
         int row = app_->find_visible_row_by_path(current->path);
@@ -2356,6 +2352,8 @@ void MainWindow::sync_timer_interval()
     if (autoplay_flash_until_ms_ != 0)
         desired = 100;
     if (upnext_click_deadline_ms_ != 0)
+        desired = 100;
+    if (tooltip_has_target_ || tooltip_visible_)
         desired = 100;
     if (desired != timer_interval_ms_) {
         timer_interval_ms_ = desired;
@@ -3819,11 +3817,13 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
     }
 
     // Row-action tooltip on queue/recommended buttons (button hover only).
+    bool drew_action_tip = false;
     if (playlist_visible() &&
         playlist_.hover_action() != PlaylistSidebar::ActionButton::None) {
         const std::wstring tip = playlist_.hover_action_tooltip(*app_);
         const RECT anchor = playlist_.hover_action_rect(*app_);
         if (!tip.empty() && anchor.right > anchor.left) {
+            drew_action_tip = true;
             const SIZE ts = canvas.text_size(fonts_.small, tip);
             const int pad_x = canvas.s(8);
             const int pad_y = canvas.s(4);
@@ -3841,6 +3841,71 @@ void MainWindow::paint(HDC target, int width, int height, const RECT& dirty)
                          theme.border);
             RECT tt{ left + pad_x, top, left + tw - pad_x, top + th };
             canvas.text(fonts_.small, tip, tt, DT_LEFT | DT_VCENTER, theme.text);
+        }
+    }
+
+    // Full song title tooltip: delayed show, hides on mouse movement/leave.
+    if (tooltip_visible_ && !tooltip_text_.empty() && drag_ == DRAG_NONE &&
+        !list_pressed_ && app_) {
+        const std::wstring& row_title = tooltip_text_;
+        if (!row_title.empty()) {
+            const int pad_x = canvas.s(8);
+            const int pad_y = canvas.s(4);
+            const int max_w = std::max(canvas.s(100),
+                                       std::min(width - canvas.s(24), canvas.s(520)));
+            std::vector<std::wstring> lines;
+            size_t start = 0;
+            while (start < row_title.size() && lines.size() < 6) {
+                while (start < row_title.size() && row_title[start] == L' ')
+                    ++start;
+                if (start >= row_title.size())
+                    break;
+                size_t end = start;
+                size_t last_break = std::wstring::npos;
+                while (end < row_title.size()) {
+                    if (row_title[end] == L' ')
+                        last_break = end;
+                    const std::wstring candidate = row_title.substr(start, end - start + 1);
+                    if (end > start &&
+                        canvas.text_size(fonts_.small, candidate).cx > max_w)
+                        break;
+                    ++end;
+                }
+                if (end < row_title.size() && last_break != std::wstring::npos &&
+                    last_break > start)
+                    end = last_break + 1;
+                lines.push_back(row_title.substr(start, end - start));
+                while (!lines.back().empty() && lines.back().back() == L' ')
+                    lines.back().pop_back();
+                start = end;
+            }
+            int text_w = 0;
+            for (const std::wstring& line : lines)
+                text_w = std::max(text_w, static_cast<int>(
+                                               canvas.text_size(fonts_.small, line).cx));
+            const SIZE line_sz = canvas.text_size(fonts_.small, L"Ag");
+            const int line_h = static_cast<int>(line_sz.cy) + canvas.s(2);
+            const int tw = text_w + pad_x * 2;
+            const int th = line_h * static_cast<int>(lines.size()) + pad_y * 2;
+            const int min_left = static_cast<int>(clip.left) + canvas.s(4);
+            const int max_left = std::max(min_left, width - tw - canvas.s(4));
+            const int left =
+                std::clamp(static_cast<int>(tooltip_cursor_pt_.x) + canvas.s(14), min_left,
+                           max_left);
+            int top = static_cast<int>(tooltip_cursor_pt_.y) + canvas.s(20);
+            if (top + th > static_cast<int>(clip.bottom) - canvas.s(4))
+                top = static_cast<int>(tooltip_cursor_pt_.y) - th - canvas.s(10);
+            top = std::clamp(top, static_cast<int>(clip.top) + canvas.s(4),
+                             std::max(static_cast<int>(clip.top) + canvas.s(4),
+                                      static_cast<int>(clip.bottom) - th - canvas.s(4)));
+            canvas.boxed(left, top, left + tw, top + th, canvas.s(6), theme.card,
+                         theme.border);
+            for (size_t i = 0; i < lines.size(); ++i) {
+                RECT tr{ left + pad_x, top + pad_y + static_cast<int>(i) * line_h,
+                         left + tw - pad_x,
+                         top + pad_y + static_cast<int>(i + 1) * line_h };
+                canvas.text(fonts_.small, lines[i], tr, DT_LEFT | DT_VCENTER, theme.text);
+            }
         }
     }
 
@@ -4148,12 +4213,120 @@ void MainWindow::ensure_mouse_tracking()
         mouse_tracking_ = true;
 }
 
+void MainWindow::hide_song_tooltip()
+{
+    if (tooltip_visible_ && hwnd_)
+        InvalidateRect(hwnd_, nullptr, FALSE);
+    tooltip_visible_ = false;
+    tooltip_hide_at_ms_ = 0;
+}
+
+void MainWindow::clear_song_tooltip()
+{
+    hide_song_tooltip();
+    tooltip_has_target_ = false;
+    tooltip_key_.clear();
+    tooltip_text_.clear();
+    tooltip_show_at_ms_ = 0;
+    tooltip_anchor_pt_ = POINT{};
+}
+
+void MainWindow::update_song_tooltip_target(POINT pt)
+{
+    if (!app_ || drag_ != DRAG_NONE || list_pressed_ ||
+        (playlist_visible() &&
+         playlist_.hover_action() != PlaylistSidebar::ActionButton::None)) {
+        clear_song_tooltip();
+        return;
+    }
+    const Track* track = nullptr;
+    const wchar_t* prefix = L"";
+    if (playlist_visible() && hover_playlist_row_ >= 0 &&
+        static_cast<size_t>(hover_playlist_row_) < app_->queue_count()) {
+        track = app_->queue_track(static_cast<size_t>(hover_playlist_row_));
+        prefix = L"q:";
+    } else if (playlist_visible() && playlist_.hover_autoplay() >= 0 &&
+               static_cast<size_t>(playlist_.hover_autoplay()) < app_->autoplay_size()) {
+        track = app_->autoplay_track_at(static_cast<size_t>(playlist_.hover_autoplay()));
+        prefix = L"qa:";
+    } else if (hover_row_ >= 0 && static_cast<size_t>(hover_row_) < app_->row_count()) {
+        track = app_->visible_track(hover_row_);
+        prefix = L"m:";
+    } else if (hover_autoplay_row_ >= 0 &&
+               static_cast<size_t>(hover_autoplay_row_) < app_->autoplay_size()) {
+        track = app_->autoplay_track_at(static_cast<size_t>(hover_autoplay_row_));
+        prefix = L"ma:";
+    }
+    if (!track || track->path.empty()) {
+        clear_song_tooltip();
+        return;
+    }
+    const std::wstring title = track_display_title(*track);
+    if (title.empty()) {
+        clear_song_tooltip();
+        return;
+    }
+    const std::wstring key = std::wstring(prefix) + track->path;
+    const ULONGLONG now = GetTickCount64();
+    constexpr int kTooltipDelayMs = 450;
+    if (!tooltip_has_target_ || key != tooltip_key_) {
+        hide_song_tooltip();
+        tooltip_has_target_ = true;
+        tooltip_key_ = key;
+        tooltip_text_ = title;
+        tooltip_anchor_pt_ = pt;
+        tooltip_show_at_ms_ = now + kTooltipDelayMs;
+        sync_timer_interval();
+        return;
+    }
+    // Same row: any actual mouse movement hides the tooltip and restarts the
+    // delay; a stationary cursor shows it after the standard delay.
+    const int dx = std::abs(static_cast<int>(pt.x) - static_cast<int>(tooltip_anchor_pt_.x));
+    const int dy = std::abs(static_cast<int>(pt.y) - static_cast<int>(tooltip_anchor_pt_.y));
+    if (dx > 3 || dy > 3) {
+        if (tooltip_visible_)
+            hide_song_tooltip();
+        tooltip_anchor_pt_ = pt;
+        tooltip_show_at_ms_ = now + kTooltipDelayMs;
+        sync_timer_interval();
+    }
+}
+
+void MainWindow::tick_song_tooltip(ULONGLONG now)
+{
+    if (!tooltip_has_target_ || tooltip_text_.empty()) {
+        if (tooltip_visible_)
+            hide_song_tooltip();
+        return;
+    }
+    if (tooltip_visible_) {
+        if (tooltip_hide_at_ms_ != 0 && now >= tooltip_hide_at_ms_) {
+            // Auto-hide after the standard display window; re-hover/move shows
+            // it again after a fresh delay.
+            clear_song_tooltip();
+        }
+        return;
+    }
+    if (tooltip_show_at_ms_ != 0 && now >= tooltip_show_at_ms_ && drag_ == DRAG_NONE &&
+        !list_pressed_) {
+        tooltip_visible_ = true;
+        tooltip_cursor_pt_ = tooltip_anchor_pt_;
+        tooltip_hide_at_ms_ = now + 6000;
+        tooltip_show_at_ms_ = 0;
+        if (hwnd_)
+            InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
 void MainWindow::update_hover(POINT pt)
 {
     if (!app_)
         return;
-    if (drag_ != DRAG_NONE || list_pressed_)
+    hover_pt_ = pt;
+    if (drag_ != DRAG_NONE || list_pressed_) {
+        clear_song_tooltip();
         return;
+    }
 
     const int new_caption = caption_button_at(pt);
     if (new_caption != caption_hover_) {
@@ -4399,11 +4572,15 @@ void MainWindow::update_hover(POINT pt)
         }
     }
 
+    update_song_tooltip_target(pt);
     ensure_mouse_tracking();
 }
 
 void MainWindow::reset_interaction_state(unsigned flags)
 {
+    if (flags & (kResetHoverAll | kResetWidgetHover | kResetPlaylistHover |
+                 kResetSidebarRowHover | kResetListPress))
+        clear_song_tooltip();
     if (flags & kResetPressed) {
         if (caption_pressed_ != 0 && hwnd_) {
             caption_pressed_ = 0;
@@ -4589,6 +4766,7 @@ void MainWindow::set_search_focus(bool focused)
 
 void MainWindow::on_mouse_leave()
 {
+    clear_song_tooltip();
     if (drag_ == DRAG_LIST_MIDDLE && !autoscroll_held_) {
         cancel_list_autoscroll();
         return;
@@ -5021,6 +5199,7 @@ void MainWindow::on_mouse_down(POINT pt)
 {
     if (!app_)
         return;
+    clear_song_tooltip();
     if (upnext_click_deadline_ms_ != 0) {
         const TransportState tst = app_->transport_state();
         const bool on_upnext = point_in(rc_transport_, pt) &&
@@ -6929,6 +7108,7 @@ void MainWindow::on_wheel(POINT screen_pt, int delta)
 {
     if (!app_ || delta == 0)
         return;
+    clear_song_tooltip();
     POINT pt = screen_pt;
     ScreenToClient(hwnd_, &pt);
     int steps = delta / WHEEL_DELTA;
@@ -8318,6 +8498,8 @@ const Track* MainWindow::current_playback_track() const
         return nullptr;
     if (app_->radio_active())
         return app_->current_radio_track();
+    if (const Track* active = app_->current_playback_track())
+        return active;
     const int current = app_->queue_current_index();
     return current >= 0 ? app_->queue_track(static_cast<size_t>(current)) : nullptr;
 }
@@ -9336,6 +9518,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_TIMER:
         if (wparam == 1 && app_) {
             app_->on_timer();
+            tick_song_tooltip(GetTickCount64());
             consume_upnext_pending_click(GetTickCount64());
             app_->maybe_extend_search(track_list_.scroll_row() + track_list_.visible_rows() - 1);
             if (search_focused_ && search_caret_blink_deadline_ms_ != 0 &&
@@ -9358,11 +9541,24 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
                         if (rr.bottom > rr.top)
                             InvalidateRect(hwnd_, &rr, FALSE);
                     }
+                    const int rec = app_->autoplay_current_row();
+                    if (rec >= 0) {
+                        const RECT rr = track_list_.autoplay_row_rect(rec);
+                        if (rr.bottom > rr.top)
+                            InvalidateRect(hwnd_, &rr, FALSE);
+                    }
                 }
                 if (playlist_visible()) {
-                    const RECT pr = playlist_.queue_row_rect(app_->queue_current_index());
-                    if (pr.bottom > pr.top)
-                        InvalidateRect(hwnd_, &pr, FALSE);
+                    const int rec = app_->autoplay_current_row();
+                    if (rec >= 0) {
+                        const RECT pr = playlist_.autoplay_row_rect(rec);
+                        if (pr.bottom > pr.top)
+                            InvalidateRect(hwnd_, &pr, FALSE);
+                    } else {
+                        const RECT pr = playlist_.queue_row_rect(app_->queue_current_index());
+                        if (pr.bottom > pr.top)
+                            InvalidateRect(hwnd_, &pr, FALSE);
+                    }
                 }
             }
             if (autoplay_flash_until_ms_ != 0) {

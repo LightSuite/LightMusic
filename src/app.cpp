@@ -376,7 +376,7 @@ bool App::explorer_row_is_current(size_t row) const
     const ExplorerEntry& entry = explorer_entries_[row];
     if (entry.is_folder)
         return false;
-    const Track* current = queue_.current();
+    const Track* current = active_playback_track();
     return current && current->path == entry.full_path;
 }
 
@@ -1414,7 +1414,7 @@ void App::apply_audio_settings()
         player_.set_track_gain(gain);
         return;
     }
-    if (const Track* current = queue_.current())
+    if (const Track* current = active_playback_track())
         player_.set_track_gain(replaygain_linear_gain(*current));
     else
         player_.set_track_gain(1.0f);
@@ -1433,7 +1433,7 @@ void App::drain_replaygain_results()
         for (const auto& item : ready)
             rg_analysis_state_->pending.erase(item.first);
     }
-    const Track* current = queue_.current();
+    const Track* current = active_playback_track();
     bool affects_current = false;
     for (const auto& item : ready) {
         rg_analysis_cache_[item.first] = item.second;
@@ -2853,7 +2853,7 @@ bool App::restore_queue_origin_view()
 
 bool App::current_belongs_to_recommendations() const
 {
-    const Track* current = queue_.current();
+    const Track* current = active_playback_track();
     return current && !autoplay_current_path_.empty() &&
            current->path == autoplay_current_path_;
 }
@@ -2947,14 +2947,10 @@ void App::recompute_view()
         return;
     }
     if (view_mode_ == ViewMode::Recommended) {
-        recommended_view_tracks_.clear();
-        if (const Track* current = queue_.current())
-            recommended_view_tracks_.push_back(*current);
-        for (const Track& rec : recommended_) {
-            if (!recommended_view_tracks_.empty() &&
-                recommended_view_tracks_.front().path == rec.path)
-                continue;
-            recommended_view_tracks_.push_back(rec);
+        recommended_view_tracks_ = recommended_;
+        if (const Track* current = active_playback_track()) {
+            if (autoplay_index_for_path(current->path) < 0)
+                recommended_view_tracks_.insert(recommended_view_tracks_.begin(), *current);
         }
         view_title_ = L"Recommended for you";
         const std::wstring needle = text_fold_key(filter_text_);
@@ -3148,7 +3144,7 @@ void App::recompute_view()
 void App::update_current_row()
 {
     current_row_ = -1;
-    const Track* current = radio_active_ ? &radio_track_ : queue_.current();
+    const Track* current = radio_active_ ? &radio_track_ : active_playback_track();
     if (!current)
         return;
     const std::vector<Track>& tracks = active_tracks();
@@ -3942,7 +3938,7 @@ void App::ensure_youtube_library(int index)
 bool App::launch_youtube_import(const std::wstring& url, const std::wstring& playlist_id,
                                 int replace_index, bool save, bool open_after, bool autoplay,
                                 int playlist_limit, const std::wstring& autoplay_key,
-                                const std::wstring& autoplay_query)
+                                const std::wstring& autoplay_query, bool autoplay_append)
 {
     auto state = std::make_shared<YouTubePendingImport>();
     state->id = playlist_id;
@@ -3951,6 +3947,8 @@ bool App::launch_youtube_import(const std::wstring& url, const std::wstring& pla
     state->save = save;
     state->open_after = open_after;
     state->autoplay = autoplay;
+    state->autoplay_append = autoplay && autoplay_append;
+    state->autoplay_after_index = autoplay && autoplay_append ? autoplay_current_index() : -1;
     // Autoplay playlist ids are the mix id itself: RD<videoId>.
     const std::wstring mix_video_id =
         autoplay && playlist_id.size() > 2 ? playlist_id.substr(2) : std::wstring();
@@ -5723,6 +5721,7 @@ void App::play_radio_context(const std::vector<Track>& stations, int current,
 {
     if (stations.empty())
         return;
+    leave_autoplay_playback();
     queue_title_ = queue_title;
     current = std::clamp(current, 0, static_cast<int>(stations.size()) - 1);
     const Track& station = stations[static_cast<size_t>(current)];
@@ -8016,6 +8015,28 @@ App::NextDecision App::decide_next_playback(bool natural_end) const
     NextDecision decision;
     if (radio_active_)
         return decision;
+    if (autoplay_playing_) {
+        const int idx = autoplay_current_index();
+        if (idx >= 0) {
+            const Track* current = &recommended_[static_cast<size_t>(idx)];
+            if (natural_end && queue_.repeat() == RepeatMode::One) {
+                decision.kind = NextDecision::AutoplayTrack;
+                decision.track = current;
+                return decision;
+            }
+            if (idx + 1 < static_cast<int>(recommended_.size())) {
+                decision.kind = NextDecision::AutoplayTrack;
+                decision.track = &recommended_[static_cast<size_t>(idx + 1)];
+                return decision;
+            }
+            if (settings_.autoplay_youtube && !queue_origin_is_youtube_home()) {
+                const std::wstring id = youtube_video_id_from_path(current->path);
+                if (id.empty() || id != autoplay_failed_for_)
+                    decision.kind = NextDecision::LoadingRecommendations;
+            }
+            return decision;
+        }
+    }
     const Track* current = queue_.current();
     if (!current)
         return decision;
@@ -8107,6 +8128,8 @@ void App::maybe_prefetch_next_youtube()
 {
     if (player_.info_fast().state != PlayerState::Playing)
         return;
+    if (autoplay_playing_)
+        return; // recommendation feed plays sequentially without queue prefetch
     const Track* current = queue_.current();
     const Track* next = next_queue_track();
     YoutubePrefetchInput in;
@@ -8180,7 +8203,7 @@ bool App::play_current(bool from_error_skip)
 {
     if (!from_error_skip)
         error_skip_streak_ = 0;
-    const Track* track = queue_.current();
+    const Track* track = active_playback_track();
     if (!track) {
         cancel_pending_playback();
         player_.stop();
@@ -8200,7 +8223,7 @@ bool App::play_current(bool from_error_skip)
     } else if (!radio_active_ && track->path.find(L"://") == std::wstring::npos) {
         record_local_listened(*track);
     }
-    if (!radio_active_ && queue_origin_is_youtube_home()) {
+    if (!radio_active_ && !autoplay_playing_ && queue_origin_is_youtube_home()) {
         const std::vector<int>& order = queue_.order();
         const int current = queue_.current_index();
         const auto it = std::find(order.begin(), order.end(), current);
@@ -8481,13 +8504,18 @@ void App::play_visible_row(int row)
         if (index >= recommended_view_tracks_.size())
             return;
         const std::wstring& path = recommended_view_tracks_[index].path;
-        if (const Track* current = queue_.current(); current && current->path == path) {
-            if (queue_.current_index() >= 0)
-                play_queue_row(queue_.current_index());
-            return;
-        }
         for (size_t i = 0; i < recommended_.size(); ++i) {
             if (recommended_[i].path == path) {
+                if (autoplay_playing_ && autoplay_current_path_ == path) {
+                    const PlayerFastInfo info = player_.info_fast();
+                    if (info.state == PlayerState::Paused) {
+                        player_.resume();
+                        main_window_.on_playback_changed();
+                    } else if (info.state == PlayerState::Stopped) {
+                        play_autoplay_row(static_cast<int>(i));
+                    }
+                    return;
+                }
                 play_autoplay_row(static_cast<int>(i));
                 return;
             }
@@ -8576,10 +8604,42 @@ void App::play_visible_row(int row)
     }
     if (row < 0 || static_cast<size_t>(row) >= visible_.size())
         return;
+    if (reuse_existing_playlist_queue(row))
+        return;
     const std::shared_ptr<const std::vector<Track>> snapshot = active_snapshot();
     if (!snapshot || snapshot->empty())
         return;
     play_snapshot_tracks(snapshot, visible_, row);
+}
+
+bool App::reuse_existing_playlist_queue(int current_row)
+{
+    if (view_mode_ != ViewMode::SavedPlaylist && view_mode_ != ViewMode::YouTubePlaylist)
+        return false;
+    if (current_row < 0 || static_cast<size_t>(current_row) >= visible_.size())
+        return false;
+    const std::shared_ptr<const std::vector<Track>> snapshot = active_snapshot();
+    if (!snapshot || snapshot->empty() || queue_.size() != visible_.size())
+        return false;
+    for (size_t i = 0; i < visible_.size(); ++i) {
+        const uint32_t index = visible_[i];
+        const Track* queued = queue_.track_at(i);
+        if (index >= snapshot->size() || !queued ||
+            queued->path != (*snapshot)[index].path)
+            return false;
+    }
+    const uint32_t wanted_index = visible_[static_cast<size_t>(current_row)];
+    if (wanted_index >= snapshot->size())
+        return false;
+    const std::wstring& wanted_path = (*snapshot)[wanted_index].path;
+    for (size_t i = 0; i < queue_.size(); ++i) {
+        const Track* queued = queue_.track_at(i);
+        if (queued && queued->path == wanted_path) {
+            play_queue_row(static_cast<int>(i));
+            return true;
+        }
+    }
+    return false;
 }
 
 void App::play_visible_rows(const std::vector<int>& rows, int current_row)
@@ -8671,9 +8731,13 @@ void App::play_visible_rows(const std::vector<int>& rows, int current_row)
         return;
     // Playing a track inside a saved/local or YouTube playlist loads that
     // playlist into the queue (starting at the chosen track); ctrl/shift
-    // multi-selection still queues just the selected rows.
+    // multi-selection still queues just the selected rows. When that same
+    // playlist is already the queue, just jump within it so recommendations
+    // are not regenerated on every click.
     if (rows.size() <= 1 &&
         (view_mode_ == ViewMode::SavedPlaylist || view_mode_ == ViewMode::YouTubePlaylist)) {
+        if (reuse_existing_playlist_queue(current_row))
+            return;
         play_snapshot_tracks(snapshot, visible_, current_row);
         return;
     }
@@ -8709,6 +8773,7 @@ void App::play_tracks(std::vector<Track> items, int current,
 {
     if (items.empty())
         return;
+    leave_autoplay_playback();
     cancel_pending_sidebar_play(); // explicit playback cancels deferred rows
     ++user_play_generation_;
     radio_active_ = false;
@@ -8743,6 +8808,7 @@ void App::play_snapshot_tracks(std::shared_ptr<const std::vector<Track>> snapsho
     }
     if (!has_valid)
         return;
+    leave_autoplay_playback();
     cancel_pending_sidebar_play(); // explicit playback cancels deferred rows
     ++user_play_generation_;
     radio_active_ = false;
@@ -8847,6 +8913,7 @@ void App::play_queue_row(int row)
 {
     if (row < 0 || static_cast<size_t>(row) >= queue_.size())
         return;
+    leave_autoplay_playback();
     cancel_pending_sidebar_play(); // explicit queue playback cancels deferred rows
     ++user_play_generation_;
     if (radio_group_queue_ && radio_active_) {
@@ -9170,10 +9237,49 @@ bool App::autoplay_row_is_liked(size_t index) const
     return track && is_track_liked(*track);
 }
 
+int App::autoplay_index_for_path(const std::wstring& path) const
+{
+    if (path.empty())
+        return -1;
+    for (size_t i = 0; i < recommended_.size(); ++i) {
+        if (recommended_[i].path == path)
+            return static_cast<int>(i);
+    }
+    return -1;
+}
+
+int App::autoplay_current_index() const
+{
+    return autoplay_playing_ ? autoplay_index_for_path(autoplay_current_path_) : -1;
+}
+
+const Track* App::active_playback_track() const
+{
+    if (autoplay_playing_) {
+        const int idx = autoplay_current_index();
+        if (idx >= 0)
+            return &recommended_[static_cast<size_t>(idx)];
+        return nullptr;
+    }
+    return queue_.current();
+}
+
+void App::leave_autoplay_playback()
+{
+    autoplay_playing_ = false;
+    autoplay_current_path_.clear();
+}
+
 void App::clear_autoplay_recommendations()
 {
     recommended_.clear();
     autoplay_seed_title_.clear();
+    autoplay_playing_ = false;
+    autoplay_current_path_.clear();
+    // Drop the in-flight fetch identity as well so a new queue/seed is not
+    // blocked by (or receives results from) the previous track's fetch.
+    autoplay_pending_for_.clear();
+    autoplay_pending_title_.clear();
     autoplay_failed_for_.clear();
     autoplay_waiting_ = false;
     ++recommended_revision_;
@@ -9195,20 +9301,23 @@ int App::promote_autoplay_row(int index, bool play_now)
 {
     if (radio_active_ || index < 0 || static_cast<size_t>(index) >= recommended_.size())
         return -1;
-    const Track track = recommended_[static_cast<size_t>(index)]; // copy before mutating
+    const Track track = recommended_[static_cast<size_t>(index)];
+    const std::wstring path = track.path;
     recommended_.erase(recommended_.begin() + index);
     ++recommended_revision_;
     clear_playlist_order_backup();
     queue_.append(track);
     const int queue_row = static_cast<int>(queue_.size()) - 1;
     if (play_now) {
+        leave_autoplay_playback();
         ++user_play_generation_;
-        autoplay_current_path_ = track.path;
         queue_.set_shuffle(settings_.shuffle);
         queue_.set_repeat(static_cast<RepeatMode>(settings_.repeat_mode));
         queue_.set_current(queue_row);
         update_current_row();
         play_current();
+    } else if (autoplay_current_path_ == path) {
+        leave_autoplay_playback();
     }
     after_queue_changed();
     refresh_recommended_view();
@@ -9217,16 +9326,30 @@ int App::promote_autoplay_row(int index, bool play_now)
 
 void App::play_autoplay_row(int index)
 {
+    if (radio_active_ || index < 0 || static_cast<size_t>(index) >= recommended_.size())
+        return;
     cancel_pending_sidebar_play();
-    promote_autoplay_row(index, true);
+    ++user_play_generation_;
+    autoplay_playing_ = true;
+    autoplay_current_path_ = recommended_[static_cast<size_t>(index)].path;
+    update_current_row();
+    play_current();
+    if (static_cast<size_t>(index) + 1 >= recommended_.size() && settings_.autoplay_youtube &&
+        !queue_origin_is_youtube_home())
+        maybe_start_autoplay_prefetch(true, true);
+    main_window_.on_queue_changed();
+    main_window_.on_playback_changed();
+    refresh_recommended_view();
+    save_session_now();
 }
 
 void App::discard_autoplay_row(int index)
 {
     if (index < 0 || static_cast<size_t>(index) >= recommended_.size())
         return;
-    const std::wstring id =
-        youtube_video_id_from_path(recommended_[static_cast<size_t>(index)].path);
+    const std::wstring path = recommended_[static_cast<size_t>(index)].path;
+    const std::wstring id = youtube_video_id_from_path(path);
+    const bool was_current = autoplay_playing_ && path == autoplay_current_path_;
     if (!id.empty()) {
         const auto it = std::find(autoplay_discarded_.begin(), autoplay_discarded_.end(), id);
         if (it != autoplay_discarded_.end())
@@ -9237,6 +9360,16 @@ void App::discard_autoplay_row(int index)
     }
     recommended_.erase(recommended_.begin() + index);
     ++recommended_revision_;
+    if (was_current) {
+        if (!recommended_.empty()) {
+            const int next = std::min(index, static_cast<int>(recommended_.size()) - 1);
+            play_autoplay_row(next);
+        } else {
+            leave_autoplay_playback();
+            update_current_row();
+            main_window_.on_playback_changed();
+        }
+    }
     main_window_.on_queue_changed();
     refresh_recommended_view();
 }
@@ -9317,25 +9450,21 @@ void App::toggle_play_pause()
 // from the user's queue) while a YouTube track plays. Polled from on_timer;
 // idempotent via autoplay_pending_for_. One fetch per seed track: a failed
 // or empty fetch is not retried until the seed (playing track) changes.
-bool App::main_liked_songs_view_active() const
+bool App::main_autoplay_section_visible() const
 {
-    if (settings_.explorer_view)
+    if (settings_.explorer_view || radio_active_)
         return false;
+    // Trailing "Recommended for you" list belongs to saved collection views
+    // (Liked Songs and saved playlists), not search/single-song/For you views.
+    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
+        saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
+        return true;
     if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
         youtube_playlist_index_ >= 0 &&
         youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size()))
-        return youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id ==
-               kYouTubeLikedPlaylistId;
-    if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
-        saved_playlist_index_ < static_cast<int>(saved_playlists_.size()))
-        return text_fold_equals(saved_playlists_[static_cast<size_t>(saved_playlist_index_)].name,
-                                kLikedSongsName);
+        return youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)].id !=
+               kYouTubeHomePlaylistId;
     return false;
-}
-
-bool App::main_autoplay_section_visible() const
-{
-    return main_liked_songs_view_active();
 }
 
 bool App::autoplay_row_is_current(size_t index) const
@@ -9344,7 +9473,7 @@ bool App::autoplay_row_is_current(size_t index) const
     return track && !autoplay_current_path_.empty() && track->path == autoplay_current_path_;
 }
 
-void App::maybe_start_autoplay_prefetch(bool force)
+void App::maybe_start_autoplay_prefetch(bool force, bool append)
 {
     if (!settings_.autoplay_youtube || radio_active_ || !autoplay_pending_for_.empty())
         return;
@@ -9352,11 +9481,31 @@ void App::maybe_start_autoplay_prefetch(bool force)
     // never run the legacy per-track RD autoplay on top of it.
     if (queue_origin_is_youtube_home())
         return;
-    const bool liked_view = main_liked_songs_view_active();
-    // Timer-driven generation only while actually playing/paused, or while
-    // the Liked Songs list is open (so its recommendations section fills even
+    if (append) {
+        const int idx = autoplay_current_index();
+        if (idx < 0 || !is_youtube_track_path(recommended_[static_cast<size_t>(idx)].path))
+            return;
+        const Track& seed = recommended_[static_cast<size_t>(idx)];
+        const std::wstring id = youtube_video_id_from_path(seed.path);
+        if (id.empty() || youtube_mix_url(id).empty() || id == autoplay_failed_for_)
+            return;
+        autoplay_failed_for_.clear();
+        autoplay_pending_for_ = id;
+        autoplay_pending_title_ = track_display_title(seed);
+        launch_youtube_import(youtube_mix_url(id), L"RD" + id, -1, false, false, true, 21,
+                              id, std::wstring(), true);
+        main_window_.invalidate_transport();
+        return;
+    }
+    // While playing the recommendation feed, only the explicit end-of-feed
+    // extension (append) requests another mix; timer ticks never refetch.
+    if (autoplay_playing_ && !force)
+        return;
+    const bool surface_visible = main_autoplay_section_visible();
+    // Timer-driven generation only while actually playing/paused, or while a
+    // collection view with a recommended section is open (so it fills even
     // before playback starts); natural queue end (force) is already stopped.
-    if (!force && player_.info_fast().state == PlayerState::Stopped && !liked_view)
+    if (!force && player_.info_fast().state == PlayerState::Stopped && !surface_visible)
         return;
     if (recommended_.size() > 5)
         return; // replenish threshold: top up only when few remain
@@ -9387,23 +9536,23 @@ void App::maybe_start_autoplay_prefetch(bool force)
             title = track_display_title(*track);
         }
     }
-    if (key.empty() && liked_view) {
-        // Nothing current to seed from: use the Liked Songs list itself.
+    if (key.empty() && surface_visible) {
+        // Nothing current to seed from: use the open saved playlist itself.
         if (view_mode_ == ViewMode::YouTubePlaylist && !youtube_preview_ &&
             youtube_playlist_index_ >= 0 &&
             youtube_playlist_index_ < static_cast<int>(youtube_playlists_.size())) {
-            const YouTubePlaylist& liked =
+            const YouTubePlaylist& playlist =
                 youtube_playlists_[static_cast<size_t>(youtube_playlist_index_)];
-            if (!liked.entries.empty()) {
-                video_id = liked.entries.back().id;
+            if (!playlist.entries.empty()) {
+                video_id = playlist.entries.back().id;
                 key = video_id;
-                title = liked.entries.back().title;
+                title = playlist.entries.back().title;
             }
         } else if (view_mode_ == ViewMode::SavedPlaylist && saved_playlist_index_ >= 0 &&
                    saved_playlist_index_ < static_cast<int>(saved_playlists_.size())) {
-            const SavedPlaylist& liked =
+            const SavedPlaylist& playlist =
                 saved_playlists_[static_cast<size_t>(saved_playlist_index_)];
-            for (auto it = liked.tracks.rbegin(); it != liked.tracks.rend(); ++it) {
+            for (auto it = playlist.tracks.rbegin(); it != playlist.tracks.rend(); ++it) {
                 if (is_youtube_track_path(it->path)) {
                     video_id = youtube_video_id_from_path(it->path);
                     key = video_id;
@@ -9458,12 +9607,23 @@ void App::advance_and_play(bool natural_end)
             return;
         }
     }
+    if (next.kind == NextDecision::AutoplayTrack) {
+        const int idx = next.track ? autoplay_index_for_path(next.track->path) : -1;
+        if (idx >= 0)
+            play_autoplay_row(idx);
+        return;
+    }
     if (next.kind == NextDecision::Recommendation) {
-        promote_autoplay_row(0, true);
+        const int idx = next.track ? autoplay_index_for_path(next.track->path) : -1;
+        if (idx >= 0)
+            play_autoplay_row(idx);
+        else if (!recommended_.empty())
+            play_autoplay_row(0);
         return;
     }
     if (next.kind == NextDecision::LoadingRecommendations) {
-        maybe_start_autoplay_prefetch(true);
+        const bool append = autoplay_playing_;
+        maybe_start_autoplay_prefetch(true, append);
         if (!autoplay_pending_for_.empty()) {
             cancel_pending_playback();
             player_.stop();
@@ -9565,6 +9725,10 @@ void App::next_track()
         save_session_now();
         return;
     }
+    if (autoplay_playing_) {
+        advance_and_play(false);
+        return;
+    }
     advance_and_play(false);
 }
 
@@ -9599,6 +9763,12 @@ void App::prev_track()
         main_window_.on_queue_changed();
         main_window_.on_playback_changed();
         save_session_now();
+        return;
+    }
+    if (autoplay_playing_) {
+        const int idx = autoplay_current_index();
+        if (idx >= 0)
+            play_autoplay_row(idx > 0 ? idx - 1 : idx);
         return;
     }
     // Prev walks the real playback history (source-independent): the last
@@ -9690,7 +9860,7 @@ void App::seek_to(double seconds)
     // Cue segments seek inside their physical file (UI seconds are
     // segment-relative; the player thinks in absolute file position).
     double target = seconds > 0.0 ? seconds : 0.0;
-    const Track* current = queue_.current();
+    const Track* current = active_playback_track();
     if (current != nullptr && current->cue_start_sec >= 0.0)
         target += current->cue_start_sec;
     player_.seek(target);
@@ -10039,7 +10209,7 @@ void App::drain_youtube_streams()
     for (const FinishedStream& done : finished) {
         if (done.ok && !done.info.url.empty() && done.id == prefetch_resolve_pending_id_)
             prefetched_stream_ = PrefetchedStreamInfo{ done.id, done.info, GetTickCount64() };
-        const Track* current = queue_.current();
+        const Track* current = active_playback_track();
         const bool waiting = session_.active && session_.is_youtube &&
                              session_.video_id == done.id && current &&
                              current->path == session_.expect_path;
@@ -10137,7 +10307,7 @@ void App::drain_youtube_downloads()
             start_youtube_download(done.id);
             continue;
         }
-        const Track* current = queue_.current();
+        const Track* current = active_playback_track();
         const bool waiting = session_.active && session_.is_youtube &&
                              session_.video_id == done.id && current &&
                              current->path == session_.expect_path;
@@ -10196,6 +10366,8 @@ void App::drain_youtube_imports()
         bool save = true;
         bool open_after = true;
         bool autoplay = false;
+        bool autoplay_append = false;
+        int autoplay_after_index = -1;
         std::wstring autoplay_for;
         std::wstring autoplay_key;
         std::wstring autoplay_seed_title;
@@ -10213,6 +10385,8 @@ void App::drain_youtube_imports()
             save = state->save;
             open_after = state->open_after;
             autoplay = state->autoplay;
+            autoplay_append = state->autoplay_append;
+            autoplay_after_index = state->autoplay_after_index;
             autoplay_for = state->autoplay_for;
             autoplay_key = state->autoplay_key;
             autoplay_seed_title = state->autoplay_seed_title;
@@ -10226,9 +10400,17 @@ void App::drain_youtube_imports()
             const bool waiting = autoplay_waiting_;
             const uint64_t generation = autoplay_generation_;
             autoplay_waiting_ = false;
-            if (autoplay_pending_for_ == autoplay_key) {
+            const bool current_key = autoplay_pending_for_ == autoplay_key;
+            if (current_key) {
                 autoplay_pending_for_.clear();
                 autoplay_pending_title_.clear();
+            }
+            // Results belonging to a superseded seed/queue (or autoplay off)
+            // are dropped instead of blocking or overwriting the new fetch.
+            if (!autoplay_key.empty() && !current_key) {
+                status_note_.clear();
+                main_window_.invalidate_transport();
+                continue;
             }
             status_note_.clear();
             main_window_.invalidate_transport();
@@ -10272,11 +10454,14 @@ void App::drain_youtube_imports()
                 excluded.insert(played);
             for (const std::wstring& dropped : autoplay_discarded_)
                 excluded.insert(dropped);
+            const size_t limit = autoplay_append ? 20 : 20;
             const std::vector<YouTubeEntry> additions =
-                autoplay_continuation_entries(playlist.entries, excluded);
+                autoplay_continuation_entries(playlist.entries, excluded, limit);
             if (additions.empty())
                 autoplay_failed_for_ = autoplay_key;
-            const size_t room = recommended_.size() < 20 ? 20 - recommended_.size() : 0;
+            const size_t room = autoplay_append
+                                    ? additions.size()
+                                    : (recommended_.size() < 20 ? 20 - recommended_.size() : 0);
             size_t added = 0;
             for (const YouTubeEntry& entry : additions) {
                 if (added >= room)
@@ -10285,15 +10470,27 @@ void App::drain_youtube_imports()
                 ++added;
             }
             if (added > 0) {
-                autoplay_seed_title_ = autoplay_seed_title;
+                if (!autoplay_append || autoplay_seed_title_.empty())
+                    autoplay_seed_title_ = autoplay_seed_title;
                 ++recommended_revision_;
                 main_window_.on_queue_changed();
             }
             if (waiting && player_.info_fast().state != PlayerState::Playing) {
-                if (!recommended_.empty())
-                    promote_autoplay_row(0, true);
-                else
+                if (autoplay_playing_) {
+                    int cur_idx = autoplay_current_index();
+                    if (cur_idx < 0 && autoplay_after_index >= 0)
+                        cur_idx = autoplay_after_index;
+                    const int next_idx =
+                        added > 0 ? cur_idx + 1 : static_cast<int>(recommended_.size());
+                    if (next_idx >= 0 && next_idx < static_cast<int>(recommended_.size()))
+                        play_autoplay_row(next_idx);
+                    else
+                        stop_clean();
+                } else if (!recommended_.empty()) {
+                    play_autoplay_row(0);
+                } else {
                     stop_clean();
+                }
             }
             continue;
         }
@@ -11014,7 +11211,7 @@ const TransportState& App::transport_state() const
     state.player_state = fast.state;
     state.position_sec = fast.position_sec;
     state.live = radio_active_;
-    const Track* current = radio_active_ ? &radio_track_ : queue_.current();
+    const Track* current = radio_active_ ? &radio_track_ : active_playback_track();
     state.duration_sec = radio_active_
                              ? 0.0
                              : (fast.duration_sec > 0.0 ? fast.duration_sec
@@ -11045,7 +11242,9 @@ const TransportState& App::transport_state() const
         const bool youtube_current = is_youtube_track_path(current->path);
         if (next.kind == NextDecision::QueueTrack && next.track && youtube_current) {
             state.up_next = L"\u221E Next: " + track_display_title(*next.track) + L" \u203A";
-        } else if (next.kind == NextDecision::Recommendation && next.track) {
+        } else if ((next.kind == NextDecision::Recommendation ||
+                    next.kind == NextDecision::AutoplayTrack) &&
+                   next.track) {
             state.up_next = L"\u221E Next: " + track_display_title(*next.track) + L" \u203A";
         } else if (next.kind == NextDecision::LoadingRecommendations) {
             state.up_next = L"\u221E Finding recommendations\u2026";
@@ -11205,7 +11404,7 @@ void App::on_timer()
                         // A failed progressive YouTube stream must not skip the
                         // track: replay from the finished cache download, or
                         // keep waiting for that download if it is still running.
-                        const Track* cur = queue_.current();
+                        const Track* cur = active_playback_track();
                         const bool stream_open =
                             done_path.rfind(L"http://", 0) == 0 ||
                             done_path.rfind(L"https://", 0) == 0;
@@ -11287,7 +11486,7 @@ void App::on_timer()
                     apply_audio_settings();
                     status_note_.clear();
                     if (!restore_path.empty()) {
-                        const Track* current = queue_.current();
+                        const Track* current = active_playback_track();
                         const bool restore_match =
                             restore_path == done_path ||
                             (current && restore_path == current->path);
@@ -11323,7 +11522,7 @@ void App::on_timer()
     // Cue segment end: the physical file keeps playing past the segment,
     // so advance manually when the playhead crosses the segment end.
     if (!radio_active_) {
-        const Track* current = queue_.current();
+        const Track* current = active_playback_track();
         if (current != nullptr && current->cue_start_sec >= 0.0 && current->cue_end_sec > 0.0) {
             const PlayerFastInfo cue_info = player_.info_fast();
             if (cue_info.state == PlayerState::Playing &&
@@ -11350,7 +11549,7 @@ void App::on_timer()
             } else if (info.state == PlayerState::Stopped && !session_.active) {
                 // Mid-play stream failure: resume from the completed cache
                 // download at the current position instead of skipping.
-                const Track* cur = queue_.current();
+                const Track* cur = active_playback_track();
                 const bool streamed = full.path.rfind(L"http://", 0) == 0 ||
                                       full.path.rfind(L"https://", 0) == 0;
                 const std::wstring yt_id =
@@ -11500,7 +11699,7 @@ void App::publish_lightlink_state(uint64_t now_ms)
     int position = 0;
     int duration = 0;
     if (!stopped) {
-        const Track* current = radio_active_ ? &radio_track_ : queue_.current();
+        const Track* current = radio_active_ ? &radio_track_ : active_playback_track();
         if (current) {
             title_w = track_display_title(*current);
             if (!current->artist.empty() && current->artist != kUnknownArtist)
@@ -11734,7 +11933,7 @@ TrayPanelState App::tray_panel_state() const
     if (ts.has_track) {
         out.title = ts.now_title.empty() ? (ts.live ? L"Radio" : L"Nothing playing")
                                          : ts.now_title;
-        if (const Track* current = radio_active_ ? &radio_track_ : queue_.current()) {
+        if (const Track* current = radio_active_ ? &radio_track_ : active_playback_track()) {
             out.art_path = radio_artwork_key(*current);
             if (out.art_path.empty()) {
                 out.art_path = is_youtube_track_path(current->path)

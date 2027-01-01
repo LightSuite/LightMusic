@@ -2176,6 +2176,12 @@ void test_area_a()
             { yt_track(kYtS1, L"Search Song One", L"Search Chan", 150.0),
               yt_track(kYtS2, L"Search Song Two", L"Search Chan", 160.0) } } };
         mw.layout();
+        // RECENT is collapsible and starts collapsed; expand it first.
+        const POINT yt_recent_hdr = find_sidebar(mw, [](const SidebarHit& h) {
+            return h.kind == SidebarHit::RecentHeader && h.last_source != 2;
+        });
+        qa_click(mw, yt_recent_hdr, false, false);
+        mw.layout();
         const POINT yr = find_sidebar(mw, [](const SidebarHit& h) {
             return h.kind == SidebarHit::LastSearch && h.last_source == 0 && h.last_index == 0;
         });
@@ -2201,6 +2207,11 @@ void test_area_a()
         });
         qa_click(mw, tab_radio, false, false);
         app.radio_result_cache_ = { { L"jazz fm", f.fake_radio_search_tracks() } };
+        mw.layout();
+        const POINT radio_recent_hdr = find_sidebar(mw, [](const SidebarHit& h) {
+            return h.kind == SidebarHit::RecentHeader && h.last_source == 2;
+        });
+        qa_click(mw, radio_recent_hdr, false, false);
         mw.layout();
         const POINT rr = find_sidebar(mw, [](const SidebarHit& h) {
             return h.kind == SidebarHit::LastSearch && h.last_source == 2 && h.last_index == 0;
@@ -2796,12 +2807,12 @@ void test_area_b()
                     "(UI §2)\n");
         f.paint("B.local_playing_png", L"b_local_playing.png");
 
-        // Narrow sidebar (minimum 160 logical): left bars stay in the leading
-        // slot, the label still rasterizes and the right-edge zone stays free
-        // of accent ink (no overlap, nothing clipped).
+        // Narrow sidebar (minimum app width kSidebarWidthMin): left bars stay in
+        // the leading slot, the label still rasterizes and the right-edge zone
+        // stays free of accent ink (no overlap, nothing clipped).
         {
             const int saved_sidebar_w = mw.sidebar_w_logical_;
-            mw.sidebar_w_logical_ = 160;
+            mw.sidebar_w_logical_ = kSidebarWidthMin;
             mw.layout();
             const int narrow_origin =
                 sidebar_origin_click_row(mw, SR_PlaylistRow, static_cast<size_t>(road), true);
@@ -2815,7 +2826,7 @@ void test_area_b()
             const int narrow_width = static_cast<int>(mw.rc_sidebar_.right - mw.rc_sidebar_.left);
             f.paint("B.local_narrow_sidebar_png", L"b_local_playing_narrow_sidebar.png");
             qc("B.local_narrow_sidebar_left_bars_no_overlap",
-               narrow_width == mw.s(160) && narrow_origin >= 0 && np.present &&
+               narrow_width == mw.s(kSidebarWidthMin) && narrow_origin >= 0 && np.present &&
                    nlabel_ink > 0 && np.right_accent == 0,
                "sidebar_w=" + std::to_string(narrow_width) + " slot_accent=" +
                    std::to_string(np.slot_accent) + " right_accent=" +
@@ -3153,6 +3164,12 @@ void test_area_b()
         click_tab(f, 1);
         app.settings_.radio_last_searches = { L"jazz fm", L"rock" };
         f.setup_radio_search();
+        mw.sync_sidebar();
+        mw.layout();
+        const POINT radio_recent_hdr = find_sidebar(mw, [](const SidebarHit& h) {
+            return h.kind == SidebarHit::RecentHeader && h.last_source == 2;
+        });
+        qa_click(mw, radio_recent_hdr, false, false);
         mw.layout();
         f.set_player_state(PlayerState::Playing, 0.0, 0.0);
         qa_dblclick(mw, row_point(mw, 0));
@@ -5585,13 +5602,22 @@ void test_area_e()
                 TrackListHit::AutoplayRow &&
             mw.track_list_.shown_autoplay_rows() == 2 &&
             mw.track_list_.hit_test(rect_center(mw.track_list_.autoplay_row_rect(1)), base).row == 1;
-        app.open_saved_playlist(1); // Road Trip 2025
+        app.open_saved_playlist(1); // Road Trip 2025 (saved playlist)
         mw.layout();
-        const bool hidden_elsewhere = mw.track_list_.autoplay_header_rect().right <=
-                                          mw.track_list_.autoplay_header_rect().left &&
-                                      mw.track_list_.shown_autoplay_rows() == 0;
-        qc("E.main_list_autoplay_only_liked_songs", liked_hits && hidden_elsewhere,
-           "liked=" + std::to_string(liked_hits) + " hidden=" + std::to_string(hidden_elsewhere));
+        const bool shown_playlist =
+            mw.track_list_.autoplay_header_rect().right >
+                mw.track_list_.autoplay_header_rect().left &&
+            mw.track_list_.shown_autoplay_rows() == 2;
+        f.setup_youtube_song_search(); // search view: no trailing section
+        mw.layout();
+        const bool hidden_search = mw.track_list_.autoplay_header_rect().right <=
+                                       mw.track_list_.autoplay_header_rect().left &&
+                                   mw.track_list_.shown_autoplay_rows() == 0;
+        qc("E.main_list_autoplay_collection_views",
+           liked_hits && shown_playlist && hidden_search,
+           "liked=" + std::to_string(liked_hits) + " playlist=" +
+               std::to_string(shown_playlist) + " hidden_search=" +
+               std::to_string(hidden_search));
         app.open_saved_playlist(0);
         mw.layout();
         qa_click(mw, sw_pt, false, false);
@@ -6014,16 +6040,18 @@ void test_area_e()
             app.set_autoplay_collapsed(true);
             mw.layout();
             qa_dblclick(mw, up_pt);
+            const Track* rec_cur = app.current_playback_track();
             qc("E.autoplay_collapsed_transport_controls",
-               hdr_pt2.x >= 0 && expanded_rows == 2 && single_ok &&
-                   app.queue_.current() && app.queue_.current()->path == r1.path &&
-                   app.queue_.size() == 3 && app.autoplay_size() == 1 &&
+               hdr_pt2.x >= 0 && expanded_rows == 2 && single_ok && rec_cur &&
+                   rec_cur->path == r1.path && app.queue_.size() == 2 &&
+                   app.autoplay_size() == 2 &&
                    mw.upnext_click_deadline_ms_ == 0,
                "hdr2=" + std::to_string(hdr_pt2.x) + " rows=" +
                    std::to_string(expanded_rows) + " single=" +
                    std::to_string(single_ok) + " cur=" +
-                   to_utf8(app.queue_.current() ? app.queue_.current()->path : L""));
+                   to_utf8(rec_cur ? rec_cur->path : L""));
             // Restore the shared fixture for the checks that follow.
+            app.leave_autoplay_playback();
             app.set_autoplay_collapsed(false);
             app.queue_.set_items({ y1, y2 }, 1);
             app.update_current_row();
@@ -6052,22 +6080,23 @@ void test_area_e()
         qc("E.autoplay_row_hit", auto_pt.x >= 0, "pt=" + std::to_string(auto_pt.x));
         if (auto_pt.x >= 0) {
             mw.on_mouse_dblclk(auto_pt);
-            qc("E.autoplay_dblclick_promotes_and_plays",
-               app.queue_.size() == 3 && app.queue_.current_index() == 2 &&
-                   app.queue_.current() && app.queue_.current()->path == r1.path &&
-                   app.autoplay_size() == 1 &&
-                   app.autoplay_track(0) && app.autoplay_track(0)->path == r2.path,
+            const Track* rec_cur = app.current_playback_track();
+            qc("E.autoplay_dblclick_plays_without_promoting",
+               app.queue_.size() == 2 && app.autoplay_size() == 2 &&
+                   rec_cur && rec_cur->path == r1.path &&
+                   app.autoplay_track(0) && app.autoplay_track(0)->path == r1.path,
                "queue=" + std::to_string(app.queue_.size()) + " cur=" +
-                   std::to_string(app.queue_.current_index()) + " auto=" +
+                   to_utf8(rec_cur ? rec_cur->path : L"") + " auto=" +
                    std::to_string(app.autoplay_size()));
         }
-        // Hover Add-to-Queue icon / promote one row.
+        // Hover Add-to-Queue icon / promote one row into My Queue.
         const int promoted = app.promote_autoplay_row(0);
         qc("E.autoplay_promote_to_queue",
-           promoted == 3 && app.queue_.size() == 4 && app.autoplay_size() == 0 &&
-               app.queue_.current_index() == 2,
+           promoted == 2 && app.queue_.size() == 3 && app.autoplay_size() == 1 &&
+               app.queue_.current_index() == 1,
            "promoted=" + std::to_string(promoted) + " queue=" +
-               std::to_string(app.queue_.size()));
+               std::to_string(app.queue_.size()) + " auto=" +
+               std::to_string(app.autoplay_size()));
         // Discard removes it and records the id for this session.
         app.recommended_ = { r2, r3 };
         app.autoplay_seed_title_ = L"Neon Synth One";
@@ -6080,6 +6109,9 @@ void test_area_e()
                app.autoplay_discarded_.front() == kYtR2,
            "auto=" + std::to_string(app.autoplay_size()));
         // OFF drops pending recommendations without interrupting playback.
+        app.leave_autoplay_playback();
+        app.queue_.set_items({ y1, y2 }, 1);
+        app.update_current_row();
         app.recommended_ = { r2, r3 };
         ++app.recommended_revision_;
         mw.on_queue_changed();
@@ -6098,8 +6130,7 @@ void test_area_e()
                app.recommended_.empty() && auto_headers_off == 1 &&
                f.queue_paths() == q_before && app.queue_.current_index() == cur_before &&
                player_state_is(app, PlayerState::Playing) &&
-               app.transport_state().up_next ==
-                   std::wstring(L"\u221E Next: Rec Two \u203A") &&
+               app.transport_state().up_next.empty() &&
                app.youtube_imports_.empty() && app.youtube_downloads_.empty() &&
                app.youtube_streams_.empty(),
            "auto=" + std::to_string(app.autoplay_size()) + " headers=" +
@@ -6116,7 +6147,8 @@ void test_area_e()
            auto_headers_off == 1 && off_hdr.x >= 0 && app.queue_.size() > 0,
            "headers=" + std::to_string(auto_headers_off) + " hdr_pt=" +
                std::to_string(off_hdr.x));
-        // Natural end with autoplay ON and recommendations promotes first.
+        // Natural end with autoplay ON and recommendations plays first rec in
+        // the recommendation context, leaving My Queue untouched.
         app.settings_.autoplay_youtube = true;
         app.autoplay_failed_for_.clear();
         app.recommended_ = { r1, r2 };
@@ -6125,12 +6157,13 @@ void test_area_e()
         app.queue_.set_items({ y1, y2 }, 1);
         app.update_current_row();
         app.advance_and_play(true);
-        qc("E.autoplay_natural_end_promotes_first",
-           app.queue_.size() == 3 && app.queue_.current_index() == 2 &&
-               app.queue_.current() && app.queue_.current()->path == r1.path &&
-               app.autoplay_size() == 1 && app.youtube_imports_.empty(),
+        const Track* rec_cur = app.current_playback_track();
+        qc("E.autoplay_natural_end_plays_first",
+           app.queue_.size() == 2 && app.queue_.current_index() == 1 &&
+               rec_cur && rec_cur->path == r1.path && app.autoplay_size() == 2 &&
+               app.youtube_imports_.empty(),
            "queue=" + std::to_string(app.queue_.size()) + " cur=" +
-               std::to_string(app.queue_.current_index()) + " auto=" +
+               to_utf8(rec_cur ? rec_cur->path : L"") + " auto=" +
                std::to_string(app.autoplay_size()));
         // Natural end with autoplay OFF stops (no fetch).
         app.set_autoplay_enabled(false);
@@ -6205,28 +6238,33 @@ void test_area_e()
            "hit=" + std::to_string(up_hit) + " deadline=" + std::to_string(deadline) +
                " flash=" + std::to_string(mw.autoplay_flash_index_));
 
-        // Double click: plays Rec Two without flashing; Rec Three stays pending.
+        // Double click: plays Rec Two from the recommendation feed without
+        // moving it into My Queue; the feed keeps both rows.
         qa_dblclick(mw, up_pt);
+        const Track* rec_cur = app.current_playback_track();
         qc("E.upnext_double_click_plays_recommendation_no_flash",
-           app.queue_.current() && app.queue_.current()->path == r2.path &&
-               app.autoplay_size() == 1 && app.autoplay_track_at(0) &&
-               app.autoplay_track_at(0)->path == r3.path &&
+           rec_cur && rec_cur->path == r2.path && app.queue_.size() == 2 &&
+               app.autoplay_size() == 2 && app.autoplay_track_at(0) &&
+               app.autoplay_track_at(0)->path == r2.path &&
+               app.autoplay_track_at(1) && app.autoplay_track_at(1)->path == r3.path &&
                mw.upnext_click_deadline_ms_ == 0 && mw.autoplay_flash_index_ == -1 &&
                mw.autoplay_flash_until_ms_ == 0,
-           "cur=" + std::to_string(app.queue_.current_index()) + " auto=" +
+           "cur=" + to_utf8(rec_cur ? rec_cur->path : L"") + " q=" +
+               std::to_string(app.queue_.size()) + " auto=" +
                std::to_string(app.autoplay_size()) + " flash=" +
                std::to_string(mw.autoplay_flash_index_));
 
-        // Go to song on the promoted recommendation opens the main-pane
-        // recommended view with that song + following recommendations.
+        // Go to song on the playing recommendation opens the main-pane
+        // recommended view with the full feed and current row highlighted.
         const bool went = mw.go_to_playing_origin();
         mw.layout();
+        const Track* after_go = app.current_playback_track();
         qc("E.go_to_song_recommended_opens_main_view",
            went && app.view_mode() == ViewMode::Recommended && app.row_count() == 2 &&
                app.visible_track(0) && app.visible_track(0)->path == r2.path &&
                app.visible_track(1) && app.visible_track(1)->path == r3.path &&
                mw.track_list_.selected_rows() == std::vector<int>{ 0 } &&
-               app.queue_.current() && app.queue_.current()->path == r2.path &&
+               after_go && after_go->path == r2.path &&
                mw.sidebar_.tab() == SidebarTab::YouTube && app.youtube_view_active() &&
                app.breadcrumb_segments() == std::vector<std::wstring>{ L"Recommended for you" },
            "went=" + std::to_string(went) + " mode=" +
@@ -6235,16 +6273,19 @@ void test_area_e()
                std::to_string(static_cast<int>(mw.sidebar_.tab())));
         f.paint("E.recommended_main_view_png", L"e_recommended_main_view.png");
 
-        // Double-click the following recommendation in that view promotes/plays it.
+        // Double-click the following recommendation in that view plays it in
+        // place; it does not disappear from the feed.
         const POINT rec_pt = row_point(mw, 1);
         qa_dblclick(mw, rec_pt);
         mw.layout();
+        const Track* next_rec = app.current_playback_track();
         qc("E.recommended_view_plays_next_recommendation",
-           app.queue_.current() && app.queue_.current()->path == r3.path &&
-               app.autoplay_size() == 0 && app.view_mode() == ViewMode::Recommended &&
-               app.row_count() == 1 && app.visible_track(0) &&
-               app.visible_track(0)->path == r3.path,
-           "cur=" + std::to_string(app.queue_.current_index()) + " rows=" +
+           next_rec && next_rec->path == r3.path &&
+               app.autoplay_size() == 2 && app.view_mode() == ViewMode::Recommended &&
+               app.row_count() == 2 && app.visible_track(0) &&
+               app.visible_track(0)->path == r2.path && app.visible_track(1) &&
+               app.visible_track(1)->path == r3.path,
+           "cur=" + to_utf8(next_rec ? next_rec->path : L"") + " rows=" +
                std::to_string(app.row_count()) + " auto=" +
                std::to_string(app.autoplay_size()));
 
@@ -6319,12 +6360,12 @@ void test_area_e()
                 decision.track && decision.track->path ==
                     yt_track(kYtR3, L"Shuffle Rec", L"Rec", 170.0).path;
             ga.next_track();
+            const Track* played_rec = ga.current_playback_track();
             qc("E.next_line_shuffle_last_matches_next",
                line == L"\u221E Next: Shuffle Rec \u203A" && decision_ok &&
-                   ga.queue_.current() && ga.queue_.current()->title == L"Shuffle Rec",
+                   played_rec && played_rec->title == L"Shuffle Rec",
                "line=" + to_utf8(line) + " cur=" +
-                   (ga.queue_.current() ? to_utf8(ga.queue_.current()->title)
-                                        : std::string("none")));
+                   (played_rec ? to_utf8(played_rec->title) : std::string("none")));
         }
     }
 
@@ -6409,6 +6450,90 @@ void test_area_e()
                " cur=" + std::to_string(app.queue_.current_index()) + "/" +
                std::to_string(cur_before) + " addhit=" +
                std::to_string(mw.playlist_.autoplay_add_button_at(add_pt, app)));
+    }
+
+    // ---- E6b: stale autoplay fetch is dropped after a queue/seed change ---
+    {
+        Fixture g;
+        App& ga = g.app;
+        ga.settings_.autoplay_youtube = true;
+        ga.autoplay_pending_for_ = L"newseed";
+        auto make_state = [&](const std::wstring& key) {
+            auto state = std::make_shared<App::YouTubePendingImport>();
+            state->save = false;
+            state->open_after = false;
+            state->autoplay = true;
+            state->autoplay_key = key;
+            state->autoplay_seed_title = L"Seed";
+            state->playlist.title = L"Mix";
+            state->playlist.entries = { yt_entry(kYtR1, L"Fresh Rec", L"Rec", 120.0) };
+            state->ok = true;
+            state->done = true;
+            return state;
+        };
+        ga.youtube_imports_.push_back(make_state(L"oldseed"));
+        ga.drain_youtube_imports();
+        const bool stale_dropped = ga.autoplay_size() == 0 &&
+                                   ga.autoplay_pending_for_ == L"newseed";
+        ga.clear_autoplay_recommendations();
+        const bool pending_cleared = ga.autoplay_pending_for_.empty();
+        qc("E.autoplay_stale_result_dropped", stale_dropped && pending_cleared,
+           "stale=" + std::to_string(stale_dropped) + " cleared=" +
+               std::to_string(pending_cleared));
+        // Extension at the end of the feed appends a new batch and keeps the
+        // existing rows/playback position intact.
+        ga.recommended_ = { yt_track(kYtR1, L"Rec One", L"Rec", 120.0),
+                            yt_track(kYtR2, L"Rec Two", L"Rec", 130.0) };
+        ga.autoplay_playing_ = true;
+        ga.autoplay_current_path_ = ga.recommended_[1].path;
+        ga.autoplay_pending_for_ = kYtR2;
+        auto ext = make_state(kYtR2);
+        ext->autoplay_append = true;
+        ext->playlist.entries = { yt_entry(kYtR3, L"Rec Three", L"Rec", 140.0) };
+        ga.youtube_imports_.push_back(ext);
+        ga.drain_youtube_imports();
+        const bool ext_ok =
+            ga.autoplay_size() == 3 && ga.autoplay_playing_ &&
+            ga.autoplay_current_path_ == ga.recommended_[1].path &&
+            ga.autoplay_index_for_path(yt_track(kYtR3, L"Rec Three", L"Rec", 140.0).path) == 2 &&
+            ga.autoplay_pending_for_.empty();
+        qc("E.autoplay_last_recommendation_extends", ext_ok,
+           "auto=" + std::to_string(ga.autoplay_size()) + " playing=" +
+               std::to_string(ga.autoplay_playing_) + " pending=" +
+               to_utf8(ga.autoplay_pending_for_));
+    }
+
+    // ---- E6c: clicking tracks in the loaded playlist keeps its recs ------
+    {
+        Fixture f;
+        App& ga = f.app;
+        MainWindow& mw = f.mw;
+        ga.settings_.autoplay_youtube = true;
+        ga.open_saved_playlist(0); // Liked Songs
+        mw.layout();
+        ga.play_visible_rows({ 0 }, 0);
+        ga.recommended_ = { yt_track(kYtR1, L"Rec One", L"Rec", 120.0) };
+        ga.autoplay_seed_title_ = L"Seed One";
+        ++ga.recommended_revision_;
+        mw.on_queue_changed();
+        const std::vector<std::wstring> paths_before = f.queue_paths();
+        const size_t q_before = ga.queue_.size();
+        bool second_click = false;
+        if (q_before > 1) {
+            ga.play_visible_rows({ 1 }, 1);
+            second_click = true;
+        }
+        const bool kept = !second_click ||
+                          (ga.autoplay_size() == 1 && ga.autoplay_seed_title_ == L"Seed One" &&
+                           f.queue_paths() == paths_before && ga.queue_.size() == q_before &&
+                           ga.queue_.current_index() == 1);
+        // A single-track playback (search result) is a new context and refreshes.
+        ga.play_tracks({ yt_track(kYtB1, L"Single Song", L"Artist", 180.0) }, 0);
+        const bool single_refreshed = ga.autoplay_size() == 0;
+        qc("E.playlist_click_keeps_recommendations",
+           q_before > 1 && kept && single_refreshed,
+           "kept=" + std::to_string(kept) + " single_cleared=" +
+               std::to_string(single_refreshed));
     }
 
     // ---- E7: double rapid actions ----------------------------------------

@@ -1348,7 +1348,7 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
 
     const int count = static_cast<int>(model.queue_size());
     const int autoplay_n = static_cast<int>(model.autoplay_size());
-    const int current = model.queue_current_index();
+    const int current = model.autoplay_playback_active() ? -1 : model.queue_current_index();
     double queue_duration = 0.0;
     for (int i = 0; i < count; ++i) {
         if (const Track* track = model.queue_track(static_cast<size_t>(i)))
@@ -1580,7 +1580,9 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
             continue;
         const bool is_sel = autoplay_row ? (autoplay_index == selected_autoplay_)
                                          : (!pending_row && (r == selected_));
-        const bool is_current = !autoplay_row && !pending_row && (r == current);
+        const bool is_current =
+            autoplay_row ? model.autoplay_row_is_current(static_cast<size_t>(autoplay_index))
+                         : (!pending_row && (r == current));
         const bool is_hover = autoplay_row ? (autoplay_index == hover_autoplay_)
                                            : (!pending_row && (r == hover_));
         // Pending rows continue the numbering after the live queue;
@@ -1627,25 +1629,32 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 const RECT rr = col_rect(c);
                 return rr.right - rr.left > S(4);
             };
-            if (col_visible(FCOL_NUMBER) && !autoplay_row) {
+            if (col_visible(FCOL_NUMBER)) {
                 RECT nr = col_rect(FCOL_NUMBER);
-                swprintf(buf_number, 24, L"%d", display_number);
-                if (is_current) { // bars also in pause (phase frozen: static)
-                    // Bars and number share the cell: bars in a fixed left
-                    // strip, number after a fixed gap. The number start is
-                    // clamped past the bars so right-alignment in a squeezed
-                    // column can never push it back into them.
-                    RECT bar_area{ nr.left + S(6), y0, nr.left + S(24), y1 };
-                    paint_queue_bars(canvas, theme, bar_area, playing_phase);
-                    const int num_w = text_measure(fonts.small, buf_number).cx;
-                    const int right_edge = nr.right - S(6);
-                    nr.left = std::max<LONG>(bar_area.right + S(4),
-                                             std::min<LONG>(right_edge, right_edge - num_w));
-                    nr.right = right_edge;
-                    canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
+                if (autoplay_row) {
+                    if (is_current) {
+                        RECT bar_area{ nr.left + S(6), y0, nr.left + S(24), y1 };
+                        paint_queue_bars(canvas, theme, bar_area, playing_phase);
+                    }
                 } else {
-                    nr.right -= S(6);
-                    canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+                    swprintf(buf_number, 24, L"%d", display_number);
+                    if (is_current) { // bars also in pause (phase frozen: static)
+                        // Bars and number share the cell: bars in a fixed left
+                        // strip, number after a fixed gap. The number start is
+                        // clamped past the bars so right-alignment in a squeezed
+                        // column can never push it back into them.
+                        RECT bar_area{ nr.left + S(6), y0, nr.left + S(24), y1 };
+                        paint_queue_bars(canvas, theme, bar_area, playing_phase);
+                        const int num_w = text_measure(fonts.small, buf_number).cx;
+                        const int right_edge = nr.right - S(6);
+                        nr.left = std::max<LONG>(bar_area.right + S(4),
+                                                 std::min<LONG>(right_edge, right_edge - num_w));
+                        nr.right = right_edge;
+                        canvas.text(fonts.small, buf_number, nr, DT_LEFT, theme.text2);
+                    } else {
+                        nr.right -= S(6);
+                        canvas.text(fonts.small, buf_number, nr, DT_RIGHT, theme.text2);
+                    }
                 }
             }
             if (col_visible(FCOL_TITLE)) {
@@ -1763,13 +1772,18 @@ void PlaylistSidebar::paint(Canvas& canvas, const Theme& theme, const UiFonts& f
                 }
             }
         } else if (autoplay_row) {
-            // Narrow queue: no title/artist/duration; keep an icon marker
-            // (queue rows keep their number / playing bars at the left).
+            // Narrow queue: no title/artist/duration; a playing recommendation
+            // shows the same animated bars as queue rows, others keep the icon.
             const int icon_right = action_col.right > action_col.left ? action_col.left
                                                                        : content_right;
             RECT gr{ content_left, y0, std::max<LONG>(content_left, icon_right), y1 };
-            canvas.text(fonts.icons_large, glyph::kMusicNote, gr, DT_CENTER,
-                        is_hover ? theme.text : theme.text2);
+            if (is_current) {
+                RECT bar_area{ content_left, y0, content_left + S(28), y1 };
+                paint_queue_bars(canvas, theme, bar_area, playing_phase);
+            } else {
+                canvas.text(fonts.icons_large, glyph::kMusicNote, gr, DT_CENTER,
+                            is_hover ? theme.text : theme.text2);
+            }
         }
         const bool liked =
             autoplay_row

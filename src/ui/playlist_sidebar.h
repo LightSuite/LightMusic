@@ -48,6 +48,12 @@ public:
         (void)index;
         return false;
     }
+    virtual bool autoplay_row_is_current(size_t index) const
+    {
+        (void)index;
+        return false;
+    }
+    virtual bool autoplay_playback_active() const { return false; }
     virtual std::wstring autoplay_seed_title() const { return std::wstring(); }
     virtual bool autoplay_enabled() const { return false; }
     virtual bool autoplay_collapsed() const { return false; }

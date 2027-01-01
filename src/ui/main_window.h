@@ -275,6 +275,10 @@ private:
     void on_drop(HDROP drop);
     void on_dpi_changed(int dpi, const RECT* suggested);
     void update_hover(POINT pt);
+    void update_song_tooltip_target(POINT pt);
+    void hide_song_tooltip();
+    void clear_song_tooltip();
+    void tick_song_tooltip(ULONGLONG now);
     void ensure_mouse_tracking();
     void reset_interaction_state(unsigned flags);
     void set_search_focus(bool focused);
@@ -437,8 +441,17 @@ private:
     int history_index_ = -1;
     bool history_suppressed_ = false;
     bool queue_all_youtube_ = false; // Format column hidden in the queue
+    POINT hover_pt_{};
     int hover_row_ = -1;
     int hover_autoplay_row_ = -1;
+    std::wstring tooltip_key_;
+    std::wstring tooltip_text_;
+    POINT tooltip_anchor_pt_{};
+    POINT tooltip_cursor_pt_{};
+    ULONGLONG tooltip_show_at_ms_ = 0;
+    ULONGLONG tooltip_hide_at_ms_ = 0;
+    bool tooltip_visible_ = false;
+    bool tooltip_has_target_ = false;
     bool hover_autoplay_header_ = false;
     bool hover_autoplay_like_ = false;
     int hover_header_col_ = -1;
