@@ -1092,6 +1092,23 @@ void test_area_a()
         MainWindow& mw = f.mw;
         const size_t count = app.row_count();
 
+        // Visible-row hit rects must map back to the same on-screen row
+        // rectangles used for hover repaint invalidation.
+        bool hover_rects_ok = true;
+        for (const auto& row : mw.sidebar_.visible_rows_) {
+            const POINT pt{ (row.rect.left + row.rect.right) / 2,
+                            (row.rect.top + row.rect.bottom) / 2 };
+            const SidebarHit hit = mw.sidebar_.hit_test(pt);
+            if (hit.kind == SidebarHit::None)
+                continue;
+            const RECT mapped = mw.sidebar_.row_rect_for_hit(hit);
+            if (mapped.left != row.rect.left || mapped.top != row.rect.top ||
+                mapped.right != row.rect.right || mapped.bottom != row.rect.bottom)
+                hover_rects_ok = false;
+        }
+        qc("A.sidebar_visible_row_hover_rects", hover_rects_ok,
+           hover_rects_ok ? "" : "row_rect_for_hit mismatch");
+
         const POINT p2 = row_point(mw, 2);
         const bool geom2 = hit_is_row(mw, p2, 2, count);
         const std::wstring row2_path = app.visible_track(2) ? app.visible_track(2)->path : L"";

@@ -1385,7 +1385,11 @@ scrollbar::Metrics SourceSidebar::scrollbar_metrics() const
 
 RECT SourceSidebar::row_rect_for_hit(const SidebarHit& hit) const
 {
-    for (const Row& row : rows_) {
+    // visible_rows_ holds clipped screen coordinates (rows_ keeps unscrolled
+    // content coordinates from rebuild), so only visible rows can be
+    // repainted in place; callers fall back to a full sidebar invalidate when
+    // the hit has no visible row.
+    for (const Row& row : visible_rows_) {
         bool match = false;
         switch (hit.kind) {
         case SidebarHit::AllTracks:
