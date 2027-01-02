@@ -83,6 +83,18 @@ std::vector<FakeCase> fake_cases()
         cases.push_back(c);
     }
     {
+        FakeCase c{ L"recommendations", base_settings(), {}, true, false };
+        c.page = PAGE_RECOMMENDATIONS;
+        cases.push_back(c);
+    }
+    {
+        FakeCase c{ L"recommendations-custom", base_settings(), {}, true, false };
+        c.page = PAGE_RECOMMENDATIONS;
+        c.settings.recommend_custom_balance = true;
+        c.settings.recommend_subgenre_pct = 40;
+        cases.push_back(c);
+    }
+    {
         // Disabled state: ReplayGain off greys its dependent rows.
         FakeCase c{ L"rg-disabled", base_settings(), {}, false, false };
         c.settings.replaygain_enabled = false;

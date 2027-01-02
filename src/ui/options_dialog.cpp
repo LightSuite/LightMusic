@@ -75,6 +75,9 @@ enum RowId {
     R_ASSOC0, // association rows take R_ASSOC0..R_ASSOC0+kAssocCount-1: keep buttons clear of that range
     R_ASSOC_ALL = R_ASSOC0 + kAssocCount,
     R_AUTOPLAY_YT,
+    R_REC_SUBGENRE,
+    R_REC_ERA,
+    R_REC_DEFAULT,
     R_UPDATE,
     R_PROFILE,
     R_ABOUT,
@@ -85,6 +88,7 @@ enum RowId {
 
 enum OptionPage {
     PAGE_PLAYBACK = 0,
+    PAGE_RECOMMENDATIONS,
     PAGE_APPEARANCE,
     PAGE_SYSTEM,
     PAGE_INTEGRATION,
@@ -94,6 +98,7 @@ enum OptionPage {
 
 enum class RowKind {
     Toggle,
+    Button,
     Edit,
     EditToggle,
     Segmented,
@@ -286,6 +291,7 @@ struct OptionsState {
     std::wstring shell_note;
     bool suppress_edit_events = false;
     bool slider_drag = false;
+    int slider_drag_id = R_NONE;
     RECT drag_slider_track_screen{};
     std::vector<Row> rows;
     std::vector<Card> cards;
@@ -740,7 +746,8 @@ void layout_dialog(OptionsState* state)
     state->sidebar_rect = { side_x, side_top, side_x + side_w, side_bottom };
     {
         static const wchar_t* const labels[OPTION_PAGE_COUNT] = {
-            L"Playback", L"Appearance", L"System", L"Integration", L"Profile & about",
+            L"Playback", L"Recommendations", L"Appearance", L"System", L"Integration",
+            L"Profile & about",
         };
         const int item_h = S(kPageItemH);
         const int item_gap = S(kPageItemGap);
@@ -867,6 +874,23 @@ void layout_dialog(OptionsState* state)
         }
         const int lx = inner_left(col_x);
         r.label_rect = { lx, r.hit.top + S(13), r.seg_container.left - S(12), r.hit.top + S(33) };
+    };
+
+    auto add_button_row = [&](int card_index, int col_x, int& y, int id,
+                              const wchar_t* label, const wchar_t* desc,
+                              const wchar_t* button_label) {
+        const int idx = push_row(card_index, col_x, y, RowKind::Button, id, label, desc, true);
+        Row& r = state->rows[static_cast<size_t>(idx)];
+        const int cy = (r.hit.top + r.hit.bottom) / 2;
+        const int ir = inner_right(col_x);
+        const int button_w = std::max(
+            S(96), static_cast<int>(text_measure(state->fonts.button, button_label).cx) +
+                       S(24));
+        r.action_rect = { ir - button_w, cy - S(16), ir, cy + S(16) };
+        const int tr = r.action_rect.left - S(12);
+        const int lx = inner_left(col_x);
+        r.label_rect = { lx, r.hit.top + S(3), tr, r.hit.top + S(23) };
+        r.desc_rect = { lx, r.hit.top + S(23), tr, r.hit.top + S(41) };
     };
 
     auto add_slider = [&](int card_index, int col_x, int& y, int id, const wchar_t* label) {
@@ -1008,6 +1032,7 @@ void layout_dialog(OptionsState* state)
                    L"Show recommendations and continue at queue end.");
         end_card(card, y_left);
         const int rg_card = begin_card(left_x, y_left, L"REPLAYGAIN");
+        // (Recommendation weights live on their own high-weight page.)
         const bool rg_on = state->working.replaygain_enabled;
         add_toggle(rg_card, left_x, y_left, R_RG_EN, L"ReplayGain normalization",
                    L"Match loudness between tracks during playback.");
@@ -1020,6 +1045,15 @@ void layout_dialog(OptionsState* state)
         add_toggle(rg_card, left_x, y_left, R_RG_ALBUM, L"Use album gain when available",
                    L"Prefer album gain over track gain.", rg_on);
         end_card(rg_card, y_left);
+        break;
+    }
+    case PAGE_RECOMMENDATIONS: {
+        const int card = begin_card(left_x, y_left, L"RECOMMENDATION BALANCE");
+        add_slider(card, left_x, y_left, R_REC_SUBGENRE, L"Subgenre weight");
+        add_slider(card, left_x, y_left, R_REC_ERA, L"Era weight");
+        add_button_row(card, left_x, y_left, R_REC_DEFAULT, L"Default balance",
+                       L"LightMusic default (era-aware) active.", L"Default");
+        end_card(card, y_left);
         break;
     }
     case PAGE_APPEARANCE: {
@@ -1229,6 +1263,11 @@ int row_at_point(const OptionsState* state, POINT pt)
                 return row.id;
             continue;
         }
+        if (row.kind == RowKind::Button) {
+            if (point_in(row.action_rect, pt))
+                return row.id;
+            continue;
+        }
         if (row.kind == RowKind::Toggle || row.kind == RowKind::EditToggle) {
             // Only the switch itself toggles; the label/description row is inert.
             if (row.switch_rect.right > row.switch_rect.left && point_in(row.switch_rect, pt))
@@ -1366,6 +1405,61 @@ int zoom_from_x(const OptionsState* state, int client_x)
         return zoom_from_track_x(row.slider_track, client_x);
     }
     return state->working.zoom_percent;
+}
+
+int slider_percent_from_x(const OptionsState* state, int id, int client_x)
+{
+    RECT track{};
+    int x = client_x;
+    if (state->slider_drag && state->slider_drag_id == id) {
+        POINT pt{ client_x, 0 };
+        ClientToScreen(state->hwnd, &pt);
+        x = pt.x;
+        track = state->drag_slider_track_screen;
+    } else {
+        bool found = false;
+        for (const Row& row : state->rows) {
+            if (row.kind == RowKind::Slider && row.id == id) {
+                track = row.slider_track;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            return -1;
+    }
+    const double frac = slider_fraction_at(x, track);
+    return snap_step(static_cast<int>(std::lround(frac * 100.0)), 5, 0, 100);
+}
+
+void set_recommend_pct_live(OptionsState* state, int subgenre_pct)
+{
+    const int value = std::clamp(subgenre_pct, 0, 100);
+    const bool changed = value != state->working.recommend_subgenre_pct ||
+                         !state->working.recommend_custom_balance;
+    state->working.recommend_subgenre_pct = value;
+    state->working.recommend_custom_balance = true;
+    if (changed)
+        notify_changed(state);
+}
+
+void set_recommend_default_live(OptionsState* state)
+{
+    const bool changed = state->working.recommend_custom_balance ||
+                         state->working.recommend_subgenre_pct !=
+                             kRecommendSubgenreDefaultPct;
+    state->working.recommend_custom_balance = false;
+    state->working.recommend_subgenre_pct = kRecommendSubgenreDefaultPct;
+    if (changed)
+        notify_changed(state);
+}
+
+void drag_weight_live(OptionsState* state, int id, int client_x)
+{
+    const int pct = slider_percent_from_x(state, id, client_x);
+    if (pct < 0)
+        return;
+    set_recommend_pct_live(state, id == R_REC_ERA ? 100 - pct : pct);
 }
 
 void refresh_caption_icon(OptionsState* state)
@@ -2126,14 +2220,46 @@ void paint_dialog(OptionsState* state, HDC dc)
             continue;
         }
 
-        if (row.kind == RowKind::Slider) {
+        if (row.kind == RowKind::Button) {
             canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
                         theme.text);
-            const int zoom = std::clamp(state->working.zoom_percent, 90, 110);
-            canvas.text(state->fonts.body, std::to_wstring(zoom) + L"%", row.value_rect, DT_RIGHT,
-                        theme.text);
-            const double frac = static_cast<double>(zoom - 90) / 20.0;
-            paint_slider(canvas, theme, row.slider_track, frac, true, false, false);
+            const wchar_t* desc =
+                state->working.recommend_custom_balance
+                    ? L"Custom weights active · click Default to restore."
+                    : L"LightMusic default (era-aware) active.";
+            canvas.text(state->fonts.small, desc, row.desc_rect,
+                        DT_LEFT | DT_END_ELLIPSIS, theme.text2);
+            const bool hot = state->hover_row == row.id;
+            const bool down = state->pressed_row == row.id && hot;
+            paint_option_button(row.action_rect, L"Default", true, hot, down);
+            continue;
+        }
+
+        if (row.kind == RowKind::Slider) {
+            int shown = 0;
+            double frac = 0.0;
+            bool slider_enabled = true;
+            if (row.id == R_ZOOM) {
+                const int zoom = std::clamp(state->working.zoom_percent, 90, 110);
+                shown = zoom;
+                frac = static_cast<double>(zoom - 90) / 20.0;
+            } else if (!state->working.recommend_custom_balance) {
+                slider_enabled = false;
+            } else {
+                const int sub = std::clamp(state->working.recommend_subgenre_pct, 0, 100);
+                shown = row.id == R_REC_ERA ? 100 - sub : sub;
+                frac = static_cast<double>(shown) / 100.0;
+            }
+            canvas.text(state->fonts.body, row.label, row.label_rect, DT_LEFT | DT_END_ELLIPSIS,
+                        slider_enabled ? theme.text : theme.text2);
+            if (slider_enabled) {
+                canvas.text(state->fonts.body, std::to_wstring(shown) + L"%", row.value_rect,
+                            DT_RIGHT, theme.text);
+                paint_slider(canvas, theme, row.slider_track, frac, true, false, false);
+            } else {
+                canvas.text(state->fonts.body, L"Auto", row.value_rect, DT_RIGHT, theme.text2);
+                paint_slider(canvas, theme, row.slider_track, 0.0, false, false, false);
+            }
             continue;
         }
 
@@ -2444,8 +2570,11 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_MOUSEMOVE: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
         if (state->slider_drag) {
-            set_zoom_live(state, zoom_from_x(state, pt.x));
-            state->hover_row = R_ZOOM;
+            if (state->slider_drag_id == R_ZOOM)
+                set_zoom_live(state, zoom_from_x(state, pt.x));
+            else
+                drag_weight_live(state, state->slider_drag_id, pt.x);
+            state->hover_row = state->slider_drag_id;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -2509,6 +2638,7 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             if (row.kind == RowKind::Slider && point_in(row.slider_hit, pt)) {
                 SetFocus(hwnd);
                 state->slider_drag = true;
+                state->slider_drag_id = row.id;
                 state->drag_slider_track_screen = row.slider_track;
                 POINT tl{ row.slider_track.left, 0 };
                 POINT br{ row.slider_track.right, 0 };
@@ -2519,7 +2649,10 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                 state->hover_row = row.id;
                 state->pressed_row = row.id;
                 SetCapture(hwnd);
-                set_zoom_live(state, zoom_from_x(state, pt.x));
+                if (row.id == R_ZOOM)
+                    set_zoom_live(state, zoom_from_x(state, pt.x));
+                else
+                    drag_weight_live(state, row.id, pt.x);
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -2562,12 +2695,20 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             return 0;
         }
         if (state->slider_drag) {
-            const int zoom = zoom_from_x(state, pt.x);
-            state->slider_drag = false;
+            const int slider_id = state->slider_drag_id;
+            if (slider_id == R_ZOOM) {
+                const int zoom = zoom_from_x(state, pt.x);
+                state->slider_drag = false;
+                state->slider_drag_id = R_NONE;
+                set_zoom_live(state, zoom);
+            } else {
+                drag_weight_live(state, slider_id, pt.x);
+                state->slider_drag = false;
+                state->slider_drag_id = R_NONE;
+            }
             state->pressed_row = R_NONE;
             if (GetCapture() == hwnd)
                 ReleaseCapture();
-            set_zoom_live(state, zoom);
             state->hover_row = row_at_point(state, pt);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -2631,6 +2772,9 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
                     start_shell_apply(state);
                     layout_dialog(state);
                 }
+            } else if (pressed == R_REC_DEFAULT) {
+                set_recommend_default_live(state);
+                InvalidateRect(hwnd, nullptr, FALSE);
             } else {
                 const bool theme_clicked = is_theme_option(pressed);
                 const bool edit_deps_clicked = pressed == R_RG_EN || pressed == R_FADE_EN;
@@ -2664,6 +2808,7 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_CAPTURECHANGED:
         if (state->slider_drag) {
             state->slider_drag = false;
+            state->slider_drag_id = R_NONE;
             state->pressed_row = R_NONE;
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
@@ -2682,6 +2827,17 @@ LRESULT CALLBACK options_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
             if (delta != 0) {
                 set_zoom_live(state, state->working.zoom_percent + (delta > 0 ? 5 : -5));
+                InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        if (state->hover_row == R_REC_SUBGENRE || state->hover_row == R_REC_ERA) {
+            const int delta = GET_WHEEL_DELTA_WPARAM(wparam);
+            if (delta != 0) {
+                const int step = delta > 0 ? 5 : -5;
+                const int dir = state->hover_row == R_REC_ERA ? -1 : 1;
+                set_recommend_pct_live(
+                    state, state->working.recommend_subgenre_pct + dir * step);
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
