@@ -1856,7 +1856,10 @@ void App::update_taskbar_buttons(bool force)
         force = true;
     }
     const PlayerFastInfo info = player_.info_fast();
-    const bool has_queue = !queue_.empty();
+    // For you/autoplay and radio play outside the user's queue; they are still
+    // active playback, so taskbar Previous/Play-Pause/Next must stay enabled
+    // (otherwise the disabled buttons fall through to thumbnail activation).
+    const bool has_queue = !queue_.empty() || autoplay_playing_ || radio_active_;
     const bool playing = info.state == PlayerState::Playing;
     taskbar_buttons_.update(has_queue, playing, theme_.text, force);
 }
