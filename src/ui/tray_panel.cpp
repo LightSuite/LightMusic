@@ -294,6 +294,17 @@ int volume_from_y(const PanelState& st, int content_y)
     return snap_step(static_cast<int>(std::lround(frac * 100.0)), 5, 0, 100);
 }
 
+bool panel_hit_is_hand(int hit)
+{
+    return hit == kHitTitle || hit == kHitOrigin || hit == kHitLiked || hit == kHitShuffle ||
+           hit == kHitVolumeButton;
+}
+
+void panel_set_cursor_for_hit(int hit)
+{
+    SetCursor(LoadCursorW(nullptr, panel_hit_is_hand(hit) ? IDC_HAND : IDC_ARROW));
+}
+
 int panel_hit(const PanelState& st, POINT pt)
 {
     if (st.scroll_max > 0 && pt.x >= st.width - st.s(16))
@@ -757,11 +768,7 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_NCHITTEST:
         return HTCLIENT;
     case WM_SETCURSOR:
-        SetCursor(LoadCursorW(nullptr, st->hover == kHitTitle || st->hover == kHitOrigin ||
-                                               st->hover == kHitLiked || st->hover == kHitShuffle ||
-                                                st->hover == kHitVolumeButton
-                                           ? IDC_HAND
-                                           : IDC_ARROW));
+        panel_set_cursor_for_hit(st->hover);
         return TRUE;
     case WM_ERASEBKGND:
         return 1;
@@ -788,11 +795,8 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
     }
     case WM_MOUSEMOVE: {
         POINT pt{ static_cast<short>(LOWORD(lparam)), static_cast<short>(HIWORD(lparam)) };
-        SetCursor(LoadCursorW(nullptr, st->hover == kHitTitle || st->hover == kHitOrigin ||
-                                               st->hover == kHitLiked || st->hover == kHitShuffle ||
-                                                st->hover == kHitVolumeButton
-                                           ? IDC_HAND
-                                           : IDC_ARROW));
+        const int hit = panel_hit(*st, pt);
+        panel_set_cursor_for_hit(hit);
         if (st->dragging == kHitScrollbar) {
             scroll_drag(*st, pt.y);
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -817,7 +821,6 @@ LRESULT CALLBACK panel_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam)
             }
             return 0;
         }
-        const int hit = panel_hit(*st, pt);
         if (hit != st->hover) {
             st->hover = hit;
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -1085,6 +1088,12 @@ TrayPanelRow show_tray_panel(const Theme& theme, const UiFonts& fonts, int dpi,
     SetForegroundWindow(hwnd);
     SetFocus(hwnd);
     SetCapture(hwnd);
+    POINT cur{};
+    if (GetCursorPos(&cur)) {
+        ScreenToClient(hwnd, &cur);
+        st.hover = panel_hit(st, cur);
+    }
+    panel_set_cursor_for_hit(st.hover);
     st.armed = true;
     SetTimer(hwnd, kTimerPoll, 300, nullptr);
     InvalidateRect(hwnd, nullptr, FALSE);

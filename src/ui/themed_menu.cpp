@@ -480,6 +480,7 @@ void menu_activate_submenu(HWND hwnd, MenuPopupState& st, int index)
         // Back to this parent (hover/Left/Esc in child): keep the chain open.
         if (IsWindow(hwnd)) {
             SetCapture(hwnd);
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
             SetFocus(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
             // Resync hover with the cursor, which may already be on another item.
@@ -568,6 +569,8 @@ LRESULT CALLBACK menu_window_proc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
         return 0;
     }
     case WM_MOUSEMOVE: {
+        // Captured popups get no WM_SETCURSOR, so set the arrow on every move.
+        SetCursor(LoadCursorW(nullptr, IDC_ARROW));
         POINT pt{ GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam) };
         // Ignore the synthetic move Windows sends when a popup appears under a still cursor.
         POINT cur{};
@@ -894,6 +897,7 @@ UINT run_menu(HWND owner, const Theme& theme, const UiFont& label_font, const Ui
         ShowWindow(hwnd, SW_SHOWNA);
     }
     SetCapture(hwnd);
+    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     SetFocus(hwnd);
     MSG msg{};
     while (!st.done && IsWindow(hwnd)) {
