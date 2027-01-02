@@ -19,11 +19,6 @@ struct UiFont {
 
 bool text_init();
 void text_shutdown();
-// Drops the global text layout/glyph/measure/trim caches and this thread's
-// scratch render target. Called when the window is hidden/minimized so a
-// long-running background session does not keep old glyph buffers alive;
-// the next paint rebuilds only what is visible.
-void text_release_caches();
 
 // Builds a DPI-scaled DirectWrite font descriptor, falling back to Segoe UI
 // when the preferred variable family is unavailable (Windows 10).

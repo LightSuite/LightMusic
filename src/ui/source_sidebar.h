@@ -151,8 +151,6 @@ public:
                              std::vector<SidebarRecentEntry> radio);
     // Row-artwork ready callback (thumbnail decoded in background).
     void set_artwork_ready_callback(std::function<void()> callback);
-    // Drops decoded sidebar thumbnails while hidden/minimized.
-    void release_caches();
     void set_counts(size_t all_tracks);
     void set_selection(const SidebarSelection& selection);
     // Multi-selection of MUSIC FOLDERS rows (Root/Child paths; hold-drag,

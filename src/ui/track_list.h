@@ -190,9 +190,6 @@ public:
     // Advances the equalizer-bars animation on the playing row.
     void set_playing_phase(int phase) { playing_phase_ = phase; }
     void set_artwork_ready_callback(std::function<void()> callback);
-    // Drops decoded row thumbnails while hidden/minimized; next paint rebuilds
-    // only the rows that become visible again.
-    void release_caches();
 
     RECT bounds() const { return bounds_; }
     RECT header_rect() const;

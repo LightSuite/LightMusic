@@ -11669,15 +11669,16 @@ void App::on_timer()
         heap_trim_due_ms_ = 0;
         lm_trim_process_memory();
     }
-    // Background/inactive long-run maintenance: text caches rebuild on the
-    // next foreground paint, so drop them and trim the working set while the
-    // user is elsewhere instead of keeping transient pages resident.
+    // Background/inactive long-run maintenance: keep the decoded UI caches
+    // (text/artwork stay valid, so returning is instant and pixel-identical)
+    // and let Windows page out/idle-trim resident working-set pages instead
+    // of clearing caches. This bounds RAM without re-decoding or visible
+    // placeholder/flicker on return.
     if (!main_window_.is_foreground_active()) {
         if (background_trim_due_ms_ == 0)
             background_trim_due_ms_ = now_ms + 5000;
         else if (now_ms >= background_trim_due_ms_) {
             background_trim_due_ms_ = now_ms + 30000;
-            text_release_caches();
             lm_trim_process_memory();
         }
     } else {
