@@ -11,7 +11,6 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
-#include <malloc.h>
 #include <vector>
 
 #include "platform/platform_internal.h"
@@ -416,17 +415,4 @@ bool lm_write_file_atomic(const std::wstring& path, const std::string& data)
         return false;
     }
     return true;
-}
-
-void lm_trim_process_memory()
-{
-    // Compact both the CRT heap (MinGW libstdc++ allocations) and the Win32
-    // process heap, then let Windows discard clean/free pages from the working
-    // set. _heapmin alone only compacts free lists; it never returns pages, so
-    // long sessions kept every transient buffer peak (JSON/thumbnails/track
-    // switches) resident and crept toward the 50-100 MB range.
-    _heapmin();
-    HeapCompact(GetProcessHeap(), 0);
-    SetProcessWorkingSetSize(GetCurrentProcess(), static_cast<SIZE_T>(-1),
-                             static_cast<SIZE_T>(-1));
 }

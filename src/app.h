@@ -1152,8 +1152,6 @@ private:
     ProfileApplyResult profile_import_result_;
     int last_scan_ms_ = 0;
     int last_scan_tracks_ = 0;
-    uint64_t heap_trim_due_ms_ = 0;
-    uint64_t background_trim_due_ms_ = 0;
     uint64_t last_seen_media_seq_ = 0;
     PlayerState last_seen_player_state_ = PlayerState::Stopped;
     bool was_active_ = false;

@@ -1156,7 +1156,6 @@ bool App::init(HINSTANCE instance, bool start_minimized, bool start_silent)
     }
     SetTimer(main_window_.hwnd(), kTickTimerId, kTickIntervalMs, nullptr);
     initialized_ = true;
-    heap_trim_due_ms_ = GetTickCount64() + 3500;
 
     lm_startup_mark(L"init: tray+shell+hotkeys+timer done");
     if (!settings_.library_roots.empty() || !settings_.imported_files.empty())
@@ -1778,7 +1777,6 @@ void App::finish_profile_import_summary()
     main_window_.on_queue_changed();
     main_window_.invalidate_header();
     main_window_.invalidate_transport();
-    lm_trim_process_memory();
     // Silent success: the window already refreshed to the imported profile; details stay in
     // profile-import-meta.txt / the backup folder. Only apply failures raise a dialog.
     status_note_ = L"Profile imported.";
@@ -2184,7 +2182,6 @@ void App::on_scan_done()
         invalidate_smart_groups();
         recompute_view();
         main_window_.on_view_changed(true, false);
-        lm_trim_process_memory();
         if (profile_reload_playlists_on_scan_) {
             profile_reload_playlists_on_scan_ = false;
             saved_playlists_.clear();
@@ -11359,10 +11356,7 @@ void App::on_timer()
         flush_youtube_playlists_save();
 
     drain_replaygain_results();
-    const bool had_playlist_load = playlist_load_state_ != nullptr;
     drain_playlist_load();
-    if (had_playlist_load && !playlist_load_state_)
-        lm_trim_process_memory();
     {
         std::vector<std::wstring> egress_state;
         if (youtube_egress_take_state_changes(egress_state)) {
@@ -11372,10 +11366,7 @@ void App::on_timer()
     }
     drain_pending_imports();
     drain_youtube_imports();
-    const bool had_youtube_home_fetch = youtube_home_fetch_ != nullptr;
     drain_youtube_home();
-    if (had_youtube_home_fetch && !youtube_home_fetch_)
-        lm_trim_process_memory();
     if (!youtube_home_startup_done_) {
         youtube_home_startup_done_ = true;
         // Do not spawn yt-dlp at startup for a local-only profile: For you
@@ -11662,30 +11653,6 @@ void App::on_timer()
         info.state != last_seen_player_state_) {
         last_seen_media_seq_ = info.media_seq;
         last_seen_player_state_ = info.state;
-        // Artwork workers finish and release their transient WIC buffers a
-        // couple of seconds after a track switch/pause; trim the heap once
-        // afterwards so idle/playing memory does not retain those pages.
-        heap_trim_due_ms_ = now_ms + 3500;
-    }
-    if (heap_trim_due_ms_ != 0 && now_ms >= heap_trim_due_ms_ &&
-        !scan_active_ && !youtube_home_fetch_ && !playlist_load_state_) {
-        heap_trim_due_ms_ = 0;
-        lm_trim_process_memory();
-    }
-    // Background/inactive long-run maintenance: keep the decoded UI caches
-    // (text/artwork stay valid, so returning is instant and pixel-identical)
-    // and let Windows page out/idle-trim resident working-set pages instead
-    // of clearing caches. This bounds RAM without re-decoding or visible
-    // placeholder/flicker on return.
-    if (!main_window_.is_foreground_active()) {
-        if (background_trim_due_ms_ == 0)
-            background_trim_due_ms_ = now_ms + 5000;
-        else if (now_ms >= background_trim_due_ms_) {
-            background_trim_due_ms_ = now_ms + 30000;
-            lm_trim_process_memory();
-        }
-    } else {
-        background_trim_due_ms_ = 0;
     }
     if (info.state == PlayerState::Stopped && was_active_ && !session_.active) {
         was_active_ = false;
@@ -11693,7 +11660,6 @@ void App::on_timer()
         if (radio_active_)
             mark_radio_failed(radio_track_.path);
         main_window_.on_playback_changed();
-        lm_trim_process_memory();
     } else if (info.state != PlayerState::Stopped && !session_.active) {
         was_active_ = true;
     }
