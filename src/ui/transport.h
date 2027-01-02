@@ -83,6 +83,8 @@ public:
 
     // Background artwork decode completion notification (worker thread).
     void set_artwork_ready_callback(std::function<void()> callback);
+    // Drops decoded now-playing cover thumbnails while hidden/minimized.
+    void release_caches();
 
 private:
     void relayout();

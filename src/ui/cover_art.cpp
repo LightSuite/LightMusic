@@ -44,8 +44,8 @@ int rect_height(const RECT& r)
 
 CoverArt::CoverArt()
     // Single-track surface (transport, Player cover, tray tile): a handful of
-    // recent tracks is plenty; large covers stay bounded to a few MB.
-    : cache_(8, 4ull * 1024ull * 1024ull)
+    // recent tracks is plenty; large covers stay bounded to a couple of MB.
+    : cache_(4, 2ull * 1024ull * 1024ull)
 {
 }
 

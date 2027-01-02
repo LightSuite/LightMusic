@@ -7,6 +7,10 @@ uint64_t qpc_now_ms();
 int64_t unix_now();
 
 std::wstring exe_dir();
+// Compacts the process heaps and asks Windows to trim this process's working
+// set. Called after transient peaks (track switch, scan, background idle) so
+// freed pages are actually returned instead of inflating long-run RAM.
+void lm_trim_process_memory();
 // DEV mode: parallel instance with isolated data folders and identity
 // (set once from main() before anything reads a data path).
 void lm_set_dev_mode(bool dev);

@@ -532,13 +532,24 @@ void MainWindow::show(bool maximized)
     force_window_foreground(hwnd_);
 }
 
+void MainWindow::release_transient_caches()
+{
+    Canvas::release_thread_cache();
+    text_release_caches();
+    track_list_.release_caches();
+    sidebar_.release_caches();
+    transport_.release_caches();
+    player_art_.clear();
+}
+
 void MainWindow::hide()
 {
     if (hwnd_) {
         ShowWindow(hwnd_, SW_HIDE);
-        // Hidden in the tray: drop the retained full-window DIB and its
-        // DirectWrite target instead of holding them until the next show.
-        Canvas::release_thread_cache();
+        // Hidden in the tray: drop the retained full-window DIB, DirectWrite
+        // scratch target, text caches and decoded thumbnails instead of
+        // holding them through a long background session.
+        release_transient_caches();
     }
 }
 
@@ -9461,7 +9472,7 @@ LRESULT MainWindow::handle(UINT msg, WPARAM wparam, LPARAM lparam)
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
             cancel_list_autoscroll();
-            Canvas::release_thread_cache();
+            release_transient_caches();
         }
         if (wparam != SIZE_MINIMIZED) {
             // A marquee rect is in old coordinates; resize invalidates it.

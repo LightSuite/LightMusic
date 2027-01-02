@@ -204,6 +204,11 @@ void Transport::set_artwork_ready_callback(std::function<void()> callback)
     cover_art_.set_on_ready(std::move(callback));
 }
 
+void Transport::release_caches()
+{
+    cover_art_.clear();
+}
+
 void Transport::paint(Canvas& canvas, const Theme& theme, const UiFonts& fonts,
                       const TransportState& state, TransportControl hover,
                       TransportControl pressed, bool dragging_seek,

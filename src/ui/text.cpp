@@ -70,8 +70,8 @@ struct FormatEntry {
 std::vector<FormatEntry> g_formats;
 size_t g_last_format_index = static_cast<size_t>(-1);
 
-constexpr size_t kMaxMeasureCache = 4096;
-constexpr size_t kMaxLayoutCache = 1024;
+constexpr size_t kMaxMeasureCache = 2048;
+constexpr size_t kMaxLayoutCache = 512;
 
 struct MeasureKey {
     std::wstring face;
@@ -176,8 +176,9 @@ struct GlyphBox {
 };
 constexpr size_t kMaxGlyphCache = 512;
 // Byte budget for the coverage payloads (w*h*3 each): the entry cap alone
-// allowed large boxes, so eviction tracks the retained bytes too.
-constexpr size_t kMaxGlyphCacheBytes = 2u * 1024u * 1024u;
+// allowed large boxes, so eviction tracks the retained bytes too. Kept tight
+// because browsing/searching refreshes the working set of strings constantly.
+constexpr size_t kMaxGlyphCacheBytes = 1u * 1024u * 1024u;
 std::unordered_map<LayoutKey, GlyphBox, LayoutKeyHash> g_glyph_cache;
 size_t g_glyph_cache_bytes = 0;
 
@@ -211,7 +212,7 @@ struct TrimKeyHash {
         return h;
     }
 };
-constexpr size_t kMaxTrimCache = 1024;
+constexpr size_t kMaxTrimCache = 512;
 std::unordered_map<TrimKey, std::wstring, TrimKeyHash> g_trim_cache;
 
 void clear_layout_cache()
@@ -277,6 +278,15 @@ void clear_text_caches()
     g_glyph_cache.clear();
     g_glyph_cache_bytes = 0;
     clear_layout_cache();
+}
+
+// Swaps with an empty map so the bucket arrays are returned too, not just the
+// entries (keeps heap/working-set footprint at its idle floor after trimming).
+template <typename Map>
+void release_map_storage(Map& cache)
+{
+    Map empty;
+    cache.swap(empty);
 }
 
 bool format_matches(const FormatEntry& entry, const UiFont& font, DWRITE_TEXT_ALIGNMENT horizontal,
@@ -468,6 +478,17 @@ bool text_init()
     g_factory->GetSystemFontCollection(&g_font_collection, FALSE);
     g_factory->CreateRenderingParams(&g_rendering_params);
     return true;
+}
+
+void text_release_caches()
+{
+    text_release_thread_target();
+    release_map_storage(g_measure_cache);
+    release_map_storage(g_trim_cache);
+    release_map_storage(g_glyph_cache);
+    g_glyph_cache_bytes = 0;
+    clear_layout_cache();
+    release_map_storage(g_layout_cache);
 }
 
 void text_shutdown()

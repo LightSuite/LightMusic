@@ -69,6 +69,9 @@ public:
     bool is_foreground_active() const;
     void show(bool maximized = false);
     void hide();
+    // Drops the window DIB, text caches and decoded thumbnails when hidden or
+    // minimized so background playback does not keep UI memory resident.
+    void release_transient_caches();
     RECT window_rect() const;
 
     // Notifications from App.

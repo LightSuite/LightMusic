@@ -1084,10 +1084,31 @@ void test_cache(const fs::path& dir, bool com_owned)
             yt_cache.adopt_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64, owned);
             CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) == owned);
             CHECK(!negative);
-            HBITMAP taken = yt_cache.take_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64);
-            CHECK_EQ(taken, owned);
-            if (taken)
-                DeleteObject(taken);
+            // Re-adopting the same key replaces the entry instead of orphaning
+            // the previous list node/map iterator.
+            HDC dc2 = GetDC(nullptr);
+            void* bits2 = nullptr;
+            HBITMAP replacement =
+                dc2 ? CreateDIBSection(dc2, &bmi, DIB_RGB_COLORS, &bits2, nullptr, 0) : nullptr;
+            if (dc2)
+                ReleaseDC(nullptr, dc2);
+            CHECK(replacement != nullptr);
+            if (replacement != nullptr) {
+                yt_cache.adopt_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64, replacement);
+                CHECK_EQ(yt_cache.size(), static_cast<size_t>(1));
+                CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) ==
+                      replacement);
+                CHECK(!negative);
+                HBITMAP taken = yt_cache.take_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64);
+                CHECK_EQ(taken, replacement);
+                if (taken)
+                    DeleteObject(taken);
+            } else {
+                HBITMAP taken = yt_cache.take_thumbnail_for_path(L"youtube:dQw4w9WgXcQ", 64);
+                CHECK_EQ(taken, owned);
+                if (taken)
+                    DeleteObject(taken);
+            }
             CHECK(yt_cache.lookup_cached_for_path(L"youtube:dQw4w9WgXcQ", 64, negative) == nullptr);
             CHECK(!negative);
         }

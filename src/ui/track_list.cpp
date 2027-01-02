@@ -489,6 +489,11 @@ void TrackList::set_artwork_ready_callback(std::function<void()> callback)
     artwork_.set_on_ready(std::move(callback));
 }
 
+void TrackList::release_caches()
+{
+    artwork_.clear();
+}
+
 void TrackList::set_radio_mode(bool on)
 {
     if (radio_mode_ == on)

@@ -275,6 +275,11 @@ void SourceSidebar::set_artwork_ready_callback(std::function<void()> callback)
     artwork_.set_on_ready(std::move(callback));
 }
 
+void SourceSidebar::release_caches()
+{
+    artwork_.clear();
+}
+
 std::vector<size_t> SourceSidebar::visible_playlist_indices(bool youtube) const
 {
     std::vector<size_t> out;

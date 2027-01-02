@@ -28,7 +28,7 @@ AlphaBlendFn alpha_blend_fn()
 } // namespace
 
 RowArtwork::RowArtwork()
-    : cache_(96, 6ull * 1024ull * 1024ull)
+    : cache_(64, 2ull * 1024ull * 1024ull)
 {
     workers_.reserve(kMaxWorkers);
 }
@@ -186,7 +186,20 @@ void RowArtwork::clear()
     }
     queued_.clear();
     cache_.clear();
+    // Worker results that already landed but were not painted yet are owned
+    // here; free them too instead of letting hidden/minimized windows keep
+    // stale bitmaps around.
+    std::vector<Result> leftovers;
+    {
+        std::lock_guard<std::mutex> lock(result_mutex_);
+        leftovers.swap(results_);
+    }
+    for (Result& result : leftovers) {
+        if (result.bitmap)
+            DeleteObject(result.bitmap);
+    }
 }
+
 
 bool RowArtwork::paint(Canvas& canvas, const Theme& theme, const std::wstring& path,
                        const RECT& rect, int corner_radius_logical)

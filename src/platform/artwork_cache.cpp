@@ -268,6 +268,19 @@ HBITMAP ArtworkCache::insert_entry(Key key, BitmapPtr bitmap)
 {
     if (bitmap && bitmap->bitmap && bitmap->bytes == 0)
         bitmap->bytes = bitmap_bytes(bitmap->bitmap);
+    // Replace an existing key in place: emplace() silently fails on duplicates
+    // and would otherwise leave an orphan entry in entries_ / a stale map_
+    // iterator when an adopt races the same path.
+    auto existing = map_.find(key);
+    if (existing != map_.end()) {
+        EntryList::iterator old_it = existing->second;
+        BitmapHandle* old_owner = old_it->bitmap.get();
+        const size_t old_bytes = old_owner ? old_owner->bytes : 0;
+        entries_.erase(old_it);
+        map_.erase(existing);
+        if (old_owner && !owner_in_entries(old_owner))
+            total_bytes_ = total_bytes_ > old_bytes ? total_bytes_ - old_bytes : 0;
+    }
     const bool new_owner = bitmap && !owner_in_entries(bitmap.get());
     const size_t added_bytes = new_owner ? bitmap->bytes : 0;
     HBITMAP result = bitmap ? bitmap->bitmap : nullptr;
