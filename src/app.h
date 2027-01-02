@@ -885,6 +885,7 @@ private:
         std::wstring autoplay_for; // video id the mix was requested for
         std::wstring autoplay_key; // seed key (video id or "local:<fold(query)>")
         std::wstring autoplay_query; // local seed "artist title" resolved via search
+        int autoplay_seed_year = 0; // seed release year from YouTube Music metadata
         std::wstring autoplay_seed_title; // title of the seed track at fetch time
         std::wstring url; // imported playlist URL (pending preview match)
         int replace_index = -1;

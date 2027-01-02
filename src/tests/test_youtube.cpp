@@ -248,6 +248,63 @@ void test_youtube_autoplay()
     CHECK_EQ(youtube_home_entries(listings, home_excluded, 2).size(), size_t{2});
     CHECK(youtube_home_entries({}, {}).empty());
     CHECK_EQ(kYouTubeHomePlaylistId, std::wstring(L"local_home"));
+
+    // Era anchor: top rows' median year keeps a 90s seed in the 90s lane when
+    // enough candidates exist; unknown-year entries remain eligible.
+    std::vector<YouTubeEntry> era_mix;
+    for (int i = 0; i < 10; ++i) {
+        era_mix.push_back(YouTubeEntry{ L"old" + std::to_wstring(i),
+                                        L"Old Song " + std::to_wstring(i),
+                                        L"Old Artist " + std::to_wstring(i), 100.0, 1993 });
+    }
+    for (int i = 0; i < 10; ++i) {
+        era_mix.push_back(YouTubeEntry{ L"new" + std::to_wstring(i),
+                                        L"New Song " + std::to_wstring(i),
+                                        L"New Artist " + std::to_wstring(i), 100.0, 2010 });
+    }
+    era_mix.push_back(YouTubeEntry{ L"unknown1", L"Unknown Year", L"Old Artist 0", 100.0, 0 });
+    const std::vector<YouTubeEntry> era_picked =
+        autoplay_continuation_entries(era_mix, {}, 10, 4);
+    CHECK_EQ(era_picked.size(), size_t{10});
+    bool era_all_old = true;
+    for (const YouTubeEntry& entry : era_picked)
+        if (entry.year != 1993)
+            era_all_old = false;
+    CHECK(era_all_old);
+    // An explicit seed year (resolved from YTM metadata) shifts the soft 70/30
+    // score toward the matching era without hard-excluding other subgenre-
+    // adjacent ranks.
+    const std::vector<YouTubeEntry> era_explicit =
+        autoplay_continuation_entries(era_mix, {}, 10, 4, {}, 2010);
+    CHECK_EQ(era_explicit.size(), size_t{10});
+    size_t era_new_explicit = 0;
+    size_t era_new_inferred = 0;
+    for (const YouTubeEntry& entry : era_explicit)
+        if (entry.year == 2010)
+            ++era_new_explicit;
+    for (const YouTubeEntry& entry : era_picked)
+        if (entry.year == 2010)
+            ++era_new_inferred;
+    CHECK(era_new_explicit > era_new_inferred);
+    CHECK(era_new_explicit > 0);
+    // User weight extremes: 100% subgenre keeps rank order, 100% era takes
+    // the matching-year lane.
+    const std::vector<YouTubeEntry> rank_only =
+        autoplay_continuation_entries(era_mix, {}, 10, 4, {}, 2010, 100);
+    CHECK_EQ(rank_only.size(), size_t{10});
+    bool rank_all_old = true;
+    for (const YouTubeEntry& entry : rank_only)
+        if (entry.year != 1993)
+            rank_all_old = false;
+    CHECK(rank_all_old);
+    const std::vector<YouTubeEntry> era_only =
+        autoplay_continuation_entries(era_mix, {}, 10, 4, {}, 2010, 0);
+    CHECK_EQ(era_only.size(), size_t{10});
+    bool era_all_new = true;
+    for (const YouTubeEntry& entry : era_only)
+        if (entry.year != 2010)
+            era_all_new = false;
+    CHECK(era_all_new);
 }
 
 void test_youtube_listing()
@@ -486,6 +543,11 @@ void test_youtube_policy_search_context()
     CHECK(radio_body.find("wAEB8gECeAE%3D") != std::string::npos);
     CHECK(radio_body.find("AUTOMIX_SETTING_NORMAL") != std::string::npos);
     CHECK(radio_body.find("\"isAudioOnly\":true") != std::string::npos);
+    const std::string seed_body =
+        build_innertube_music_video_body(L"dQw4w9WgXcQ", L"1.2", L"VISITOR-12345");
+    CHECK(seed_body.find("\"clientName\":\"WEB_REMIX\"") != std::string::npos);
+    CHECK(seed_body.find("\"videoId\":\"dQw4w9WgXcQ\"") != std::string::npos);
+    CHECK(seed_body.find("\"isAudioOnly\":true") != std::string::npos);
 
     const std::wstring html =
         L"<html><script>ytcfg.set({\"INNERTUBE_CLIENT_VERSION\":\"2.20261229.01.00\","
@@ -1096,7 +1158,8 @@ void test_youtube_direct_search_parse()
         L"\"playlistId\":\"RDAMVMRADIO\","
         L"\"title\":{\"runs\":[{\"text\":\"Aerials\"}]},"
         L"\"longBylineText\":{\"runs\":[{\"text\":\"System Of A Down\"},"
-        L"{\"text\":\" \\u2022 \"},{\"text\":\"607M views\"}]},"
+        L"{\"text\":\" \\u2022 \"},{\"text\":\"Toxicity\"},"
+        L"{\"text\":\" \\u2022 \"},{\"text\":\"2001\"}]},"
         L"\"lengthText\":{\"runs\":[{\"text\":\"3:39\"}]}}},"
         L"{\"playlistPanelVideoRenderer\":{\"playlistId\":\"RDAMVMRADIO\","
         L"\"videoId\":\"VIDR2\",\"title\":{\"simpleText\":\"Chop Suey!\"}}},"
@@ -1120,6 +1183,7 @@ void test_youtube_direct_search_parse()
     CHECK_EQ(radio_entries[0].title, std::wstring(L"Aerials"));
     CHECK_EQ(radio_entries[0].channel, std::wstring(L"System Of A Down"));
     CHECK(radio_entries[0].duration_sec == 219.0);
+    CHECK_EQ(radio_entries[0].year, 2001);
     CHECK_EQ(radio_entries[1].id, std::wstring(L"VIDR2"));
     CHECK_EQ(radio_entries[2].id, std::wstring(L"VIDR3"));
     CHECK_EQ(radio_entries[2].title, std::wstring(L"Faint"));

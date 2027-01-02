@@ -31,7 +31,7 @@ void youtube_cleanup_temp();
 // only the first N playlist entries (--playlist-items 1:N); 0 = whole list.
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out, std::wstring& error_out,
-                           int playlist_limit = 0);
+                           int playlist_limit = 0, int* seed_year_out = nullptr);
 // end_index: fetch the first N flat results (paging refetches a growing
 // prefix and the caller keeps the new tail). When continuation_io is
 // given, an empty *continuation_io requests the first direct (Innertube)

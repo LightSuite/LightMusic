@@ -1043,6 +1043,7 @@ struct DirectHit {
     std::wstring channel;
     double duration_sec = 0.0;
     bool is_video = false;
+    int year = 0;
 };
 
 const wchar_t* kBrowserAgent =
@@ -1844,8 +1845,41 @@ struct DirectScanner {
             } else if (key == L"title") {
                 if (!parse_text_field(true, hit.title))
                     return false;
-            } else if (key == L"ownerText" || key == L"longBylineText" ||
-                       key == L"shortBylineText") {
+            } else if (key == L"longBylineText") {
+                std::wstring byline;
+                if (!parse_text_field(true, byline))
+                    return false;
+                std::vector<std::wstring> parts;
+                size_t start = 0;
+                for (;;) {
+                    const size_t bullet = byline.find(L'\u2022', start);
+                    parts.push_back(trim_ws(byline.substr(
+                        start, bullet == std::wstring::npos ? std::wstring::npos
+                                                            : bullet - start)));
+                    if (bullet == std::wstring::npos)
+                        break;
+                    start = bullet + 1;
+                }
+                if (hit.channel.empty() && !parts.empty())
+                    hit.channel = parts[0];
+                for (const std::wstring& part : parts) {
+                    if (part.size() != 4)
+                        continue;
+                    bool digits = true;
+                    int year = 0;
+                    for (wchar_t c : part) {
+                        if (c < L'0' || c > L'9') {
+                            digits = false;
+                            break;
+                        }
+                        year = year * 10 + (c - L'0');
+                    }
+                    if (digits && year >= 1900 && year <= 2099) {
+                        hit.year = year;
+                        break;
+                    }
+                }
+            } else if (key == L"ownerText" || key == L"shortBylineText") {
                 if (!parse_text_field(false, hit.channel))
                     return false;
             } else if (key == L"lengthText") {
@@ -2685,6 +2719,7 @@ std::wstring rd_mix_video_id(const std::wstring& url)
 
 struct MusicRadioCacheEntry {
     uint64_t ts = 0;
+    int seed_year = 0;
     std::vector<YouTubeEntry> entries;
 };
 std::mutex g_music_radio_cache_mutex;
@@ -2692,7 +2727,7 @@ std::unordered_map<std::wstring, MusicRadioCacheEntry> g_music_radio_cache;
 
 bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_out,
                               std::vector<YouTubeEntry>& entries_out,
-                              std::wstring& error_out, int limit)
+                              std::wstring& error_out, int limit, int* seed_year_out)
 {
     {
         std::lock_guard<std::mutex> lock(g_music_radio_cache_mutex);
@@ -2706,6 +2741,8 @@ bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_
                 error_out = L"YouTube: radio cache empty.";
                 return false;
             }
+            if (seed_year_out)
+                *seed_year_out = it->second.seed_year;
             title_out = L"Mix";
             return true;
         }
@@ -2791,7 +2828,7 @@ bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_
         for (const DirectHit& hit : scanner.hits) {
             if (hit.id.empty() || !seen_ids.insert(hit.id).second)
                 continue;
-            YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec };
+            YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec, hit.year };
             if (hit.is_video)
                 videos.push_back(std::move(entry));
             else
@@ -2805,13 +2842,38 @@ bool fetch_music_radio_direct(const std::wstring& video_id, std::wstring& title_
             error_out = L"YouTube: radio listing too short.";
             return false;
         }
+        // Fetch the seed's own metadata (album/year) with a tiny second next
+        // call; gives the era filter an exact anchor instead of a top-10 guess.
+        int seed_year = 0;
+        {
+            const std::string seed_body =
+                build_innertube_music_video_body(video_id, ctx.version, ctx.visitor);
+            std::string seed_response;
+            int seed_status = 0;
+            std::wstring seed_err;
+            if (winhttp_post_text(L"music.youtube.com", path.c_str(), headers, seed_body,
+                                  proxy_url, nullptr, seed_response, seed_status, seed_err)) {
+                jsonmini::JsonParser sp(utf8_to_wide(seed_response));
+                DirectScanner ss{ sp, false, {}, L"", true };
+                if (ss.scan_value(0)) {
+                    for (const DirectHit& hit : ss.hits) {
+                        if (hit.id == video_id && hit.year >= 1900 && hit.year <= 2099) {
+                            seed_year = hit.year;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
         {
             std::lock_guard<std::mutex> lock(g_music_radio_cache_mutex);
             if (g_music_radio_cache.size() >= 64)
                 g_music_radio_cache.clear();
             g_music_radio_cache[video_id] = MusicRadioCacheEntry{
-                refusal_now_sec(), entries };
+                refusal_now_sec(), seed_year, entries };
         }
+        if (seed_year_out)
+            *seed_year_out = seed_year;
         if (limit > 0 && entries.size() > static_cast<size_t>(limit))
             entries.resize(static_cast<size_t>(limit));
         if (n > 0)
@@ -2833,16 +2895,18 @@ std::wstring youtube_test_rd_mix_video_id(const std::wstring& url)
 
 bool fetch_youtube_listing(const std::wstring& url, std::wstring& title_out,
                            std::vector<YouTubeEntry>& entries_out, std::wstring& error_out,
-                           int playlist_limit)
+                           int playlist_limit, int* seed_year_out)
 {
     title_out.clear();
     entries_out.clear();
     error_out.clear();
+    if (seed_year_out)
+        *seed_year_out = 0;
     const std::wstring radio_id = rd_mix_video_id(url);
     if (!radio_id.empty()) {
         std::wstring radio_err;
         if (fetch_music_radio_direct(radio_id, title_out, entries_out, radio_err,
-                                     playlist_limit))
+                                     playlist_limit, seed_year_out))
             return true;
         lm_log(L"youtube", L"music radio direct failed id=" + radio_id + L" err=" +
                                radio_err);
@@ -2953,7 +3017,7 @@ void youtube_test_parse_direct_radio(const std::wstring& response,
     std::vector<YouTubeEntry> songs;
     std::vector<YouTubeEntry> videos;
     for (const DirectHit& hit : scanner.hits) {
-        YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec };
+        YouTubeEntry entry{ hit.id, hit.title, hit.channel, hit.duration_sec, hit.year };
         if (hit.is_video)
             videos.push_back(std::move(entry));
         else

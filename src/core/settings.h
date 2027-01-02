@@ -60,6 +60,8 @@ struct SavedPlaylistSort {
     bool descending = false;
 };
 
+inline constexpr int kRecommendSubgenreDefaultPct = 70;
+
 struct AppSettings {
     bool close_to_tray = true;
     int volume = kVolumeDefault; // 0..100
@@ -86,6 +88,8 @@ struct AppSettings {
     int theme_mode = 0; // 0 system, 1 light, 2 dark
     bool autoplay_youtube = false; // continue with the YouTube RD mix at queue end
     bool autoplay_collapsed = false; // "Recommended for you" queue section collapsed
+    bool recommend_custom_balance = false; // false = default era-aware selector
+    int recommend_subgenre_pct = kRecommendSubgenreDefaultPct; // custom 0..100 subgenre weight
     bool tray_enabled = true; // systray icon shown
     bool tray_quick_panel = true; // single tray click opens the quick panel
     bool shortcut_start_menu = true; // Start Menu shortcut created

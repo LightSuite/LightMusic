@@ -396,7 +396,7 @@ std::vector<YouTubeEntry> select_diverse_entries(
     const std::vector<const YouTubeEntry*>& ordered,
     const std::unordered_set<std::wstring>& excluded_video_ids,
     const std::unordered_set<std::wstring>& excluded_song_keys, size_t limit,
-    size_t max_per_artist)
+    size_t max_per_artist, int seed_year, int subgenre_pct)
 {
     std::vector<YouTubeEntry> result;
     if (limit == 0)
@@ -411,36 +411,122 @@ std::vector<YouTubeEntry> select_diverse_entries(
             continue;
         candidates.push_back(entry);
     }
-    std::unordered_set<std::wstring> seen_songs;
-    std::unordered_map<std::wstring, size_t> per_artist;
-    std::unordered_set<const YouTubeEntry*> accepted;
-    // First pass honors the per-artist cap; the second fills remaining room
-    // when the candidate pool has no other artists, never repeating a song.
-    for (int pass = 0; pass < 2 && result.size() < limit; ++pass) {
-        for (const YouTubeEntry* entry : candidates) {
-            if (result.size() >= limit)
+    if (candidates.empty())
+        return result;
+    // The radio's top rows carry the seed's era; use their median year when
+    // the caller did not resolve the exact seed year.
+    std::vector<int> sample;
+    sample.reserve(10);
+    for (const YouTubeEntry* entry : candidates) {
+        if (entry->year >= 1900 && entry->year <= 2099) {
+            sample.push_back(entry->year);
+            if (sample.size() >= 10)
                 break;
-            if (accepted.count(entry))
-                continue;
-            const std::wstring artist = youtube_artist_key(entry->channel);
-            const std::wstring song = youtube_song_key(entry->channel, entry->title);
-            if (!song.empty() &&
-                (excluded_song_keys.count(song) || seen_songs.count(song)))
-                continue;
-            if (pass == 0 && max_per_artist > 0 && !artist.empty()) {
-                const auto it = per_artist.find(artist);
-                if (it != per_artist.end() && it->second >= max_per_artist)
-                    continue;
-            }
-            accepted.insert(entry);
-            if (!song.empty())
-                seen_songs.insert(song);
-            if (!artist.empty())
-                ++per_artist[artist];
-            result.push_back(*entry);
         }
     }
-    return result;
+    int target_year = 0;
+    if (seed_year >= 1900 && seed_year <= 2099) {
+        target_year = seed_year;
+    } else if (sample.size() >= 3) {
+        std::sort(sample.begin(), sample.end());
+        target_year = sample[sample.size() / 2];
+    }
+    auto pick_ordered = [&](const std::vector<const YouTubeEntry*>& pool) {
+        std::vector<YouTubeEntry> picked;
+        std::unordered_set<std::wstring> seen_songs;
+        std::unordered_map<std::wstring, size_t> per_artist;
+        std::unordered_set<const YouTubeEntry*> accepted;
+        // First pass honors the per-artist cap; the second fills remaining
+        // room when the candidate pool has no other artists, never repeating.
+        for (int pass = 0; pass < 2 && picked.size() < limit; ++pass) {
+            for (const YouTubeEntry* entry : pool) {
+                if (picked.size() >= limit)
+                    break;
+                if (accepted.count(entry))
+                    continue;
+                const std::wstring artist = youtube_artist_key(entry->channel);
+                const std::wstring song = youtube_song_key(entry->channel, entry->title);
+                if (!song.empty() &&
+                    (excluded_song_keys.count(song) || seen_songs.count(song)))
+                    continue;
+                if (pass == 0 && max_per_artist > 0 && !artist.empty()) {
+                    const auto it = per_artist.find(artist);
+                    if (it != per_artist.end() && it->second >= max_per_artist)
+                        continue;
+                }
+                accepted.insert(entry);
+                if (!song.empty())
+                    seen_songs.insert(song);
+                if (!artist.empty())
+                    ++per_artist[artist];
+                picked.push_back(*entry);
+            }
+        }
+        return picked;
+    };
+    // Default mode (subgenre_pct < 0): the approved era-aware selector —
+    // scan ordered YTM candidates in a tight era lane (±7, then ±11, then all)
+    // before applying the artist cap/song dedupe.
+    if (subgenre_pct < 0) {
+        if (target_year == 0)
+            return pick_ordered(candidates);
+        const size_t min_ok = std::min<size_t>(limit, 20);
+        for (int window : { 7, 11, 0 }) {
+            std::vector<const YouTubeEntry*> lane;
+            lane.reserve(candidates.size());
+            for (const YouTubeEntry* entry : candidates) {
+                const bool known = entry->year >= 1900 && entry->year <= 2099;
+                if (window == 0 || !known) {
+                    lane.push_back(entry);
+                    continue;
+                }
+                int diff = entry->year - target_year;
+                if (diff < 0)
+                    diff = -diff;
+                if (diff <= window)
+                    lane.push_back(entry);
+            }
+            std::vector<YouTubeEntry> picked = pick_ordered(lane);
+            if (window == 0 || picked.size() >= min_ok)
+                return picked;
+        }
+        return result;
+    }
+    // Custom soft blend (0..100% subgenre, remainder era): subgenre affinity
+    // comes from YouTube's own radio rank (earlier = closer), era from
+    // distance to the seed year; era never hard-excludes other decades.
+    const int clamped_pct = std::clamp(subgenre_pct, 0, 100);
+    const double sub_w = static_cast<double>(clamped_pct) / 100.0;
+    const double era_w = 1.0 - sub_w;
+    const size_t n = candidates.size();
+    struct Scored {
+        double score = 0.0;
+        size_t index = 0;
+    };
+    std::vector<Scored> scored;
+    scored.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const YouTubeEntry* entry = candidates[i];
+        const double rank_score = n > 1 ? 1.0 - static_cast<double>(i) / (n - 1) : 1.0;
+        double era_score = 0.5;
+        if (target_year != 0 && entry->year >= 1900 && entry->year <= 2099) {
+            int diff = entry->year - target_year;
+            if (diff < 0)
+                diff = -diff;
+            era_score = 1.0 - static_cast<double>(diff) / 25.0;
+            if (era_score < 0.0)
+                era_score = 0.0;
+        }
+        scored.push_back(Scored{ sub_w * rank_score + era_w * era_score, i });
+    }
+    std::stable_sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
+        return a.score > b.score;
+    });
+    std::vector<const YouTubeEntry*> ordered_pool;
+    ordered_pool.reserve(scored.size());
+    for (const Scored& item : scored)
+        ordered_pool.push_back(candidates[item.index]);
+    return pick_ordered(ordered_pool);
 }
 
 } // namespace
@@ -504,21 +590,23 @@ std::vector<YouTubeEntry> autoplay_continuation_entries(
     const std::vector<YouTubeEntry>& entries,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit,
     size_t max_per_artist,
-    const std::unordered_set<std::wstring>& excluded_song_keys)
+    const std::unordered_set<std::wstring>& excluded_song_keys, int seed_year,
+    int subgenre_pct)
 {
     std::vector<const YouTubeEntry*> ordered;
     ordered.reserve(entries.size());
     for (const YouTubeEntry& entry : entries)
         ordered.push_back(&entry);
     return select_diverse_entries(ordered, excluded_video_ids, excluded_song_keys, limit,
-                                  max_per_artist);
+                                  max_per_artist, seed_year, subgenre_pct);
 }
 
 std::vector<YouTubeEntry> youtube_home_entries(
     const std::vector<std::vector<YouTubeEntry>>& seed_listings,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit,
     size_t max_per_artist,
-    const std::unordered_set<std::wstring>& excluded_song_keys)
+    const std::unordered_set<std::wstring>& excluded_song_keys, int seed_year,
+    int subgenre_pct)
 {
     const std::vector<YouTubeEntry> interleaved =
         youtube_interleave_listings(seed_listings);
@@ -527,7 +615,7 @@ std::vector<YouTubeEntry> youtube_home_entries(
     for (const YouTubeEntry& entry : interleaved)
         ordered.push_back(&entry);
     return select_diverse_entries(ordered, excluded_video_ids, excluded_song_keys, limit,
-                                  max_per_artist);
+                                  max_per_artist, seed_year, subgenre_pct);
 }
 
 bool is_youtube_playlist_thumb_path(const std::wstring& path)

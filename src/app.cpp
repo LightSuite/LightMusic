@@ -3987,15 +3987,17 @@ bool App::launch_youtube_import(const std::wstring& url, const std::wstring& pla
         std::wstring title;
         std::vector<YouTubeEntry> entries;
         std::wstring error;
+        int seed_year = 0;
         const bool ok = !effective_url.empty() &&
                         fetch_youtube_listing(effective_url, title, entries, error,
-                                              playlist_limit);
+                                              playlist_limit, &seed_year);
         std::lock_guard<std::mutex> lock(state->mutex);
         if (ok) {
             state->playlist.id = effective_id;
             state->playlist.url = effective_url;
             state->playlist.title = title.empty() ? L"YouTube" : title;
             state->playlist.entries = std::move(entries);
+            state->autoplay_seed_year = seed_year;
             state->autoplay_for =
                 effective_id.size() > 2 ? effective_id.substr(2) : std::wstring();
         } else {
@@ -4661,8 +4663,11 @@ void App::maybe_extend_youtube_home()
     auto state = std::make_shared<YouTubeHomeFetch>();
     state->append = true;
     youtube_home_fetch_ = state;
-    std::thread([state, seeds, excluded, excluded_songs]() {
+    const int subgenre_pct =
+        settings_.recommend_custom_balance ? settings_.recommend_subgenre_pct : -1;
+    std::thread([state, seeds, excluded, excluded_songs, subgenre_pct]() {
         std::vector<std::vector<YouTubeEntry>> listings;
+        int seed_year = 0;
         for (const std::wstring& id : seeds) {
             const std::wstring url = youtube_mix_url(id);
             if (url.empty())
@@ -4670,11 +4675,17 @@ void App::maybe_extend_youtube_home()
             std::wstring title;
             std::vector<YouTubeEntry> entries;
             std::wstring error;
-            if (fetch_youtube_listing(url, title, entries, error, 40) && !entries.empty())
+            int fetched_year = 0;
+            if (fetch_youtube_listing(url, title, entries, error, 40, &fetched_year) &&
+                !entries.empty()) {
+                if (!seed_year)
+                    seed_year = fetched_year;
                 listings.push_back(std::move(entries));
+            }
         }
         std::vector<YouTubeEntry> merged =
-            youtube_home_entries(listings, excluded, 24, 4, excluded_songs);
+            youtube_home_entries(listings, excluded, 24, 4, excluded_songs, seed_year,
+                                 subgenre_pct);
         std::lock_guard<std::mutex> lock(state->mutex);
         state->entries = std::move(merged);
         state->ok = !state->entries.empty();
@@ -4770,9 +4781,12 @@ void App::maybe_start_youtube_home_refresh(bool force)
     auto state = std::make_shared<YouTubeHomeFetch>();
     state->seed = top_key;
     youtube_home_fetch_ = state;
-    std::thread([state, seeds, excluded, excluded_songs]() {
+    const int subgenre_pct =
+        settings_.recommend_custom_balance ? settings_.recommend_subgenre_pct : -1;
+    std::thread([state, seeds, excluded, excluded_songs, subgenre_pct]() {
         std::unordered_set<std::wstring> local_excluded = excluded;
         std::vector<std::vector<YouTubeEntry>> listings;
+        int seed_year = 0;
         for (const HomeSeed& seed : seeds) {
             std::wstring video_id = seed.video_id;
             std::vector<YouTubeEntry> fallback;
@@ -4798,8 +4812,11 @@ void App::maybe_start_youtube_home_refresh(bool force)
                 std::wstring title;
                 std::vector<YouTubeEntry> entries;
                 std::wstring error;
-                if (fetch_youtube_listing(url, title, entries, error, 40) &&
+                int fetched_year = 0;
+                if (fetch_youtube_listing(url, title, entries, error, 40, &fetched_year) &&
                     !entries.empty()) {
+                    if (!seed_year)
+                        seed_year = fetched_year;
                     listings.push_back(std::move(entries));
                     fetched = true;
                 }
@@ -4808,7 +4825,8 @@ void App::maybe_start_youtube_home_refresh(bool force)
                 listings.push_back(std::move(fallback));
         }
         std::vector<YouTubeEntry> merged =
-            youtube_home_entries(listings, local_excluded, 40, 4, excluded_songs);
+            youtube_home_entries(listings, local_excluded, 40, 4, excluded_songs, seed_year,
+                                 subgenre_pct);
         std::lock_guard<std::mutex> lock(state->mutex);
         state->entries = std::move(merged);
         state->ok = !state->entries.empty();
@@ -10386,6 +10404,7 @@ void App::drain_youtube_imports()
         int autoplay_after_index = -1;
         std::wstring autoplay_for;
         std::wstring autoplay_key;
+        int autoplay_seed_year = 0;
         std::wstring autoplay_seed_title;
         std::wstring import_url;
         int replace_index = -1;
@@ -10405,6 +10424,7 @@ void App::drain_youtube_imports()
             autoplay_after_index = state->autoplay_after_index;
             autoplay_for = state->autoplay_for;
             autoplay_key = state->autoplay_key;
+            autoplay_seed_year = state->autoplay_seed_year;
             autoplay_seed_title = state->autoplay_seed_title;
             import_url = state->url;
             replace_index = state->replace_index;
@@ -10477,9 +10497,11 @@ void App::drain_youtube_imports()
             for (const std::wstring& dropped : autoplay_discarded_)
                 excluded.insert(dropped);
             const size_t limit = autoplay_append ? 20 : 20;
+            const int balance_pct =
+                settings_.recommend_custom_balance ? settings_.recommend_subgenre_pct : -1;
             const std::vector<YouTubeEntry> additions =
                 autoplay_continuation_entries(playlist.entries, excluded, limit, 4,
-                                              excluded_songs);
+                                              excluded_songs, autoplay_seed_year, balance_pct);
             if (additions.empty())
                 autoplay_failed_for_ = autoplay_key;
             const size_t room = autoplay_append

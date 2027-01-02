@@ -475,6 +475,15 @@ std::string build_innertube_radio_body(const std::wstring& video_id,
            "\"isAudioOnly\":true,\"tunerSettingValue\":\"AUTOMIX_SETTING_NORMAL\"}";
 }
 
+std::string build_innertube_music_video_body(const std::wstring& video_id,
+                                             const std::wstring& client_version,
+                                             const std::wstring& visitor_data)
+{
+    return "{\"context\":" + build_music_context(client_version, visitor_data) +
+           ",\"videoId\":\"" + json_escape_utf8(wide_to_utf8(video_id)) +
+           "\",\"enablePersistentPlaylistPanel\":true,\"isAudioOnly\":true}";
+}
+
 std::string build_innertube_player_body(const std::wstring& video_id,
                                         const std::wstring& client_version,
                                         const std::wstring& visitor_data)

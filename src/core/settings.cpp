@@ -193,6 +193,8 @@ std::wstring settings_to_ini(const AppSettings& settings)
     int_line(L"theme_mode", settings.theme_mode);
     int_line(L"autoplay_youtube", settings.autoplay_youtube ? 1 : 0);
     int_line(L"autoplay_collapsed", settings.autoplay_collapsed ? 1 : 0);
+    int_line(L"recommend_custom_balance", settings.recommend_custom_balance ? 1 : 0);
+    int_line(L"recommend_subgenre_pct", settings.recommend_subgenre_pct);
     int_line(L"tray_enabled", settings.tray_enabled ? 1 : 0);
     int_line(L"tray_quick_panel", settings.tray_quick_panel ? 1 : 0);
     int_line(L"shortcut_start_menu", settings.shortcut_start_menu ? 1 : 0);
@@ -392,6 +394,11 @@ AppSettings settings_from_ini(const std::wstring& ini_text)
             apply_bool(value, false, settings.autoplay_youtube);
         } else if (key == L"autoplay_collapsed") {
             apply_bool(value, false, settings.autoplay_collapsed);
+        } else if (key == L"recommend_custom_balance") {
+            apply_bool(value, false, settings.recommend_custom_balance);
+        } else if (key == L"recommend_subgenre_pct") {
+            apply_int_clamped(value, 0, 100, kRecommendSubgenreDefaultPct,
+                              settings.recommend_subgenre_pct);
         } else if (key == L"tray_enabled") {
             apply_bool(value, true, settings.tray_enabled);
         } else if (key == L"tray_quick_panel") {

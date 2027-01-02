@@ -13,6 +13,7 @@ struct YouTubeEntry {
     std::wstring title;
     std::wstring channel;
     double duration_sec = 0.0;
+    int year = 0; // release year from music radio metadata (0 = unknown)
 };
 
 // An imported YouTube playlist (or a single video, stored with id "v_<video>").
@@ -68,7 +69,8 @@ std::vector<YouTubeEntry> autoplay_continuation_entries(
     const std::vector<YouTubeEntry>& entries,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 20,
     size_t max_per_artist = 3,
-    const std::unordered_set<std::wstring>& excluded_song_keys = {});
+    const std::unordered_set<std::wstring>& excluded_song_keys = {},
+    int seed_year = 0, int subgenre_pct = -1);
 
 // Merges several seed listings (RD mixes) into one Home recommendation list:
 // round-robin across listings so every recently played seed contributes,
@@ -78,7 +80,8 @@ std::vector<YouTubeEntry> youtube_home_entries(
     const std::vector<std::vector<YouTubeEntry>>& seed_listings,
     const std::unordered_set<std::wstring>& excluded_video_ids, size_t limit = 40,
     size_t max_per_artist = 3,
-    const std::unordered_set<std::wstring>& excluded_song_keys = {});
+    const std::unordered_set<std::wstring>& excluded_song_keys = {},
+    int seed_year = 0, int subgenre_pct = -1);
 
 // Synthetic artwork-cache key for a YouTube Music album/playlist cover
 // (OLAK... ids): "youtubepl:<playlistId>". Regular playlists have no single

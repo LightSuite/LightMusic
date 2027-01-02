@@ -1149,6 +1149,12 @@ void test_settings()
     CHECK(!AppSettings{}.autoplay_collapsed);
     CHECK(settings_from_ini(L"autoplay_collapsed=1\n").autoplay_collapsed);
     CHECK(!settings_from_ini(L"autoplay_collapsed=0\n").autoplay_collapsed);
+    CHECK(!AppSettings{}.recommend_custom_balance);
+    CHECK(settings_from_ini(L"recommend_custom_balance=1\n").recommend_custom_balance);
+    CHECK_EQ(AppSettings{}.recommend_subgenre_pct, 70);
+    CHECK_EQ(settings_from_ini(L"recommend_subgenre_pct=40\n").recommend_subgenre_pct, 40);
+    CHECK_EQ(settings_from_ini(L"recommend_subgenre_pct=150\n").recommend_subgenre_pct, 100);
+    CHECK_EQ(settings_from_ini(L"recommend_subgenre_pct=junk\n").recommend_subgenre_pct, 70);
 
     // Search history: push order, dedupe, cap and INI round-trip.
     {

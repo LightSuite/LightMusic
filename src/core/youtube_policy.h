@@ -37,6 +37,10 @@ std::string build_innertube_search_body(const std::wstring& query, bool playlist
 std::string build_innertube_radio_body(const std::wstring& video_id,
                                        const std::wstring& client_version,
                                        const std::wstring& visitor_data);
+// YouTube Music watch-next request for one video (seed metadata/year).
+std::string build_innertube_music_video_body(const std::wstring& video_id,
+                                             const std::wstring& client_version,
+                                             const std::wstring& visitor_data);
 std::string build_innertube_player_body(const std::wstring& video_id,
                                         const std::wstring& client_version,
                                         const std::wstring& visitor_data);
