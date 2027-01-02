@@ -23,7 +23,7 @@
   <Identity
     Name="LightMusic.ShellExtension"
     Publisher="CN=Daniel Khadour"
-    Version="1.5.41.0"
+    Version="1.5.42.0"
     ProcessorArchitecture="x64" />
 
   <Properties>
